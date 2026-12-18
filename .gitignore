@@ -1,0 +1,18 @@
+# Dependencies, build output and local runtime data
+node_modules/
+.build/
+.tmp/
+data/
+releases/
+dist/
+.ssh/
+*.log
+
+# Local secrets and environment files
+.env
+.env.*
+*.key
+*.pem
+*.passphrase
+backup-schluessel.txt
+wecker-konto-zugang.txt

@@ -1,0 +1,265 @@
+import { randomBytes } from "node:crypto";
+import { can, getSetting, now, q } from "../db";
+import { bad, DEL, GET, POST, rateLimit } from "../http";
+import { scheduleState } from "../domain";
+import { buildCalendarIcs, icsResponse, type IcsEntry } from "../ics";
+
+function taskScope(user: any) {
+  if (can(user, "tasks.manage")) return { sql: "1=1", args: [] as any[] };
+  return {
+    sql: "(p.visibility = 'public' OR p.owner_id = ? OR EXISTS (SELECT 1 FROM task_members m WHERE m.project_id = p.id AND m.user_id = ?))",
+    args: [user.id, user.id],
+  };
+}
+
+function eventTitle(event: any) {
+  return String(event.title || "Veranstaltung");
+}
+
+function calendarEntries(user: any, ts = now()): IcsEntry[] {
+  const entries: IcsEntry[] = [];
+  const from = ts - 180 * 86400000;
+  const to = ts + 365 * 86400000;
+  if (can(user, "events.view")) {
+    const events = q<any>(
+      `SELECT e.id, e.title, e.starts_at, e.ends_at, e.description, e.status, r.name AS room_name
+       FROM events e LEFT JOIN rooms r ON r.id = e.room_id
+       WHERE e.status != 'cancelled' AND e.starts_at <= ? AND e.ends_at >= ?
+       ORDER BY e.starts_at LIMIT 500`
+    ).all(to, from);
+    for (const event of events) {
+      entries.push({
+        uid: `event-${event.id}@tecstation`,
+        title: eventTitle(event),
+        starts_at: event.starts_at,
+        ends_at: event.ends_at,
+        description: event.description || null,
+        location: event.room_name || null,
+        url: `/#/events/${event.id}`,
+      });
+    }
+  }
+  if (can(user, "tasks.view")) {
+    const scope = taskScope(user);
+    const tasks = q<any>(
+      `SELECT t.id, t.title, t.due_at, t.status, t.priority, p.name AS project_name
+       FROM tasks t JOIN task_projects p ON p.id = t.project_id
+       WHERE t.archived = 0 AND t.status != 'done' AND t.due_at IS NOT NULL
+         AND (t.assignee_id = ? OR t.created_by = ?) AND ${scope.sql}
+       ORDER BY t.due_at LIMIT 400`
+    ).all(user.id, user.id, ...scope.args);
+    for (const task of tasks) {
+      entries.push({
+        uid: `task-${task.id}@tecstation`,
+        title: `Aufgabe: ${task.title}`,
+        starts_at: task.due_at,
+        ends_at: task.due_at + 45 * 60000,
+        description: [task.project_name, task.priority ? `Priorität: ${task.priority}` : ""].filter(Boolean).join(" · "),
+        url: `/#/tasks/task/${task.id}`,
+      });
+    }
+  }
+  if (can(user, "lending.request")) {
+    const viewAll = can(user, "lending.view_all") || can(user, "lending.process");
+    const loans = q<any>(
+      `SELECT l.id, l.code, l.purpose, l.starts_at, l.due_at, l.status, r.name AS room_name,
+              u.display_name AS teacher_name,
+              (SELECT group_concat(i.name, ', ') FROM loan_items li JOIN items i ON i.id = li.item_id WHERE li.loan_id = l.id) AS item_names
+       FROM loans l LEFT JOIN rooms r ON r.id = l.room_id LEFT JOIN users u ON u.id = l.teacher_id
+       WHERE l.status IN ('requested','approved','issued','overdue') AND l.starts_at <= ? AND l.due_at >= ?
+         ${viewAll ? "" : "AND l.teacher_id = ?"}
+       ORDER BY l.starts_at LIMIT 500`
+    ).all(to, from, ...(viewAll ? [] : [user.id]));
+    for (const loan of loans) {
+      entries.push({
+        uid: `loan-${loan.id}@tecstation`,
+        title: `Ausleihe ${loan.code}${loan.status === "overdue" ? " (überfällig)" : ""}`,
+        starts_at: loan.starts_at,
+        ends_at: loan.due_at,
+        description: [loan.item_names, loan.purpose, viewAll ? loan.teacher_name : ""].filter(Boolean).join(" · "),
+        location: loan.room_name || null,
+        url: `/#/loans/${loan.id}`,
+      });
+    }
+  }
+  if (can(user, "prints.request")) {
+    const prints = q<any>(
+      `SELECT p.id, p.code, p.title, p.status, p.eta_at, p.created_at, p.pickup_location
+       FROM print_jobs p WHERE p.teacher_id = ? AND p.status IN ('printing','paused','queued','approved')
+       ORDER BY p.created_at LIMIT 100`
+    ).all(user.id);
+    for (const print of prints) {
+      const start = print.eta_at && print.eta_at > ts ? print.eta_at - 1800000 : ts;
+      entries.push({
+        uid: `print-${print.id}@tecstation`,
+        title: `3D-Druck ${print.code}: ${print.title}`,
+        starts_at: start,
+        ends_at: start + 1800000,
+        description: "Geplante Fertigstellung / Abholung im TEC-Raum",
+        location: print.pickup_location || null,
+        url: `/#/prints/${print.id}`,
+      });
+    }
+  }
+  return entries;
+}
+
+function calendarIcsFor(user: any, origin: string) {
+  const school = getSetting("school")?.name || "TEC Station";
+  return buildCalendarIcs(`${school} – Kalender`, calendarEntries(user), origin);
+}
+
+function ensureToken(userId: string) {
+  const existing = q<any>("SELECT * FROM calendar_tokens WHERE user_id = ?").get(userId);
+  if (existing) return existing.token as string;
+  const token = randomBytes(24).toString("base64url");
+  q("INSERT INTO calendar_tokens (user_id, token, created_at) VALUES (?,?,?)").run(userId, token, now());
+  return token;
+}
+
+function tokenUrl(origin: string, token: string) {
+  return `${origin}/api/calendar/${token}.ics`;
+}
+
+GET("/api/my-day", async (ctx) => {
+  const user = ctx.user;
+  const ts = now();
+  const dayStart = new Date(ts);
+  dayStart.setHours(0, 0, 0, 0);
+  const dayEnd = dayStart.getTime() + 86400000;
+  const weekEnd = dayEnd + 7 * 86400000;
+
+  let tasks: any[] = [];
+  if (can(user, "tasks.view")) {
+    const scope = taskScope(user);
+    tasks = q<any>(
+      `SELECT t.id, t.title, t.status, t.priority, t.due_at, t.project_id, p.name AS project_name, p.key AS project_key, p.color AS project_color
+       FROM tasks t JOIN task_projects p ON p.id = t.project_id
+       WHERE t.archived = 0 AND t.status != 'done' AND t.assignee_id = ? AND ${scope.sql}
+       ORDER BY CASE WHEN t.due_at IS NULL THEN 1 ELSE 0 END, t.due_at LIMIT 150`
+    ).all(user.id, ...scope.args).map((task: any) => ({
+      ...task,
+      overdue: Boolean(task.due_at && task.due_at < ts),
+      href: `/tasks/task/${task.id}`,
+    }));
+  }
+  const openTasks = tasks.filter((task) => !task.due_at || task.due_at < weekEnd);
+  const overdueTasks = tasks.filter((task) => task.overdue);
+  const todayTasks = tasks.filter((task) => task.due_at && task.due_at >= dayStart.getTime() && task.due_at < dayEnd);
+
+  const events = can(user, "events.view")
+    ? q<any>(
+        `SELECT e.id, e.title, e.starts_at, e.ends_at, e.setup_at, e.teardown_at, e.status, e.room_id, r.name AS room_name,
+                (SELECT c.role FROM event_crew c WHERE c.event_id = e.id AND c.user_id = ? LIMIT 1) AS crew_role,
+                (SELECT c.starts_at FROM event_crew c WHERE c.event_id = e.id AND c.user_id = ? AND c.starts_at IS NOT NULL ORDER BY c.starts_at LIMIT 1) AS shift_starts_at,
+                (SELECT c.ends_at FROM event_crew c WHERE c.event_id = e.id AND c.user_id = ? AND c.ends_at IS NOT NULL ORDER BY c.ends_at DESC LIMIT 1) AS shift_ends_at,
+                (SELECT count(*) FROM event_tasks et WHERE et.event_id = e.id AND et.assignee_id = ? AND et.status != 'done') AS my_open_tasks
+         FROM events e LEFT JOIN rooms r ON r.id = e.room_id
+         WHERE e.status != 'cancelled' AND e.ends_at >= ? AND e.starts_at <= ?
+           AND (e.organizer_id = ? OR EXISTS (SELECT 1 FROM event_crew c WHERE c.event_id = e.id AND c.user_id = ?))
+         ORDER BY e.starts_at LIMIT 30`
+      ).all(user.id, user.id, user.id, user.id, dayStart.getTime(), weekEnd, user.id, user.id)
+    : [];
+  const eventTasks = can(user, "events.view")
+    ? q<any>(
+        `SELECT et.id, et.title, et.status, et.priority, et.due_at, e.id AS event_id, e.title AS event_title, e.starts_at
+         FROM event_tasks et JOIN events e ON e.id = et.event_id
+         WHERE et.assignee_id = ? AND et.status != 'done' AND e.status != 'cancelled' AND e.ends_at >= ?
+         ORDER BY CASE WHEN et.due_at IS NULL THEN 1 ELSE 0 END, et.due_at LIMIT 30`
+      ).all(user.id, dayStart.getTime())
+    : [];
+
+  const mineLoans = can(user, "lending.request")
+    ? q<any>(
+        `SELECT l.id, l.code, l.status, l.starts_at, l.due_at, l.room_id, r.name AS room_name,
+                (SELECT group_concat(i.name, ', ') FROM loan_items li JOIN items i ON i.id = li.item_id WHERE li.loan_id = l.id) AS item_names
+         FROM loans l LEFT JOIN rooms r ON r.id = l.room_id
+         WHERE l.teacher_id = ? AND l.status IN ('requested','approved','issued','overdue')
+         ORDER BY l.due_at LIMIT 30`
+      ).all(user.id)
+    : [];
+  const canProcess = can(user, "lending.process");
+  const staffLoans = canProcess
+    ? {
+        pickups: q<any>(
+          `SELECT l.id, l.code, l.status, l.starts_at, l.due_at, u.display_name AS teacher_name,
+                  (SELECT group_concat(i.name, ', ') FROM loan_items li JOIN items i ON i.id = li.item_id WHERE li.loan_id = l.id) AS item_names
+           FROM loans l LEFT JOIN users u ON u.id = l.teacher_id
+           WHERE l.status = 'approved' AND l.issued_at IS NULL AND l.starts_at <= ?
+           ORDER BY l.starts_at LIMIT 15`
+        ).all(ts + 2 * 3600000),
+        returns: q<any>(
+          `SELECT l.id, l.code, l.status, l.due_at, u.display_name AS teacher_name,
+                  (SELECT group_concat(i.name, ', ') FROM loan_items li JOIN items i ON i.id = li.item_id WHERE li.loan_id = l.id) AS item_names
+           FROM loans l LEFT JOIN users u ON u.id = l.teacher_id
+           WHERE l.status IN ('issued','overdue') ORDER BY l.due_at LIMIT 15`
+        ).all(),
+        overdue_count: q<any>("SELECT count(*) AS c FROM loans WHERE status = 'overdue'").get()?.c || 0,
+      }
+    : { pickups: [], returns: [], overdue_count: 0 };
+
+  const prints = can(user, "prints.request")
+    ? q<any>(
+        `SELECT p.id, p.code, p.title, p.status, p.progress, p.eta_at, p.pickup_code, p.pickup_location, p.completed_at
+         FROM print_jobs p WHERE p.teacher_id = ? AND (
+           p.status IN ('printing','paused','queued','approved') OR (p.status = 'completed' AND p.picked_up_at IS NULL)
+         ) ORDER BY CASE WHEN p.status = 'completed' THEN 0 ELSE 1 END, p.created_at LIMIT 30`
+      ).all(user.id)
+    : [];
+
+  const notifications = q<any>(
+    `SELECT * FROM notifications WHERE read = 0 AND (user_id = ? OR (user_id IS NULL AND role IN (?, 'all')))
+     ORDER BY created_at DESC LIMIT 8`
+  ).all(user.id, user.role);
+
+  return ctx.json({
+    now: ts,
+    schedule: scheduleState(ts),
+    tasks: {
+      list: openTasks.slice(0, 40),
+      overdue: overdueTasks,
+      today: todayTasks,
+      open_count: tasks.length,
+    },
+    events,
+    event_tasks: eventTasks,
+    loans: { mine: mineLoans, ...staffLoans },
+    prints,
+    notifications,
+  });
+});
+
+GET("/api/calendar/token", async (ctx) => {
+  const token = ensureToken(ctx.user.id);
+  return ctx.json({ token, url: tokenUrl(ctx.origin, token), path: `/api/calendar/${token}.ics` });
+});
+
+POST("/api/calendar/token", async (ctx) => {
+  const token = randomBytes(24).toString("base64url");
+  q(
+    "INSERT INTO calendar_tokens (user_id, token, created_at) VALUES (?,?,?) ON CONFLICT(user_id) DO UPDATE SET token=excluded.token, created_at=excluded.created_at"
+  ).run(ctx.user.id, token, now());
+  return ctx.json({ ok: true, token, url: tokenUrl(ctx.origin, token), path: `/api/calendar/${token}.ics` });
+});
+
+DEL("/api/calendar/token", async (ctx) => {
+  q("DELETE FROM calendar_tokens WHERE user_id = ?").run(ctx.user.id);
+  return ctx.json({ ok: true });
+});
+
+GET("/api/calendar/export.ics", async (ctx) => {
+  const school = getSetting("school")?.name || "TEC Station";
+  return icsResponse(calendarIcsFor(ctx.user, ctx.origin), `tecstation-kalender.ics`);
+});
+
+GET("/api/calendar/:file", async (ctx) => {
+  const file = String(ctx.params.file || "");
+  if (!file.endsWith(".ics")) throw bad("Kalender nicht gefunden.", 404, "NOT_FOUND");
+  if (!rateLimit(`calendar-feed:${ctx.ip}`, 240, 60000)) throw bad("Zu viele Anfragen.", 429, "RATE_LIMITED");
+  const token = file.slice(0, -4);
+  const row = q<any>("SELECT user_id FROM calendar_tokens WHERE token = ?").get(token);
+  if (!row) throw bad("Kalender nicht gefunden.", 404, "NOT_FOUND");
+  const user = q<any>("SELECT * FROM users WHERE id = ? AND active = 1").get(row.user_id);
+  if (!user) throw bad("Kalender nicht gefunden.", 404, "NOT_FOUND");
+  return icsResponse(calendarIcsFor(user, ctx.origin), "tecstation.ics");
+}, { auth: false });

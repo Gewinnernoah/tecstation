@@ -1,0 +1,30 @@
+{
+  "name": "tecstation",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "TEC Station - school inventory, lending, 3D print and technical support platform",
+  "scripts": {
+    "start": "bun run src/server/index.ts",
+    "dev": "bun --watch src/server/index.ts",
+    "desktop": "bun run tools/desktop.ts",
+    "build": "bun build src/server/index.ts --target=bun --outdir .build/server && bun build src/web/js/app.js --target=browser --outdir .build/web --splitting",
+    "test": "bun test",
+    "test:e2e": "bun run tools/e2e.ts",
+    "load-test": "bun run tools/load-test.ts",
+    "service": "bun run tools/service.ts",
+    "update": "bun run tools/update.ts",
+    "release": "bun run tools/release.ts",
+    "setup": "bun run tools/install.ts",
+    "restore-key": "bun run tools/restore-vault-key.ts",
+    "restore": "bun run tools/restore-backup.ts",
+    "rotate-key": "bun run tools/rotate-key.ts",
+    "check": "bun run build && bun test"
+  },
+  "dependencies": {
+    "qrcode": "^1.5.4"
+  },
+  "engines": {
+    "bun": ">=1.2.0"
+  }
+}

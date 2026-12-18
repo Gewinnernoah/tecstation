@@ -1,0 +1,135 @@
+import { chmodSync, mkdirSync, readFileSync, statSync } from "node:fs";
+import { join, resolve } from "node:path";
+
+/**
+ * Central configuration. Everything is resolved once at boot so that
+ * filesystem locations, limits and defaults live in exactly one place.
+ * Runtime-editable values live in the `settings` table (admin UI) and are
+ * layered on top of these safe defaults.
+ */
+
+const root = resolve(import.meta.dir, "..", "..");
+
+function readPackageVersion(rootDir: string): string {
+  try {
+    const pkg = JSON.parse(readFileSync(join(rootDir, "package.json"), "utf8"));
+    if (typeof pkg?.version === "string" && /^\d+\.\d+\.\d+$/.test(pkg.version)) return pkg.version;
+  } catch {
+    /* fall back below */
+  }
+  return "0.0.0";
+}
+
+function envInt(name: string, fallback: number, min: number, max: number): number {
+  const raw = process.env[name];
+  if (!raw) return fallback;
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, Math.trunc(n)));
+}
+
+function envFlag(name: string): boolean {
+  const raw = process.env[name]?.trim().toLowerCase();
+  return raw === "1" || raw === "true" || raw === "yes" || raw === "on";
+}
+
+export const config = {
+  root,
+  webDir: join(root, "src", "web"),
+  dataDir: process.env.TEC_DATA_DIR ? resolve(process.env.TEC_DATA_DIR) : join(root, "data"),
+  get dbPath() {
+    return join(this.dataDir, "tecstation.sqlite");
+  },
+  get uploadDir() {
+    return join(this.dataDir, "uploads");
+  },
+  get signatureDir() {
+    return join(this.dataDir, "signatures");
+  },
+  get backupDir() {
+    return join(this.dataDir, "backups");
+  },
+  get logDir() {
+    return join(this.dataDir, "logs");
+  },
+  get pluginsDir() {
+    const custom = process.env.TEC_PLUGIN_DIR?.trim();
+    return custom ? resolve(custom) : join(this.dataDir, "plugins");
+  },
+  host: process.env.HOST || "127.0.0.1",
+  port: envInt("PORT", 8787, 1, 65535),
+  isProduction: process.env.NODE_ENV === "production",
+  /**
+   * Only enable behind a reverse proxy that overwrites X-Forwarded-* headers.
+   * Otherwise a client could spoof its address and the request scheme.
+   */
+  trustProxy: envFlag("TEC_TRUST_PROXY"),
+  sessionCookie: "tec_session",
+  maxJsonBytes: 2 * 1024 * 1024,
+  maxUploadBytes: envInt("TEC_MAX_UPLOAD_MB", 250, 1, 2048) * 1024 * 1024,
+  pluginMaxBytes: envInt("TEC_PLUGIN_MAX_MB", 5, 1, 50) * 1024 * 1024,
+  pluginScanSeconds: envInt("TEC_PLUGIN_SCAN_SECONDS", 2, 1, 60),
+  backupKeep: envInt("TEC_BACKUP_KEEP", 14, 1, 365),
+  /**
+   * WAL plus NORMAL stays consistent across application crashes. Set
+   * TEC_SQLITE_SYNCHRONOUS=FULL or EXTRA to also fsync every commit for
+   * power-loss durability (slower on Windows and network storage).
+   */
+  sqliteSynchronous: (() => {
+    const raw = process.env.TEC_SQLITE_SYNCHRONOUS?.trim().toUpperCase();
+    return raw === "FULL" || raw === "EXTRA" ? raw : "NORMAL";
+  })() as "NORMAL" | "FULL" | "EXTRA",
+  get backupPassphraseFile() {
+    return process.env.TEC_BACKUP_PASSPHRASE_FILE?.trim() || "";
+  },
+  get backupPassphrase() {
+    const file = process.env.TEC_BACKUP_PASSPHRASE_FILE?.trim();
+    if (file) return readFileSync(file, "utf8").trim();
+    return process.env.TEC_BACKUP_PASSPHRASE?.trim() || "";
+  },
+  /** True when TEC_VAULT_KEY overrides the file key; production should keep it unset. */
+  vaultKeyFromEnv: Boolean(process.env.TEC_VAULT_KEY?.trim()),
+  /** Optional bearer token that enables the read-only /metrics endpoint. */
+  metricsToken: process.env.TEC_METRICS_TOKEN?.trim() || "",
+  appName: "TEC Station",
+  version: readPackageVersion(root),
+};
+
+/** Describe problems with TEC_BACKUP_PASSPHRASE_FILE without reading its content. */
+export function backupPassphraseFileIssue(): string | null {
+  const file = config.backupPassphraseFile;
+  if (!file) return null;
+  try {
+    const stat = statSync(file);
+    if (!stat.isFile()) return "TEC_BACKUP_PASSPHRASE_FILE zeigt nicht auf eine Datei.";
+    if (process.platform !== "win32" && (stat.mode & 0o077) !== 0)
+      return "TEC_BACKUP_PASSPHRASE_FILE ist für andere Benutzer lesbar. Setze die Dateirechte auf 600.";
+  } catch {
+    return "TEC_BACKUP_PASSPHRASE_FILE ist nicht lesbar.";
+  }
+  return null;
+}
+
+export function ensureDirs() {
+  for (const dir of [
+    config.dataDir,
+    config.uploadDir,
+    config.signatureDir,
+    config.backupDir,
+    config.logDir,
+    join(config.uploadDir, "rooms"),
+    join(config.uploadDir, "tickets"),
+    join(config.uploadDir, "repairs"),
+    join(config.uploadDir, "prints"),
+    join(config.uploadDir, "plan"),
+  ]) {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    // Windows only maps the write bit; Linux/macOS must not expose the
+    // database, uploaded files or logs to other local accounts.
+    try {
+      chmodSync(dir, 0o700);
+    } catch {
+      /* read-only media or a Windows ACL managed by the installer */
+    }
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "name": "TEC Station",
+  "short_name": "TEC",
+  "description": "Schulinventar, Ausleihe, 3D-Druck und technischer Support",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0b0f0e",
+  "theme_color": "#0b0f0e",
+  "icons": [
+    { "src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}
