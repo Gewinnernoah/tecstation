@@ -85,6 +85,15 @@ function retiredKeys(): Map<string, Buffer> {
   return keys;
 }
 
+function ensureDataDir(): void {
+  mkdirSync(config.dataDir, { recursive: true, mode: 0o700 });
+  try {
+    chmodSync(config.dataDir, 0o700);
+  } catch {
+    /* Windows uses the ACL of the data directory. */
+  }
+}
+
 export function ensureVaultKey(): Buffer {
   if (cachedKey) return cachedKey;
 
@@ -105,6 +114,7 @@ export function ensureVaultKey(): Buffer {
   }
 
   const key = randomBytes(32);
+  ensureDataDir();
   try {
     writeFileSync(KEY_FILE, `${key.toString("base64")}\n`, { mode: 0o600, flag: "wx" });
   } catch (error: any) {
@@ -177,6 +187,7 @@ export function storeRetiredKey(key: Buffer): string {
 export function writeActiveVaultKey(key: Buffer): void {
   if (key.length !== 32)
     throw new Error("Vault-Key muss genau 32 Bytes enthalten.");
+  ensureDataDir();
   const temporary = `${KEY_FILE}.tmp-${process.pid}`;
   writeFileSync(temporary, `${key.toString("base64")}\n`, { mode: 0o600 });
   try {
