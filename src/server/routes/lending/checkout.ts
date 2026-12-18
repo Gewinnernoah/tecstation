@@ -32,9 +32,11 @@ POST(
       overrides.push({ type: "break", reason, by: ctx.user.id, by_name: ctx.user.display_name, at: now() });
     }
 
+    const nextDue = body.due_at ? parseTs(body.due_at) : loan.due_at;
+    if (nextDue <= now()) throw bad("Die Rückgabe muss in der Zukunft liegen.", 400, "INVALID_DUE");
     let signature: string | null = null;
     if (settings.require_signature_issue) {
-      signature = saveSignature(body.signature, `issue-${loan.code}`);
+      signature = await saveSignature(body.signature, `issue-${loan.code}`);
     }
     const itemIds = q<any>("SELECT item_id FROM loan_items WHERE loan_id = ?").all(loan.id).map((r: any) => r.item_id);
     const borrower = ensureTeacherActive(loan.teacher_id);
@@ -48,7 +50,7 @@ POST(
         "AUDIENCE_RESTRICTED"
       );
     }
-    const conflict = checkAvailability(itemIds, now(), loan.due_at, loan.id);
+    const conflict = checkAvailability(itemIds, now(), nextDue, loan.id);
     if (!conflict.ok) {
       throw bad(`Überschneidung mit einer anderen Ausleihe: ${conflict.conflicts.map((c: any) => `${c.name} ${c.code}`).join(", ")}`, 409, "DOUBLE_BOOKED");
     }
@@ -105,7 +107,7 @@ POST(
       signature,
       conditionOut,
       JSON.stringify(overrides),
-      body.due_at ? parseTs(body.due_at) : loan.due_at,
+      nextDue,
       now(),
       loan.id
     );
@@ -119,7 +121,7 @@ POST(
       userId: loan.teacher_id,
       kind: "loan.issued",
       title: "Geräte ausgegeben",
-      body: `Rückgabe bis ${new Date(body.due_at ? parseTs(body.due_at) : loan.due_at).toLocaleString("de-DE")}. Alle Geräte stehen auf Ihrem Beleg.`,
+      body: `Rückgabe bis ${new Date(nextDue).toLocaleString("de-DE")}. Alle Geräte stehen auf Ihrem Beleg.`,
       link: `/loans/${loan.id}`,
       level: "success",
       dedupeKey: `loan-issued:${loan.id}`,
@@ -161,7 +163,7 @@ POST(
     }
 
     let signature: string | null = null;
-    if (settings.require_signature_return) signature = saveSignature(body.signature, `return-${loan.code}`);
+    if (settings.require_signature_return) signature = await saveSignature(body.signature, `return-${loan.code}`);
     const conditionIn = settings.require_condition_on_return ? String(body.condition_in || "") : String(body.condition_in || "good");
     if (settings.require_condition_on_return && !conditionIn) throw bad("Bitte den Zustand dokumentieren.", 400, "MISSING_CONDITION");
 

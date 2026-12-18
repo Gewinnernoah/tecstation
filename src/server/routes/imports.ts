@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { hashPassword } from "../auth";
 import { audit, can, nextCode, now, q, requirePerm, tx, uid } from "../db";
+import { assignRoleIssue } from "../account-policy";
 import { CONDITION_LEVELS, ITEM_STATUSES, resolveRoomId } from "../domain";
 import { bad, csvResponse, GET, POST, parseForm } from "../http";
 import { log } from "../logger";
@@ -663,7 +664,7 @@ function remarkDuplicate(
   return null;
 }
 
-function validateRows(session: ImportSession, mapping: Record<string, string>) {
+function validateRows(session: ImportSession, mapping: Record<string, string>, actor?: any) {
   const entity = session.entity;
   const columns = new Map(session.columns.map((column, index) => [column, index]));
   const storageLookup = existingStorageMap();
@@ -704,6 +705,10 @@ function validateRows(session: ImportSession, mapping: Record<string, string>) {
       const roleRaw = clean(raw.role);
       const role = roleRaw ? roleValue(roleRaw) : "teacher";
       if (!role) issues.push({ field: "Rolle", message: "Rolle muss teacher, student, staff oder admin sein." });
+      else if (actor) {
+        const roleIssue = assignRoleIssue(actor, role);
+        if (roleIssue) issues.push({ field: "Rolle", message: roleIssue });
+      }
       const active = parseBoolean(raw.active, true, issues, "Aktiv");
       values.username = username;
       values.display_name = displayName;
@@ -919,7 +924,7 @@ POST(
     const session = getSession(String(body.token || ""), ctx.user.id);
     requireEntityPermission(ctx.user, session.entity);
     const mapping = resolveMapping(session.entity, body.mapping, session.columns);
-    const report = validateRows(session, mapping);
+    const report = validateRows(session, mapping, ctx.user);
     return ctx.json({
       token: session.token,
       entity: session.entity,
@@ -940,7 +945,7 @@ POST(
     const session = getSession(token, ctx.user.id);
     requireEntityPermission(ctx.user, session.entity);
     const mapping = resolveMapping(session.entity, body.mapping, session.columns);
-    let report = validateRows(session, mapping);
+    let report = validateRows(session, mapping, ctx.user);
 
     const checkAllowed = () => {
       if (report.summary.errors > 0 && !body.allow_partial) {
@@ -965,7 +970,7 @@ POST(
 
     // Revalidate after the asynchronous password hashing. This catches a
     // duplicate created by another request while the passwords were hashed.
-    report = validateRows(session, mapping);
+    report = validateRows(session, mapping, ctx.user);
     checkAllowed();
 
     const readyRows = report.rows.filter((row) => row.status === "ready");
@@ -1223,7 +1228,12 @@ POST(
         removed += 1;
       }
       for (const entry of rows.filter((row) => row.table_name === "users")) {
-        if (!q<any>("SELECT id FROM users WHERE id = ?").get(entry.item_id)) continue;
+        const importedUser = q<any>("SELECT id, role, active FROM users WHERE id = ?").get(entry.item_id);
+        if (!importedUser) continue;
+        if (importedUser.role === "admin" && importedUser.active) {
+          const admins = q<any>("SELECT count(*) AS c FROM users WHERE role = 'admin' AND active = 1").get()?.c || 0;
+          if (admins <= 1) throw bad("Mindestens ein aktiver Administrator muss erhalten bleiben.", 409, "LAST_ADMIN");
+        }
         for (const [sql, label] of [
           ["SELECT 1 FROM loans WHERE teacher_id = ? LIMIT 1", "Ausleihen"],
           ["SELECT 1 FROM tickets WHERE created_by = ? OR assigned_to = ? LIMIT 1", "Tickets"],

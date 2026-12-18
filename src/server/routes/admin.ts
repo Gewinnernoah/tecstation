@@ -1,11 +1,12 @@
 import { readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { config } from "../config";
-import { audit, can, databaseHealth, db, dbStats, getSettings, getSetting, now, q, requirePerm, saveSettingGroup, tx, uid } from "../db";
+import { audit, can, databaseHealth, db, dbStats, effectivePermissions, getSettings, getSetting, now, q, requirePerm, saveSettingGroup, tx, uid } from "../db";
 import { hashPassword, passkeysForUser, publicUser, revokeSession, validatePassword } from "../auth";
 import { bad, csvResponse, DEL, GET, PATCH, POST, listRoutes } from "../http";
 import { changed } from "../realtime";
 import { PERMISSIONS, PERMISSION_GROUPS, PERMISSION_LABELS, ROLE_LABELS, ROLE_PERMISSIONS, DEFAULT_SETTINGS } from "../defaults";
+import { assertCanAssignRole, assertCanGrantPermissions, assertCanManageAccount } from "../account-policy";
 import { log, logFiles, tailLogs } from "../logger";
 import { getSchedulerStatus, runProbesNow } from "../scheduler";
 import { seedDemoSchool } from "../seed";
@@ -21,6 +22,39 @@ const SETTING_GROUPS = ["school", "branding", "security", "schedule", "lending",
 
 function adminCount() {
   return q<any>("SELECT count(*) AS c FROM users WHERE role = 'admin' AND active = 1").get()?.c || 0;
+}
+
+function requireAdmin(user: any) {
+  if (user?.role !== "admin") {
+    throw bad("Nur Administratorinnen und Administratoren dürfen diese Aktion ausführen.", 403, "ADMIN_REQUIRED");
+  }
+}
+
+function assertNotSelfAccessChange(actor: any, target: any, body: any) {
+  if (actor?.role === "admin" || actor?.id !== target?.id) return;
+  for (const key of ["role", "permissions", "denied_permissions", "active", "auto_logout_exempt", "idle_minutes"]) {
+    if (key in body) {
+      throw bad("Sie können Ihre eigenen Zugriffsrechte nicht selbst ändern.", 403, "SELF_ESCALATION");
+    }
+  }
+}
+
+function storedPermissionList(value: any): string[] {
+  try {
+    const parsed = JSON.parse(value || "[]");
+    return Array.isArray(parsed) ? parsed.filter((entry): entry is string => typeof entry === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+function sanitizePermissionList(value: any): string[] {
+  if (!Array.isArray(value)) return [];
+  return [
+    ...new Set(
+      value.map((entry: any) => String(entry)).filter((entry: string) => (PERMISSIONS as string[]).includes(entry))
+    ),
+  ];
 }
 
 GET("/api/admin/meta", async (ctx) => {
@@ -60,8 +94,9 @@ POST("/api/admin/permission-presets", async (ctx) => {
   const name = String(b.name || "").trim();
   if (name.length < 2) throw bad("Bitte einen Namen für die Vorlage eingeben.", 400, "INVALID_NAME");
   if (q<any>("SELECT id FROM permission_presets WHERE lower(name) = lower(?)").get(name)) throw bad("Eine Vorlage mit diesem Namen existiert bereits.", 409, "DUPLICATE");
-  const permissions = [...new Set((Array.isArray(b.permissions) ? b.permissions : []).map(String).filter((p: string) => (PERMISSIONS as string[]).includes(p)))];
+  const permissions = sanitizePermissionList(b.permissions);
   if (!permissions.length) throw bad("Bitte mindestens eine Berechtigung auswählen.", 400, "EMPTY_PRESET");
+  assertCanGrantPermissions(ctx.user, permissions);
   const id = uid();
   q(
     "INSERT INTO permission_presets (id, name, description, permissions, builtin, created_by, created_at, updated_at) VALUES (?,?,?,?,0,?,?,?)"
@@ -80,9 +115,10 @@ PATCH("/api/admin/permission-presets/:id", async (ctx) => {
   if (name.length < 2) throw bad("Bitte einen Namen für die Vorlage eingeben.", 400, "INVALID_NAME");
   if (q<any>("SELECT id FROM permission_presets WHERE lower(name) = lower(?) AND id != ?").get(name, row.id)) throw bad("Eine Vorlage mit diesem Namen existiert bereits.", 409, "DUPLICATE");
   const permissions = b.permissions === undefined
-    ? JSON.parse(row.permissions || "[]")
-    : [...new Set((Array.isArray(b.permissions) ? b.permissions : []).map(String).filter((p: string) => (PERMISSIONS as string[]).includes(p)))];
+    ? sanitizePermissionList(JSON.parse(row.permissions || "[]"))
+    : sanitizePermissionList(b.permissions);
   if (!permissions.length) throw bad("Bitte mindestens eine Berechtigung auswählen.", 400, "EMPTY_PRESET");
+  assertCanGrantPermissions(ctx.user, permissions);
   q("UPDATE permission_presets SET name=?, description=?, permissions=?, updated_at=? WHERE id=?").run(
     name,
     b.description === undefined ? row.description : String(b.description || "").trim() || null,
@@ -124,8 +160,8 @@ GET("/api/admin/users", async (ctx) => {
       ...u,
       active: Boolean(u.active),
       auto_logout_exempt: Boolean(u.auto_logout_exempt),
-      permissions: JSON.parse(u.permissions || "[]"),
-      denied_permissions: JSON.parse(u.denied_permissions || "[]"),
+      permissions: storedPermissionList(u.permissions),
+      denied_permissions: storedPermissionList(u.denied_permissions),
       locked: Boolean(u.locked_until && u.locked_until > now()),
     })),
   });
@@ -137,6 +173,11 @@ POST("/api/admin/users", async (ctx) => {
   const username = String(b.username || "").trim();
   const displayName = String(b.display_name || "").trim();
   const role = ["admin", "staff", "teacher", "student"].includes(b.role) ? b.role : "teacher";
+  assertCanAssignRole(ctx.user, role);
+  const permissions = sanitizePermissionList(b.permissions);
+  const deniedPermissions = sanitizePermissionList(b.denied_permissions);
+  assertCanGrantPermissions(ctx.user, permissions);
+  assertCanGrantPermissions(ctx.user, deniedPermissions);
   const password = String(b.password || "");
   const cardCode = String(b.card_code || "").trim().toUpperCase() || null;
   if (cardCode && q<any>("SELECT id FROM users WHERE upper(card_code) = ?").get(cardCode)) {
@@ -161,8 +202,8 @@ POST("/api/admin/users", async (ctx) => {
     role,
     await hashPassword(password),
     b.must_change_password === false ? 0 : 1,
-    JSON.stringify(Array.isArray(b.permissions) ? b.permissions : []),
-    JSON.stringify(Array.isArray(b.denied_permissions) ? b.denied_permissions : []),
+    JSON.stringify(permissions),
+    JSON.stringify(deniedPermissions),
     b.auto_logout_exempt ? 1 : 0,
     b.idle_minutes ? Number(b.idle_minutes) : null,
     String(b.subject || "").trim() || null,
@@ -181,9 +222,15 @@ PATCH("/api/admin/users/:id", async (ctx) => {
   requirePerm(ctx.user, "users.manage");
   const user = q<any>("SELECT * FROM users WHERE id = ?").get(ctx.params.id);
   if (!user) throw bad("Benutzer nicht gefunden.", 404);
+  assertCanManageAccount(ctx.user, user);
   const b = await ctx.body();
+  assertNotSelfAccessChange(ctx.user, user, b);
 
   if (b.role && !["admin", "staff", "teacher", "student"].includes(b.role)) throw bad("Ungültige Rolle.", 400);
+  const role = b.role || user.role;
+  assertCanAssignRole(ctx.user, role);
+  if (b.permissions !== undefined) assertCanGrantPermissions(ctx.user, sanitizePermissionList(b.permissions));
+  if (b.denied_permissions !== undefined) assertCanGrantPermissions(ctx.user, sanitizePermissionList(b.denied_permissions));
   let cardCode = user.card_code;
   if (b.card_code !== undefined) {
     cardCode = String(b.card_code || "").trim().toUpperCase() || null;
@@ -191,12 +238,13 @@ PATCH("/api/admin/users/:id", async (ctx) => {
       throw bad("Diese Kartennummer ist bereits mit einem anderen Benutzer verknüpft.", 409, "DUPLICATE_CARD");
     }
   }
-  if ((b.role && b.role !== "admin") || b.active === false) {
-    if (user.role === "admin" && adminCount() <= 1) {
-      throw bad("Mindestens ein aktiver Administrator muss erhalten bleiben.", 409, "LAST_ADMIN");
-    }
+  const nextActive =
+    b.active === undefined
+      ? Boolean(user.active)
+      : b.active === true || b.active === 1 || b.active === "1" || b.active === "true";
+  if (user.role === "admin" && user.active && (role !== "admin" || !nextActive) && adminCount() <= 1) {
+    throw bad("Mindestens ein aktiver Administrator muss erhalten bleiben.", 409, "LAST_ADMIN");
   }
-  const role = b.role || user.role;
   q(
     `UPDATE users SET display_name=?, email=?, role=?, active=?, permissions=?, denied_permissions=?,
       auto_logout_exempt=?, idle_minutes=?, subject=?, class_code=?, card_code=? WHERE id=?`
@@ -204,9 +252,9 @@ PATCH("/api/admin/users/:id", async (ctx) => {
     b.display_name ?? user.display_name,
     b.email === undefined ? user.email : String(b.email || "") || null,
     role,
-    b.active === undefined ? user.active : b.active ? 1 : 0,
-    b.permissions === undefined ? user.permissions : JSON.stringify(b.permissions),
-    b.denied_permissions === undefined ? user.denied_permissions : JSON.stringify(b.denied_permissions),
+    nextActive ? 1 : 0,
+    b.permissions === undefined ? user.permissions : JSON.stringify(sanitizePermissionList(b.permissions)),
+    b.denied_permissions === undefined ? user.denied_permissions : JSON.stringify(sanitizePermissionList(b.denied_permissions)),
     b.auto_logout_exempt === undefined ? user.auto_logout_exempt : b.auto_logout_exempt ? 1 : 0,
     b.idle_minutes === undefined ? user.idle_minutes : b.idle_minutes ? Number(b.idle_minutes) : null,
     b.subject === undefined ? user.subject : String(b.subject || "") || null,
@@ -214,7 +262,7 @@ PATCH("/api/admin/users/:id", async (ctx) => {
     cardCode,
     user.id
   );
-  if (b.active === false || (b.role && b.role !== user.role)) {
+  if ((!nextActive && Boolean(user.active)) || role !== user.role) {
     q("UPDATE sessions SET revoked = 1 WHERE user_id = ?").run(user.id);
   }
   audit(ctx.user.id, "user.updated", "user", user.id, { ...b, password: undefined }, ctx.ip);
@@ -226,6 +274,7 @@ POST("/api/admin/users/:id/password", async (ctx) => {
   requirePerm(ctx.user, "users.manage");
   const user = q<any>("SELECT * FROM users WHERE id = ?").get(ctx.params.id);
   if (!user) throw bad("Benutzer nicht gefunden.", 404);
+  assertCanManageAccount(ctx.user, user);
   const b = await ctx.body();
   const password = String(b.password || "");
   const problem = validatePassword(password);
@@ -243,10 +292,13 @@ POST("/api/admin/users/:id/password", async (ctx) => {
 
 POST("/api/admin/users/:id/unlock", async (ctx) => {
   requirePerm(ctx.user, "users.manage");
+  const target = q<any>("SELECT id, role FROM users WHERE id = ?").get(ctx.params.id);
+  if (!target) throw bad("Benutzer nicht gefunden.", 404);
+  assertCanManageAccount(ctx.user, target);
   q(
     "UPDATE users SET failed_attempts = 0, locked_until = NULL, totp_failed_attempts = 0, totp_locked_until = NULL WHERE id = ?"
-  ).run(ctx.params.id);
-  audit(ctx.user.id, "user.unlocked", "user", ctx.params.id, {}, ctx.ip);
+  ).run(target.id);
+  audit(ctx.user.id, "user.unlocked", "user", target.id, {}, ctx.ip);
   return ctx.json({ ok: true });
 }, { permission: "users.manage" });
 
@@ -255,6 +307,7 @@ GET("/api/admin/users/:id/activity", async (ctx) => {
   const id = ctx.params.id;
   const user = q<any>("SELECT * FROM users WHERE id = ?").get(id);
   if (!user) throw bad("Benutzer nicht gefunden.", 404);
+  assertCanManageAccount(ctx.user, user);
   return ctx.json({
     user: publicUser({ ...user, permissions: user.permissions }),
     audit: q<any>("SELECT * FROM audit_log WHERE user_id = ? ORDER BY ts DESC LIMIT 80").all(id),
@@ -268,15 +321,19 @@ GET("/api/admin/users/:id/activity", async (ctx) => {
 
 DEL("/api/admin/users/:id/passkeys/:passkeyId", async (ctx) => {
   requirePerm(ctx.user, "users.manage");
-  q("DELETE FROM webauthn_credentials WHERE id = ? AND user_id = ?").run(ctx.params.passkeyId, ctx.params.id);
-  audit(ctx.user.id, "user.passkey_removed", "user", ctx.params.id, { passkey: ctx.params.passkeyId }, ctx.ip);
+  const target = q<any>("SELECT id, role FROM users WHERE id = ?").get(ctx.params.id);
+  if (!target) throw bad("Benutzer nicht gefunden.", 404);
+  assertCanManageAccount(ctx.user, target);
+  q("DELETE FROM webauthn_credentials WHERE id = ? AND user_id = ?").run(ctx.params.passkeyId, target.id);
+  audit(ctx.user.id, "user.passkey_removed", "user", target.id, { passkey: ctx.params.passkeyId }, ctx.ip);
   return ctx.json({ ok: true });
 }, { permission: "users.manage" });
 
 DEL("/api/admin/users/:id/2fa", async (ctx) => {
   requirePerm(ctx.user, "users.manage");
-  const user = q<any>("SELECT id, display_name FROM users WHERE id = ?").get(ctx.params.id);
+  const user = q<any>("SELECT id, display_name, role FROM users WHERE id = ?").get(ctx.params.id);
   if (!user) throw bad("Benutzer nicht gefunden.", 404);
+  assertCanManageAccount(ctx.user, user);
   q(
     "UPDATE users SET totp_secret = NULL, totp_enabled = 0, totp_last_step = NULL, totp_confirmed_at = NULL, totp_failed_attempts = 0, totp_locked_until = NULL, totp_required_until = NULL WHERE id = ?"
   ).run(user.id);
@@ -291,7 +348,8 @@ DEL("/api/admin/users/:id", async (ctx) => {
   requirePerm(ctx.user, "users.manage");
   const user = q<any>("SELECT * FROM users WHERE id = ?").get(ctx.params.id);
   if (!user) throw bad("Benutzer nicht gefunden.", 404);
-  if (user.role === "admin" && adminCount() <= 1) throw bad("Mindestens ein aktiver Administrator muss erhalten bleiben.", 409, "LAST_ADMIN");
+  assertCanManageAccount(ctx.user, user);
+  if (user.role === "admin" && user.active && adminCount() <= 1) throw bad("Mindestens ein aktiver Administrator muss erhalten bleiben.", 409, "LAST_ADMIN");
   q("UPDATE users SET active = 0 WHERE id = ?").run(user.id);
   q("UPDATE sessions SET revoked = 1 WHERE user_id = ?").run(user.id);
   audit(ctx.user.id, "user.deactivated", "user", user.id, {}, ctx.ip);
@@ -463,10 +521,18 @@ GET("/api/admin/audit", async (ctx) => {
     `SELECT a.*, u.display_name AS user_name, u.username FROM audit_log a LEFT JOIN users u ON u.id = a.user_id
      WHERE ${whereSql} ORDER BY a.ts DESC LIMIT ? OFFSET ?`
   ).all(...args, limit, offset);
+  const parseDetails = (value: any) => {
+    if (!value) return null;
+    try {
+      return JSON.parse(value);
+    } catch {
+      return value;
+    }
+  };
   const users = q<any>("SELECT id, display_name, username FROM users ORDER BY display_name").all();
   const actions = q<any>("SELECT DISTINCT action FROM audit_log ORDER BY action").all().map((row: any) => row.action);
   return ctx.json({
-    audit: rows.map((r) => ({ ...r, details: r.details ? JSON.parse(r.details) : null })),
+    audit: rows.map((r) => ({ ...r, details: parseDetails(r.details) })),
     total, limit, offset, users, actions,
   });
 }, { permission: "audit.view" });
@@ -495,15 +561,22 @@ GET("/api/admin/sessions", async (ctx) => {
   requirePerm(ctx.user, "users.manage");
   const rows = q<any>(
     `SELECT s.id, s.created_at, s.last_seen, s.ip, s.user_agent, s.kind, u.display_name AS user_name, u.role
-     FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.revoked = 0 ORDER BY s.last_seen DESC`
+     FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.revoked = 0 ${ctx.user.role === "admin" ? "" : "AND u.role != 'admin'"} ORDER BY s.last_seen DESC`
   ).all();
   return ctx.json({ sessions: rows, current: ctx.user.session_id });
 }, { permission: "users.manage" });
 
 DEL("/api/admin/sessions/:id", async (ctx) => {
   requirePerm(ctx.user, "users.manage");
-  revokeSession(ctx.params.id);
-  audit(ctx.user.id, "session.revoked", "session", ctx.params.id, {}, ctx.ip);
+  const session = q<any>(
+    "SELECT s.id, u.role FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id = ?"
+  ).get(ctx.params.id);
+  if (!session) throw bad("Sitzung nicht gefunden.", 404, "NOT_FOUND");
+  if (ctx.user.role !== "admin" && session.role === "admin") {
+    throw bad("Nur Administratorinnen und Administratoren dürfen Sitzungen von Administratoren beenden.", 403, "ADMIN_REQUIRED");
+  }
+  revokeSession(session.id);
+  audit(ctx.user.id, "session.revoked", "session", session.id, {}, ctx.ip);
   return ctx.json({ ok: true });
 }, { permission: "users.manage" });
 
@@ -712,7 +785,7 @@ POST("/api/admin/probe", async (ctx) => {
 
 GET("/api/admin/logs", async (ctx) => {
   requirePerm(ctx.user, "diagnostics.view");
-  const lines = Math.min(1000, Number(ctx.query.get("lines")) || 200);
+  const lines = Math.max(1, Math.min(1000, Math.floor(Number(ctx.query.get("lines")) || 200)));
   return ctx.json({ lines: tailLogs(lines), files: logFiles() });
 }, { permission: "diagnostics.view" });
 
@@ -720,10 +793,24 @@ GET("/api/admin/logs", async (ctx) => {
 
 POST("/api/admin/demo/load", async (ctx) => {
   requirePerm(ctx.user, "users.manage");
-  const items = q<any>("SELECT count(*) AS c FROM items").get()?.c || 0;
-  const demoRooms = q<any>("SELECT count(*) AS c FROM rooms WHERE is_demo = 1").get()?.c || 0;
-  if (items > 0 || demoRooms > 0) {
-    throw bad("Demodaten können nur geladen werden, wenn noch keine Demo-Räume oder -Geräte existieren. Bitte zuerst die Demodaten entfernen.", 409, "NOT_EMPTY");
+  requireAdmin(ctx.user);
+  const existing = q<any>(
+    `SELECT
+       (SELECT count(*) FROM items) AS items,
+       (SELECT count(*) FROM rooms WHERE is_demo = 1) AS demo_rooms,
+       (SELECT count(*) FROM loans) AS loans,
+       (SELECT count(*) FROM tickets) AS tickets,
+       (SELECT count(*) FROM repairs) AS repairs,
+       (SELECT count(*) FROM print_jobs) AS print_jobs,
+       (SELECT count(*) FROM events) AS events,
+       (SELECT count(*) FROM task_projects) AS task_projects,
+       (SELECT count(*) FROM kits) AS kits,
+       (SELECT count(*) FROM consumables) AS consumables,
+       (SELECT count(*) FROM printers) AS printers,
+       (SELECT count(*) FROM filaments) AS filaments`
+  ).get();
+  if (Object.values(existing || {}).some((value: any) => Number(value) > 0)) {
+    throw bad("Demodaten können nur geladen werden, wenn noch keine Geräte, Ausleihen, Tickets, Drucke, Veranstaltungen oder Aufgaben existieren. Bitte zuerst die vorhandenen Daten sichern oder die Demodaten entfernen.", 409, "NOT_EMPTY");
   }
   // One transaction prevents a half-loaded demo dataset after a crash.
   const summary = tx(() => seedDemoSchool(ctx.user.id));
@@ -734,8 +821,74 @@ POST("/api/admin/demo/load", async (ctx) => {
 
 POST("/api/admin/demo/purge", async (ctx) => {
   requirePerm(ctx.user, "users.manage");
+  requireAdmin(ctx.user);
   const b = await ctx.body();
   if (String(b.confirm || "") !== "PURGE") throw bad("Bitte zur Bestätigung PURGE eingeben.", 400, "CONFIRM_REQUIRED");
+  const demoRooms = q<any>("SELECT count(*) AS c FROM rooms WHERE is_demo = 1").get()?.c || 0;
+  const demoUsers = q<any>("SELECT count(*) AS c FROM users WHERE email LIKE '%@demo.local'").get()?.c || 0;
+  if (demoRooms === 0 && demoUsers === 0) {
+    throw bad("Es sind keine Demodaten vorhanden. Die produktiven Daten bleiben unverändert.", 409, "NO_DEMO_DATA");
+  }
+  const marker = Number(q<any>("SELECT value FROM meta WHERE key = 'demo_seeded_at'").get()?.value) || 0;
+  const demoSeededAt =
+    marker || Number(q<any>("SELECT max(ts) AS ts FROM audit_log WHERE details LIKE ?").get('%"demo":true%')?.ts) || 0;
+  if (!demoSeededAt) {
+    throw bad(
+      "Die Demodaten können nicht sicher von produktiven Daten getrennt werden. Es wurde nichts gelöscht. Bitte zuerst ein Backup erstellen und die Daten manuell bereinigen.",
+      409,
+      "DEMO_PURGE_UNSAFE"
+    );
+  }
+  const timestampChecks: [string, string][] = [
+    ["items", "created_at"],
+    ["loans", "created_at"],
+    ["tickets", "created_at"],
+    ["repairs", "created_at"],
+    ["print_jobs", "created_at"],
+    ["print_events", "ts"],
+    ["printers", "created_at"],
+    ["filaments", "created_at"],
+    ["consumables", "created_at"],
+    ["consumable_moves", "ts"],
+    ["attachments", "created_at"],
+    ["events", "created_at"],
+    ["event_tasks", "created_at"],
+    ["outages", "started_at"],
+    ["inventory_audits", "started_at"],
+    ["kits", "created_at"],
+    ["task_projects", "created_at"],
+    ["task_boards", "created_at"],
+    ["task_columns", "created_at"],
+    ["task_sprints", "created_at"],
+    ["task_labels", "created_at"],
+    ["tasks", "created_at"],
+    ["task_checklist", "created_at"],
+    ["task_dependencies", "created_at"],
+    ["task_time_entries", "created_at"],
+    ["task_activity", "created_at"],
+    ["task_templates", "created_at"],
+    ["task_members", "created_at"],
+  ];
+  const blockers: string[] = [];
+  for (const [table, column] of timestampChecks) {
+    const count = Number(q<any>(`SELECT count(*) AS c FROM ${table} WHERE ${column} > ?`).get(demoSeededAt)?.c) || 0;
+    if (count > 0) blockers.push(table);
+  }
+  for (const table of ["event_schedule", "event_materials", "event_crew", "event_budget", "event_logs"]) {
+    const count = Number(q<any>(`SELECT count(*) AS c FROM ${table}`).get()?.c) || 0;
+    if (count > 0) blockers.push(table);
+  }
+  if (blockers.length) {
+    throw bad(
+      `Seit dem Laden der Demodaten wurden weitere Daten angelegt (${[...new Set(blockers)].join(", ")}). Es wurde nichts gelöscht. Bitte zuerst ein Backup erstellen und die Daten manuell bereinigen.`,
+      409,
+      "NON_DEMO_DATA"
+    );
+  }
+  const demoUserIds = q<any>("SELECT id FROM users WHERE email LIKE '%@demo.local' AND role != 'admin'").all().map((row: any) => row.id);
+  const storageIds = q<any>(
+    "SELECT DISTINCT storage_id AS id FROM items WHERE storage_id IS NOT NULL UNION SELECT DISTINCT storage_id AS id FROM consumables WHERE storage_id IS NOT NULL"
+  ).all().map((row: any) => row.id);
   const tables = [
     "loan_items",
     "loans",
@@ -744,17 +897,24 @@ POST("/api/admin/demo/purge", async (ctx) => {
     "attachments",
     "repairs",
     "print_events",
+    "filament_transactions",
     "print_jobs",
     "printers",
     "filaments",
     "consumable_moves",
     "consumables",
+    "item_events",
     "audit_entries",
     "inventory_audits",
     "network_samples",
     "outages",
     "event_tasks",
     "event_equipment",
+    "event_schedule",
+    "event_materials",
+    "event_crew",
+    "event_budget",
+    "event_logs",
     "events",
     "task_checklist",
     "task_dependencies",
@@ -772,14 +932,34 @@ POST("/api/admin/demo/purge", async (ctx) => {
     "kit_items",
     "kits",
     "items",
-    "storages",
+    "external_notifications",
     "notifications",
   ];
-  for (const table of tables) db.exec(`DELETE FROM ${table}`);
-  db.exec("DELETE FROM users WHERE email LIKE '%@demo.local' AND role != 'admin'");
-  purgeDemoRooms(db);
-  ensureSchoolRooms(db);
-  db.exec("UPDATE counters SET value = 0");
+  tx(() => {
+    for (const table of tables) db.exec(`DELETE FROM ${table}`);
+    if (storageIds.length) {
+      const removeStorage = db.prepare("DELETE FROM storages WHERE id = ?");
+      for (const id of storageIds) removeStorage.run(id);
+    }
+    if (demoUserIds.length) {
+      const placeholders = demoUserIds.map(() => "?").join(",");
+      for (const table of [
+        "sessions",
+        "webauthn_credentials",
+        "webauthn_challenges",
+        "two_factor_challenges",
+        "user_recovery_codes",
+        "calendar_tokens",
+        "saved_views",
+      ]) {
+        q(`DELETE FROM ${table} WHERE user_id IN (${placeholders})`).run(...demoUserIds);
+      }
+      q(`DELETE FROM users WHERE id IN (${placeholders})`).run(...demoUserIds);
+    }
+    purgeDemoRooms(db);
+    ensureSchoolRooms(db);
+    db.exec("UPDATE counters SET value = 0");
+  });
   audit(ctx.user.id, "demo.purged", "system", null, {}, ctx.ip);
   changed("inventory");
   changed("loans");

@@ -285,14 +285,17 @@ function needsSetup(dbPath: string): boolean {
   return true;
 }
 
-async function serverKind(port: number): Promise<"tec" | "other" | "down"> {
+async function serverHealth(port: number): Promise<"ok" | "degraded" | "other" | "down"> {
   try {
     const response = await fetch(`http://127.0.0.1:${port}/api/health`, {
       signal: AbortSignal.timeout(900),
     });
-    if (!response.ok) return "other";
     const data: any = await response.json().catch(() => null);
-    return data?.status === "ok" ? "tec" : "other";
+    // A TEC Station with a degraded database still answers 503 with its health JSON.
+    if (data && typeof data.version === "string" && (data.status === "ok" || data.status === "degraded")) {
+      return data.status === "ok" ? "ok" : "degraded";
+    }
+    return "other";
   } catch {
     return "down";
   }
@@ -333,18 +336,21 @@ async function waitForServer(port: number, child: ReturnType<typeof Bun.spawn>):
   const until = Date.now() + 30_000;
   while (Date.now() < until) {
     if (exited) return false;
-    if ((await serverKind(port)) === "tec") return true;
+    if ((await serverHealth(port)) === "ok") return true;
     await Bun.sleep(300);
   }
   return false;
 }
 
 async function startServer(port: number, dataDir: string, open: boolean) {
-  const running = await serverKind(port);
+  const running = await serverHealth(port);
   if (running === "other") {
     fail(`Port ${port} ist bereits durch eine andere Anwendung belegt. Bitte --port verwenden.`);
   }
-  if (running === "tec") {
+  if (running === "degraded") {
+    fail(`Auf Port ${port} antwortet TEC Station, meldet aber eine gestörte Datenbank. Bitte zuerst die Ursache beheben und die Daten sichern.`);
+  }
+  if (running === "ok") {
     const url = `http://127.0.0.1:${port}/`;
     console.log(`\nTEC Station läuft bereits unter ${url}`);
     if (open) openBrowser(url);

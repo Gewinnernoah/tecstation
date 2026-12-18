@@ -1,9 +1,10 @@
-import { audit, nextCode, now, q, requirePerm, uid } from "../../db";
+import { audit, can, nextCode, now, q, requirePerm, uid } from "../../db";
 import { bad, GET, PATCH, POST, saveUpload } from "../../http";
 import { changed } from "../../realtime";
 import { assertFreshUpdate } from "../../concurrency";
 import { CONDITION_LEVELS, ITEM_AUDIENCES, ITEM_STATUSES, decorateItems, intParam, logItemEvent, storageLabel } from "../../domain";
 import { ITEM_EVENT_LABELS, ITEM_STATUS_LABELS } from "../../../shared/domain.js";
+import { ticketListScope } from "../../ticket-scope";
 import { toTimestampOrNull, itemEventOut, readAnyBody, searchItems } from "./shared";
 
 GET(
@@ -93,9 +94,10 @@ GET(
       `SELECT r.*, u.display_name AS reporter_name FROM repairs r LEFT JOIN users u ON u.id = r.reported_by
        WHERE r.item_id = ? ORDER BY r.created_at DESC`
     ).all(row.id);
+    const canSeeInternal = can(ctx.user, "inventory.manage");
     const comments = q<any>(
       `SELECT c.*, u.display_name AS author_name FROM comments c LEFT JOIN users u ON u.id = c.author_id
-       WHERE c.entity_type = 'item' AND c.entity_id = ? ORDER BY c.created_at ASC`
+       WHERE c.entity_type = 'item' AND c.entity_id = ? ${canSeeInternal ? "" : "AND c.internal = 0"} ORDER BY c.created_at ASC`
     ).all(row.id);
     const kb = q<any>(
       "SELECT id, title, slug, category FROM knowledge_articles WHERE published = 1 AND (item_category = ? OR item_category IS NULL) ORDER BY item_category DESC LIMIT 5"
@@ -105,10 +107,12 @@ GET(
        WHERE e.item_id = ? ORDER BY e.created_at DESC LIMIT 120`
     ).all(row.id).map(itemEventOut);
     const roomId = item.storage?.room_id || null;
+    const ticketScope = ticketListScope(can(ctx.user, "tickets.view_all"), ctx.user.id, "tickets");
     const tickets = q<any>(
       `SELECT id, code, title, status, priority, created_at FROM tickets
-       WHERE item_id = ? ${roomId ? "OR room_id = ?" : ""} ORDER BY created_at DESC LIMIT 20`
-    ).all(row.id, ...(roomId ? [roomId] : []));
+       WHERE (item_id = ? ${roomId ? "OR room_id = ?" : ""}) AND ${ticketScope.where}
+       ORDER BY created_at DESC LIMIT 20`
+    ).all(row.id, ...(roomId ? [roomId] : []), ...ticketScope.args);
     const repairCosts = q<any>("SELECT coalesce(sum(cost_cents), 0) AS cents FROM repairs WHERE item_id = ?").get(row.id)?.cents || 0;
     return ctx.json({
       item,
@@ -140,6 +144,9 @@ POST(
     const nfc = String(fields.nfc_uid || "").trim().toUpperCase() || null;
     if (nfc && q<any>("SELECT id FROM items WHERE upper(nfc_uid) = ?").get(nfc)) {
       throw bad("Dieser NFC-Tag ist bereits mit einem anderen Gerät verknüpft.", 409, "DUPLICATE_NFC");
+    }
+    if (fields.storage_id && !q<any>("SELECT id FROM storages WHERE id = ?").get(fields.storage_id)) {
+      throw bad("Lagerort nicht gefunden.", 400, "INVALID_STORAGE");
     }
     const status = ITEM_STATUSES.includes(fields.status) ? fields.status : "available";
     const nextMaintenance = toTimestampOrNull(fields.next_maintenance_at);
@@ -243,6 +250,12 @@ PATCH(
     }
     const rows = q<any>(`SELECT * FROM items WHERE id IN (${ids.map(() => "?").join(",")})`).all(...ids);
     if (rows.length !== ids.length) throw bad("Mindestens ein Gerät wurde nicht gefunden.", 404, "NOT_FOUND");
+    const storageIdsToCheck = new Set<string>();
+    if (fields.storage_id) storageIdsToCheck.add(String(fields.storage_id));
+    for (const entry of snapshots || []) if (entry.storage_id) storageIdsToCheck.add(String(entry.storage_id));
+    for (const storageId of storageIdsToCheck) {
+      if (!q<any>("SELECT id FROM storages WHERE id = ?").get(storageId)) throw bad("Lagerort nicht gefunden.", 400, "INVALID_STORAGE");
+    }
     const previous = rows.map((row) => ({
       id: row.id,
       status: row.status,
@@ -335,7 +348,15 @@ PATCH(
       let value = body[key];
       if (key === "requires_charge") value = value ? 1 : 0;
       if (key === "value_cents") value = intParam(value, 0, 0, 100000000);
-      if (key === "nfc_uid") value = String(value || "").trim().toUpperCase() || null;
+      if (key === "nfc_uid") {
+        value = String(value || "").trim().toUpperCase() || null;
+        if (value && q<any>("SELECT id FROM items WHERE upper(nfc_uid) = ? AND id != ?").get(value, row.id)) {
+          throw bad("Dieser NFC-Tag ist bereits mit einem anderen Gerät verknüpft.", 409, "DUPLICATE_NFC");
+        }
+      }
+      if (key === "storage_id" && value && !q<any>("SELECT id FROM storages WHERE id = ?").get(value)) {
+        throw bad("Lagerort nicht gefunden.", 400, "INVALID_STORAGE");
+      }
       if (key === "next_maintenance_at" || key === "last_maintenance_at") value = toTimestampOrNull(value);
       if (key === "maintenance_interval_days") value = value === null || value === "" ? null : intParam(value, 180, 1, 3650);
       if (key === "status" && !ITEM_STATUSES.includes(value)) throw bad("Ungültiger Status.", 400, "INVALID_STATUS");

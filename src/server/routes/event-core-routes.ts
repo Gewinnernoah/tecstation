@@ -1,4 +1,4 @@
-import { audit, getSetting, notify, notifyStaff, now, parseJson, q, requirePerm, uid } from "../db";
+import { audit, can, getSetting, notify, notifyStaff, now, parseJson, q, requirePerm, uid } from "../db";
 import { bad, DEL, GET, PATCH, POST } from "../http";
 import { changed } from "../realtime";
 import { assertFreshUpdate } from "../concurrency";
@@ -169,7 +169,7 @@ GET("/api/events/conflicts", async (ctx) => {
 GET("/api/events/:id", async (ctx) => {
   requirePerm(ctx.user, "events.view");
   ensureTemplates();
-  const event = eventDetail(ctx.params.id);
+  const event = eventDetail(ctx.params.id, ctx.user);
   if (!event) throw bad("Veranstaltung nicht gefunden.", 404);
   const conflicts = findScheduleConflicts({
     starts_at: event.starts_at,
@@ -180,10 +180,13 @@ GET("/api/events/:id", async (ctx) => {
     exclude_event_id: event.id,
     exclude_loan_id: event.reservation_loan_id || null,
   });
-  const staff = q<any>("SELECT id, display_name, role, email, subject, class_code FROM users WHERE active = 1 ORDER BY display_name").all();
-  const items = q<any>(
-    "SELECT id, inv_no, name, category, status, audience FROM items WHERE archived = 0 ORDER BY category, name LIMIT 500"
+  const canManage = can(ctx.user, "events.manage");
+  const staff = q<any>(
+    `SELECT id, display_name, role, ${canManage ? "email, " : ""}subject, class_code FROM users WHERE active = 1 ORDER BY display_name`
   ).all();
+  const items = can(ctx.user, "inventory.view")
+    ? q<any>("SELECT id, inv_no, name, category, status, audience FROM items WHERE archived = 0 ORDER BY category, name LIMIT 500").all()
+    : [];
   return ctx.json({
     event,
     conflicts,

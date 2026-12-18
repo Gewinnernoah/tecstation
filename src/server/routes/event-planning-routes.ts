@@ -15,6 +15,20 @@ import { findScheduleConflicts } from "../conflicts";
 
 /* ------------------------------------------------------------------- tasks */
 
+function eventTaskWouldCycle(taskId: string, dependsOnId: string): boolean {
+  const seen = new Set<string>();
+  const stack = [dependsOnId];
+  while (stack.length) {
+    const current = stack.pop()!;
+    if (current === taskId) return true;
+    if (seen.has(current)) continue;
+    seen.add(current);
+    const row = q<any>("SELECT depends_on_id FROM event_tasks WHERE id = ?").get(current);
+    if (row?.depends_on_id) stack.push(row.depends_on_id);
+  }
+  return false;
+}
+
 POST("/api/events/:id/tasks", async (ctx) => {
   requirePerm(ctx.user, "events.manage");
   const event = q<any>("SELECT * FROM events WHERE id = ?").get(ctx.params.id);
@@ -22,6 +36,9 @@ POST("/api/events/:id/tasks", async (ctx) => {
   const body = await ctx.body();
   const title = String(body.title || "").trim();
   if (!title) throw bad("Bitte einen Aufgabentitel eingeben.", 400);
+  if (body.assignee_id && !q<any>("SELECT id FROM users WHERE id = ? AND active = 1").get(body.assignee_id)) {
+    throw bad("Person nicht gefunden.", 404, "INVALID_ASSIGNEE");
+  }
   if (body.depends_on_id && !q<any>("SELECT id FROM event_tasks WHERE id = ? AND event_id = ?").get(body.depends_on_id, event.id)) {
     throw bad("Die Abhängigkeit muss zu dieser Veranstaltung gehören.", 400);
   }
@@ -82,6 +99,12 @@ PATCH("/api/events/:id/tasks/:taskId", async (ctx) => {
         if (key === "depends_on_id" && value && !q<any>("SELECT id FROM event_tasks WHERE id = ? AND event_id = ?").get(value, ctx.params.id)) {
           throw bad("Die Abhängigkeit muss zu dieser Veranstaltung gehören.", 400);
         }
+        if (key === "depends_on_id" && value && eventTaskWouldCycle(task.id, String(value))) {
+          throw bad("Diese Abhängigkeit erzeugt einen Zyklus.", 409, "DEPENDENCY_CYCLE");
+        }
+        if (key === "assignee_id" && value && !q<any>("SELECT id FROM users WHERE id = ? AND active = 1").get(value)) {
+          throw bad("Person nicht gefunden.", 404, "INVALID_ASSIGNEE");
+        }
         updates.push(`${key} = ?`);
         args.push(key === "due_at" ? (value ? parseTs(value) : null) : key === "assignee_id" || key === "depends_on_id" ? value || null : key === "sort" ? intParam(value, task.sort, 0, 1000) : value);
       }
@@ -102,7 +125,7 @@ PATCH("/api/events/:id/tasks/:taskId", async (ctx) => {
   }
   audit(ctx.user.id, "event.task_updated", "event", ctx.params.id, { task: task.title, status }, ctx.ip);
   changed("events");
-  return ctx.json({ ok: true, event: eventDetail(ctx.params.id) });
+  return ctx.json({ ok: true, event: eventDetail(ctx.params.id, ctx.user) });
 }, { permission: "events.view" });
 
 DEL("/api/events/:id/tasks/:taskId", async (ctx) => {
@@ -128,7 +151,7 @@ POST("/api/events/:id/tasks/:taskId/comments", async (ctx) => {
     notify({ userId: task.assignee_id, kind: "event.task_comment", title: `Kommentar zu ${task.title}`, body: text.slice(0, 240), link: `/events/${event.id}?tab=tasks`, level: "info" });
   }
   changed("events");
-  return ctx.json({ ok: true, event: eventDetail(event.id) });
+  return ctx.json({ ok: true, event: eventDetail(event.id, ctx.user) });
 }, { permission: "events.view" });
 
 POST("/api/events/:id/tasks/:taskId/attachments", async (ctx) => {
@@ -189,11 +212,14 @@ PATCH("/api/events/:id/schedule/:entryId", async (ctx) => {
   const entry = q<any>("SELECT * FROM event_schedule WHERE id = ? AND event_id = ?").get(ctx.params.entryId, ctx.params.id);
   if (!entry) throw bad("Ablaufeintrag nicht gefunden.", 404);
   const body = await ctx.body();
+  const nextStarts = body.starts_at ? parseTs(body.starts_at) : entry.starts_at;
+  const nextEnds = body.ends_at === undefined ? entry.ends_at : body.ends_at ? parseTs(body.ends_at) : null;
+  if (nextEnds !== null && nextEnds < nextStarts) throw bad("Das Ende muss nach dem Beginn liegen.", 400, "INVALID_WINDOW");
   q("UPDATE event_schedule SET kind=?, label=?, starts_at=?, ends_at=?, notes=?, sort=? WHERE id=?").run(
     SCHEDULE_KINDS.includes(body.kind) ? body.kind : entry.kind,
     body.label === undefined ? entry.label : String(body.label || "").trim() || entry.label,
-    body.starts_at ? parseTs(body.starts_at) : entry.starts_at,
-    body.ends_at === undefined ? entry.ends_at : body.ends_at ? parseTs(body.ends_at) : null,
+    nextStarts,
+    nextEnds,
     body.notes === undefined ? entry.notes : String(body.notes || "").trim() || null,
     body.sort === undefined ? entry.sort : intParam(body.sort, entry.sort, 0, 1000),
     entry.id
@@ -269,6 +295,9 @@ PATCH("/api/events/:id/crew/:crewId", async (ctx) => {
   if (!crew) throw bad("Crew-Eintrag nicht gefunden.", 404);
   const body = await ctx.body();
   const user = body.user_id ? q<any>("SELECT * FROM users WHERE id = ? AND active = 1").get(body.user_id) : null;
+  const nextStarts = body.starts_at ? parseTs(body.starts_at) : crew.starts_at;
+  const nextEnds = body.ends_at ? parseTs(body.ends_at) : crew.ends_at;
+  if (nextEnds <= nextStarts) throw bad("Das Schichtende muss nach dem Beginn liegen.", 400, "INVALID_WINDOW");
   q("UPDATE event_crew SET user_id=?, name=?, role=?, qualification=?, phone=?, email=?, starts_at=?, ends_at=?, notes=? WHERE id=?").run(
     body.user_id === undefined ? crew.user_id : user?.id || null,
     body.name === undefined ? crew.name : String(body.name || user?.display_name || "").trim() || crew.name,
@@ -276,8 +305,8 @@ PATCH("/api/events/:id/crew/:crewId", async (ctx) => {
     body.qualification === undefined ? crew.qualification : String(body.qualification || "").trim() || null,
     body.phone === undefined ? crew.phone : String(body.phone || "").trim() || null,
     body.email === undefined ? crew.email : String(body.email || user?.email || "").trim() || null,
-    body.starts_at ? parseTs(body.starts_at) : crew.starts_at,
-    body.ends_at ? parseTs(body.ends_at) : crew.ends_at,
+    nextStarts,
+    nextEnds,
     body.notes === undefined ? crew.notes : String(body.notes || "").trim() || null,
     crew.id
   );

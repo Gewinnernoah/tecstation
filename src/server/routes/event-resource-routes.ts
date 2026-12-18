@@ -322,7 +322,7 @@ POST("/api/events/:id/reserve-equipment", async (ctx) => {
 
 GET("/api/events/:id/report", async (ctx) => {
   requirePerm(ctx.user, "events.view");
-  const event = eventDetail(ctx.params.id);
+  const event = eventDetail(ctx.params.id, ctx.user);
   if (!event) throw bad("Veranstaltung nicht gefunden.", 404);
   return ctx.json({ event, school: getSetting("school"), generated_at: now() });
 }, { permission: "events.view" });

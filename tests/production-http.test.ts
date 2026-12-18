@@ -169,7 +169,23 @@ describe("production HTTP contract", () => {
     const afterLoad = new Database(join(dataDir, "tecstation.sqlite"), { readonly: true });
     expect((afterLoad.query("SELECT count(*) AS c FROM rooms WHERE building = ?").get("Schulzentrum Lintorf") as any).c).toBe(66);
     expect((afterLoad.query("SELECT count(*) AS c FROM rooms WHERE is_demo = 1").get() as any).c).toBe(8);
+    const demoItem = afterLoad.query("SELECT id, created_at FROM items ORDER BY id LIMIT 1").get() as any;
     afterLoad.close();
+
+    // Any record created after the demo seed must block the purge instead of being deleted.
+    const mutate = new Database(join(dataDir, "tecstation.sqlite"));
+    mutate.query("UPDATE items SET created_at = ? WHERE id = ?").run(Date.now() + 5000, demoItem.id);
+    mutate.close();
+    const blockedPurge = await fetch(`${base}/api/admin/demo/purge`, {
+      method: "POST",
+      headers: { ...headers, cookie },
+      body: JSON.stringify({ confirm: "PURGE" }),
+    });
+    expect(blockedPurge.status).toBe(409);
+    expect((await blockedPurge.json()).code).toBe("NON_DEMO_DATA");
+    const restoreTime = new Database(join(dataDir, "tecstation.sqlite"));
+    restoreTime.query("UPDATE items SET created_at = ? WHERE id = ?").run(demoItem.created_at, demoItem.id);
+    restoreTime.close();
 
     const purge = await fetch(`${base}/api/admin/demo/purge`, {
       method: "POST",
@@ -177,6 +193,14 @@ describe("production HTTP contract", () => {
       body: JSON.stringify({ confirm: "PURGE" }),
     });
     expect(purge.status).toBe(200);
+
+    const secondPurge = await fetch(`${base}/api/admin/demo/purge`, {
+      method: "POST",
+      headers: { ...headers, cookie },
+      body: JSON.stringify({ confirm: "PURGE" }),
+    });
+    expect(secondPurge.status).toBe(409);
+    expect((await secondPurge.json()).code).toBe("NO_DEMO_DATA");
 
     const afterPurge = new Database(join(dataDir, "tecstation.sqlite"), { readonly: true });
     expect((afterPurge.query("SELECT count(*) AS c FROM rooms WHERE building = ?").get("Schulzentrum Lintorf") as any).c).toBe(66);

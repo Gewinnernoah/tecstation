@@ -1,0 +1,10 @@
+{
+  "id": "checklists",
+  "name": "Checklisten",
+  "version": "1.0.0",
+  "description": "Gemeinsame Checklisten für Veranstaltungen, Abbau, Ausleihe und Technik im TEC-Bereich.",
+  "author": "TEC Station",
+  "permission": "authenticated",
+  "server": "server.js",
+  "client": "client.js"
+}

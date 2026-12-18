@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { csvResponse, sameOrigin } from "../src/server/http";
+import { csvResponse, matchRoute, route, sameOrigin, unregisterRoutes } from "../src/server/http";
 
 describe("CSRF origin checks", () => {
   test("accepts a same-origin POST", () => {
@@ -32,6 +32,20 @@ describe("CSRF origin checks", () => {
       headers: { origin: "http://evil.example" },
     });
     expect(sameOrigin(request)).toBe(false);
+  });
+});
+
+describe("route matching", () => {
+  test("a trailing wildcard matches nested asset paths and decodes them", () => {
+    route("GET", "/__test/wildcard/:id/assets/*", () => new Response("ok"), { owner: "test-wildcard" });
+    try {
+      const match = matchRoute("GET", "/__test/wildcard/demo-helper/assets/img/logo%20neu.png");
+      expect(match?.params.id).toBe("demo-helper");
+      expect(match?.params["*"]).toBe("img/logo neu.png");
+    } finally {
+      unregisterRoutes("test-wildcard");
+    }
+    expect(matchRoute("GET", "/__test/wildcard/demo-helper/assets/img/logo.png")).toBeNull();
   });
 });
 

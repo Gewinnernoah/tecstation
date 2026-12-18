@@ -317,7 +317,7 @@ export function ticketsForItem(itemId: string, limit = 5) {
 
 /* --------------------------------------------------------------- signatures */
 
-export function saveSignature(dataUrl: string, prefix: string): string {
+export async function saveSignature(dataUrl: string, prefix: string): Promise<string> {
   if (!dataUrl || typeof dataUrl !== "string") throw bad("Bitte zuerst unterschreiben.", 400, "SIGNATURE_REQUIRED");
   const match = dataUrl.match(/^data:image\/png;base64,([A-Za-z0-9+/=]+)$/);
   if (!match) throw bad("Die Unterschrift muss ein PNG-Bild sein.", 400, "SIGNATURE_INVALID");
@@ -329,7 +329,7 @@ export function saveSignature(dataUrl: string, prefix: string): string {
   }
   mkdirSync(config.signatureDir, { recursive: true });
   const name = `${prefix}-${Date.now()}-${uid().slice(0, 8)}.png`;
-  Bun.write(join(config.signatureDir, name), buf);
+  await Bun.write(join(config.signatureDir, name), buf);
   return `signatures/${name}`;
 }
 

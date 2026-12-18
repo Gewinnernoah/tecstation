@@ -135,13 +135,14 @@ POST(
     const text = String(body.body || "").trim();
     if (!text) throw bad("Der Kommentar darf nicht leer sein.", 400, "EMPTY_COMMENT");
     const id = uid();
+    const internal = body.internal && can(ctx.user, "inventory.manage") ? 1 : 0;
     q("INSERT INTO comments (id, entity_type, entity_id, author_id, body, internal, created_at) VALUES (?,?,?,?,?,?,?)").run(
       id,
       "item",
       row.id,
       ctx.user.id,
       text,
-      body.internal ? 1 : 0,
+      internal,
       now()
     );
     return ctx.json({ ok: true, id });

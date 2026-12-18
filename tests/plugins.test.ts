@@ -354,6 +354,7 @@ describe("plugin folder, uploads and automatic activation", () => {
       { name: "client.js", data: clientJs },
       { name: "info.txt", data: "Hallo Erweiterung" },
       { name: "package-logo.txt", data: "Asset" },
+      { name: "nested/more/info.txt", data: "Verschachteltes Asset" },
     ]);
     const uploaded = await uploadZip("demo-helper.zip", zip);
     expect(uploaded.status, JSON.stringify(uploaded.data)).toBe(200);
@@ -387,6 +388,9 @@ describe("plugin folder, uploads and automatic activation", () => {
     const jsAsset = await call("GET", "/api/plugins/demo-helper/assets/info.txt");
     expect(jsAsset.status).toBe(200);
     expect(jsAsset.data).toBe("Hallo Erweiterung");
+    const nestedAsset = await call("GET", "/api/plugins/demo-helper/assets/nested/more/info.txt");
+    expect(nestedAsset.status).toBe(200);
+    expect(nestedAsset.data).toBe("Verschachteltes Asset");
     const forbiddenAsset = await call("GET", "/api/plugins/demo-helper/assets/client.js");
     expect(forbiddenAsset.status).toBe(404);
 

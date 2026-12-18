@@ -66,19 +66,23 @@ function findBrowser() {
   return null;
 }
 
-async function healthy() {
+async function serverState(): Promise<"ok" | "degraded" | "none"> {
   try {
     const response = await fetch(`${baseUrl}/api/health`, { signal: AbortSignal.timeout(1200) });
-    return response.ok;
+    const data: any = await response.json().catch(() => null);
+    if (data && typeof data.version === "string" && (data.status === "ok" || data.status === "degraded")) {
+      return data.status === "ok" ? "ok" : "degraded";
+    }
+    return "none";
   } catch {
-    return false;
+    return "none";
   }
 }
 
 async function waitForServer(timeoutMs: number) {
   const until = Date.now() + timeoutMs;
   while (Date.now() < until) {
-    if (await healthy()) return true;
+    if ((await serverState()) === "ok") return true;
     await Bun.sleep(400);
   }
   return false;
@@ -100,7 +104,7 @@ async function main() {
   let server: ReturnType<typeof Bun.spawn> | null = null;
   let startedServer = false;
 
-  if (!(await healthy())) {
+  if ((await serverState()) === "none") {
     console.log(`Starting TEC Station on ${baseUrl} ...`);
     const logPath = join(root, "data", "logs", "desktop-server.log");
     mkdirSync(join(root, "data", "logs"), { recursive: true });

@@ -1,0 +1,9 @@
+{
+  "id": "maintenance-board",
+  "name": "Wartung & Garantie",
+  "version": "1.0.0",
+  "description": "Kompakte Übersicht über fällige Wartungen, auslaufende Garantien, Ladebedarf und offene Reparaturen.",
+  "author": "TEC Station",
+  "permission": "inventory.view",
+  "client": "client.js"
+}

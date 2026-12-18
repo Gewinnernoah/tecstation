@@ -79,13 +79,21 @@ export function matchRoute(method: string, pathname: string) {
   const parts = pathname.split("/").filter(Boolean);
   for (const r of routes) {
     if (r.method !== method) continue;
-    if (r.segments.length !== parts.length) continue;
+    const hasTrailingWildcard = r.segments.length > 0 && r.segments[r.segments.length - 1] === "*";
+    if (hasTrailingWildcard) {
+      if (parts.length < r.segments.length - 1) continue;
+    } else if (r.segments.length !== parts.length) {
+      continue;
+    }
     const params: Record<string, string> = {};
     let ok = true;
     for (let i = 0; i < r.segments.length; i++) {
       const seg = r.segments[i];
+      if (seg === "*" && i === r.segments.length - 1) {
+        params["*"] = parts.slice(i).map((part) => decodeURIComponent(part)).join("/");
+        break;
+      }
       if (seg.startsWith(":")) params[seg.slice(1)] = decodeURIComponent(parts[i]);
-      else if (seg === "*") params["*"] = parts.slice(i).join("/");
       else if (seg !== parts[i]) {
         ok = false;
         break;

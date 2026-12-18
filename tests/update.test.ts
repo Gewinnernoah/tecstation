@@ -330,6 +330,7 @@ describe("update manifest, release format and configuration", () => {
 
     expect(isAllowedReleasePath("src/server/index.ts")).toBe(true);
     expect(isAllowedReleasePath(".github/workflows/check.yml")).toBe(true);
+    expect(isAllowedReleasePath("plugin-src/checklists/plugin.json")).toBe(true);
     expect(isAllowedReleasePath("package.json")).toBe(true);
     expect(isAllowedReleasePath("API.md")).toBe(true);
     expect(isAllowedReleasePath("INSTALLATION.md")).toBe(true);
@@ -337,6 +338,7 @@ describe("update manifest, release format and configuration", () => {
     expect(UPDATE_MANAGED_PATHS).toContain("API.md");
     expect(UPDATE_MANAGED_PATHS).toContain("INSTALLATION.md");
     expect(UPDATE_MANAGED_PATHS).toContain("GO-LIVE-CHECKLISTE.md");
+    expect(UPDATE_MANAGED_PATHS).toContain("plugin-src");
     expect(isAllowedReleasePath("backup-schluessel.txt")).toBe(false);
     expect(isAllowedReleasePath("../data/tecstation.sqlite")).toBe(false);
     expect(isAllowedReleasePath("src/../../vault.key")).toBe(false);
@@ -372,6 +374,8 @@ describe("update manifest, release format and configuration", () => {
     writeFileSync(join(builder, "src", "old.sqlite3"), "must not be shipped");
     writeFileSync(join(builder, ".env"), "TEC_SECRET=must-not-ship");
     writeFileSync(join(builder, "data", "private.sqlite"), "private");
+    mkdirSync(join(builder, "plugin-src", "demo"), { recursive: true });
+    writeFileSync(join(builder, "plugin-src", "demo", "plugin.json"), '{"id":"demo"}\n');
     const pair = generateUpdateKeyPair();
     expect(pair.publicKey.length).toBe(44);
     expect(updateKeyFingerprint(pair.publicKey)).toMatch(/^[0-9a-f]{16}$/);
@@ -415,6 +419,7 @@ describe("update manifest, release format and configuration", () => {
     expect(extracted.paths).toContain("src/server/index.ts");
     expect(extracted.paths).toContain("tools/update.ts");
     expect(extracted.paths).toContain("package.json");
+    expect(extracted.paths).toContain("plugin-src/demo/plugin.json");
     expect(extracted.paths).not.toContain("src/secret.key");
     expect(extracted.paths).not.toContain("src/secret.passphrase");
     expect(extracted.paths).not.toContain("src/old.sqlite3");
@@ -693,6 +698,7 @@ describe("update apply, rollback and service supervisor", () => {
       const done = await waitFor(async () => {
         const status = readUpdateStatus(dataDir);
         if (status.pending || !status.last_update?.ok) return false;
+        if (!service.logs().includes("service.update_completed")) return false;
         try {
           const response = await fetch(`http://127.0.0.1:${port}/healthz`);
           const data: any = await response.json();
@@ -750,6 +756,7 @@ describe("update apply, rollback and service supervisor", () => {
       const rolledBack = await waitFor(async () => {
         const status = readUpdateStatus(dataDir);
         if (status.pending || !status.last_update?.rolled_back) return false;
+        if (!service.logs().includes("service.rollback_completed")) return false;
         try {
           const response = await fetch(`http://127.0.0.1:${port}/healthz`);
           const data: any = await response.json();
@@ -828,6 +835,7 @@ describe("update apply, rollback and service supervisor", () => {
       const recovered = await waitFor(async () => {
         const status = readUpdateStatus(dataDir);
         if (status.pending || !status.last_update?.rolled_back) return false;
+        if (!service.logs().includes("service.rollback_completed")) return false;
         try {
           const response = await fetch(`http://127.0.0.1:${port}/healthz`);
           const data: any = await response.json();
@@ -892,6 +900,7 @@ describe("update apply, rollback and service supervisor", () => {
       const finalized = await waitFor(async () => {
         const status = readUpdateStatus(dataDir);
         if (status.pending || !status.last_update?.ok) return false;
+        if (!service.logs().includes("service.update_completed")) return false;
         try {
           const response = await fetch(`http://127.0.0.1:${port}/healthz`);
           const data: any = await response.json();

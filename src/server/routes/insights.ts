@@ -236,9 +236,11 @@ function dayKeyToTsList(from: number, to: number) {
 GET("/api/analytics", async (ctx) => {
   requirePerm(ctx.user, "analytics.view");
   const ts = now();
-  const to = ctx.query.get("to") ? Number(ctx.query.get("to")) : ts;
+  const rawTo = Number(ctx.query.get("to"));
+  const to = Number.isFinite(rawTo) && rawTo > 0 ? rawTo : ts;
   const days = Math.max(7, Math.min(365, Number(ctx.query.get("days")) || 30));
-  const from = ctx.query.get("from") ? Number(ctx.query.get("from")) : to - days * 86400000;
+  const rawFrom = Number(ctx.query.get("from"));
+  const from = Number.isFinite(rawFrom) && rawFrom > 0 ? rawFrom : to - days * 86400000;
 
   const loanRows = q<any>(
     `SELECT l.id, l.created_at, l.starts_at, l.due_at, l.returned_at, l.status, l.teacher_id, l.room_id,
@@ -764,7 +766,7 @@ GET("/api/search", async (ctx) => {
     ? q<any>(
         `SELECT t.id, t.title, t.status, t.priority, p.name AS project_name
          FROM tasks t JOIN task_projects p ON p.id = t.project_id
-         WHERE t.archived = 0 AND (lower(t.title) LIKE ? OR lower(coalesce(t.description,'')) LIKE ? OR lower(coalesce(t.tags,'')) LIKE ?)
+         WHERE t.archived = 0 AND p.status != 'archived' AND (lower(t.title) LIKE ? OR lower(coalesce(t.description,'')) LIKE ? OR lower(coalesce(t.tags,'')) LIKE ?)
            AND (${canDo(ctx.user, "tasks.manage") ? "1=1" : "p.visibility = 'public' OR EXISTS (SELECT 1 FROM task_members m WHERE m.project_id = p.id AND m.user_id = ?)"})
          ORDER BY t.updated_at DESC LIMIT 6`
       ).all(like, like, like, ...(canDo(ctx.user, "tasks.manage") ? [] : [ctx.user.id]))

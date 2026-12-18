@@ -201,6 +201,7 @@ PATCH("/api/tasks/columns/:columnId", async (ctx) => {
   const column = q<any>("SELECT * FROM task_columns WHERE id = ?").get(ctx.params.columnId);
   if (!column) throw bad("Spalte nicht gefunden.", 404);
   const board = q<any>("SELECT * FROM task_boards WHERE id = ?").get(column.board_id);
+  if (!board) throw bad("Board nicht gefunden.", 404, "BOARD_NOT_FOUND");
   const { project } = assertProject(ctx.user, board.project_id, "manage");
   const body = await ctx.body();
   const name = body.name === undefined ? column.name : String(body.name || "").trim() || column.name;
@@ -227,6 +228,7 @@ DEL("/api/tasks/columns/:columnId", async (ctx) => {
   const column = q<any>("SELECT * FROM task_columns WHERE id = ?").get(ctx.params.columnId);
   if (!column) throw bad("Spalte nicht gefunden.", 404);
   const board = q<any>("SELECT * FROM task_boards WHERE id = ?").get(column.board_id);
+  if (!board) throw bad("Board nicht gefunden.", 404, "BOARD_NOT_FOUND");
   const { project } = assertProject(ctx.user, board.project_id, "manage");
   const count = q<any>("SELECT count(*) AS c FROM tasks WHERE column_id = ? AND archived = 0").get(column.id)?.c || 0;
   if (count) throw bad("Spalte enthält noch Aufgaben. Bitte zuerst verschieben.", 409, "COLUMN_NOT_EMPTY");

@@ -1,3 +1,23 @@
+# Only TEC Station project files are tracked. Local data, build output,
+# secrets and unrelated files in this folder stay untracked.
+/*
+!/.gitignore
+!/.github/
+!/API.md
+!/BETRIEB.md
+!/DATENBANK.md
+!/GO-LIVE-CHECKLISTE.md
+!/INSTALLATION.md
+!/README.md
+!/bun.lock
+!/install.cmd
+!/install.sh
+!/package.json
+!/plugin-src/
+!/src/
+!/tests/
+!/tools/
+
 # Dependencies, build output and local runtime data
 node_modules/
 .build/
@@ -6,7 +26,11 @@ data/
 releases/
 dist/
 .ssh/
+__pycache__/
 *.log
+*.sqlite
+*.sqlite-*
+*.sqlite3
 
 # Local secrets and environment files
 .env

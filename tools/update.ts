@@ -148,8 +148,9 @@ async function serverIsRunning(): Promise<boolean> {
       signal: AbortSignal.timeout(700),
     });
     return response.status > 0;
-  } catch {
-    return false;
+  } catch (error: any) {
+    // A timeout means the server may still be busy; never assume it is stopped.
+    return error?.name === "TimeoutError" || error?.name === "AbortError";
   }
 }
 

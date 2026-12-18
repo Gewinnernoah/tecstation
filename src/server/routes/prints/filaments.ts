@@ -24,6 +24,9 @@ POST(
     requirePerm(ctx.user, "prints.configure");
     const b = await ctx.body();
     if (!String(b.name || "").trim() || !String(b.color || "").trim()) throw bad("Name und Farbe sind erforderlich.", 400);
+    const spoolG = intParam(b.spool_g, 1000, 50, 10000);
+    const remainingRaw = Number(b.remaining_g ?? b.spool_g ?? 1000);
+    const remainingG = Number.isFinite(remainingRaw) ? Math.max(0, Math.min(spoolG, remainingRaw)) : spoolG;
     const id = uid();
     q(
       "INSERT INTO filaments (id, name, material, color, color_hex, brand, spool_g, remaining_g, low_g, price_cents, active, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,1,?)"
@@ -34,8 +37,8 @@ POST(
       String(b.color).trim(),
       String(b.color_hex || "#888888"),
       String(b.brand || "").trim() || null,
-      intParam(b.spool_g, 1000, 50, 10000),
-      Number(b.remaining_g ?? b.spool_g ?? 1000),
+      spoolG,
+      remainingG,
       intParam(b.low_g, 150, 0, 10000),
       intParam(b.price_cents, 2000, 0, 1000000),
       now()
@@ -53,6 +56,9 @@ PATCH(
     const f = q<any>("SELECT * FROM filaments WHERE id = ?").get(ctx.params.id);
     if (!f) throw bad("Filament nicht gefunden.", 404);
     const b = await ctx.body();
+    const spoolG = b.spool_g === undefined ? f.spool_g : intParam(b.spool_g, f.spool_g, 50, 10000);
+    const remainingRaw = b.remaining_g === undefined ? Number(f.remaining_g) : Number(b.remaining_g);
+    const remainingG = Number.isFinite(remainingRaw) ? Math.max(0, Math.min(spoolG, remainingRaw)) : Number(f.remaining_g) || 0;
     q(
       "UPDATE filaments SET name=?, material=?, color=?, color_hex=?, brand=?, spool_g=?, remaining_g=?, low_g=?, price_cents=?, active=? WHERE id=?"
     ).run(
@@ -61,8 +67,8 @@ PATCH(
       b.color ?? f.color,
       b.color_hex ?? f.color_hex,
       b.brand ?? f.brand,
-      b.spool_g === undefined ? f.spool_g : intParam(b.spool_g, f.spool_g, 50, 10000),
-      b.remaining_g === undefined ? f.remaining_g : Math.max(0, Number(b.remaining_g)),
+      spoolG,
+      remainingG,
       b.low_g === undefined ? f.low_g : intParam(b.low_g, f.low_g, 0, 10000),
       b.price_cents === undefined ? f.price_cents : intParam(b.price_cents, f.price_cents, 0, 1000000),
       b.active === undefined ? f.active : b.active ? 1 : 0,
@@ -81,7 +87,8 @@ POST(
     const f = q<any>("SELECT * FROM filaments WHERE id = ?").get(ctx.params.id);
     if (!f) throw bad("Filament nicht gefunden.", 404);
     const b = await ctx.body();
-    const add = Number(b.grams) || f.spool_g;
+    const requested = Number(b.grams);
+    const add = Number.isFinite(requested) && requested > 0 ? requested : Number(f.spool_g) || 1000;
     const remaining = Math.min(f.spool_g, Number(f.remaining_g) + add);
     const added = Math.max(0, Math.round((remaining - Number(f.remaining_g)) * 10) / 10);
     q("UPDATE filaments SET remaining_g = ? WHERE id = ?").run(remaining, f.id);

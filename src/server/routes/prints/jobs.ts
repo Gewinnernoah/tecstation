@@ -40,17 +40,18 @@ GET(
          p.created_at DESC
        LIMIT 200`
     ).all(...args);
-    const counts = q<any>("SELECT status, count(*) AS c FROM print_jobs GROUP BY status").all();
+    const counts = q<any>(`SELECT p.status, count(*) AS c FROM print_jobs p WHERE ${where.join(" AND ")} GROUP BY p.status`).all(...args);
     const printers = q<any>(
       `SELECT pr.*, p.code AS job_code, p.title AS job_title, p.progress AS job_progress, p.id AS job_id
-       FROM printers pr LEFT JOIN print_jobs p ON p.id = pr.current_job_id ORDER BY pr.name`
-    ).all().map(serializePrinter);
+       FROM printers pr LEFT JOIN print_jobs p ON p.id = pr.current_job_id ${manage ? "" : "AND p.teacher_id = ?"} ORDER BY pr.name`
+    ).all(...(manage ? [] : [ctx.user.id])).map(serializePrinter);
     const filamentTransactions = q<any>(
       `SELECT ft.*, f.name AS filament_name, f.material, f.color, f.color_hex, p.code AS job_code
        FROM filament_transactions ft LEFT JOIN filaments f ON f.id = ft.filament_id
        LEFT JOIN print_jobs p ON p.id = ft.job_id
+       ${manage ? "" : "WHERE p.teacher_id = ?"}
        ORDER BY ft.created_at DESC LIMIT 60`
-    ).all();
+    ).all(...(manage ? [] : [ctx.user.id]));
     const pickupReady = rows.filter((job: any) => job.status === "completed" && !job.picked_up_at).length;
     return ctx.json({
       jobs: rows.map(serializeJob),
@@ -131,7 +132,10 @@ POST(
     const material = materialId ? q<any>("SELECT * FROM filaments WHERE id = ? AND active = 1").get(materialId) : null;
     if (materialId && !material) throw bad("Das gewählte Filament ist nicht verfügbar.", 400, "INVALID_MATERIAL");
     const copies = intParam(fields.copies, 1, 1, Number(settings.max_copies) || 10);
-    const layerHeight = Number(fields.layer_height) || Number(settings.default_layer_height) || 0.2;
+    const rawLayerHeight = Number(fields.layer_height);
+    const layerHeight = Number.isFinite(rawLayerHeight) && rawLayerHeight > 0
+      ? Math.max(0.05, Math.min(1.2, rawLayerHeight))
+      : Number(settings.default_layer_height) || 0.2;
     const infill = intParam(fields.infill, Number(settings.default_infill) || 20, 0, 100);
     const estimate = estimatePrint(info.dims, { infill, layerHeight, copies });
     const printerOptions = q<any>("SELECT id, name, bed FROM printers ORDER BY name").all();
@@ -145,9 +149,12 @@ POST(
     const requestedGrams = Number(fields.grams);
     const grams = Math.max(
       1,
-      Number.isFinite(requestedGrams) && requestedGrams > 0
-        ? requestedGrams * copies
-        : estimate?.grams || (Number(settings.default_grams) || 40) * copies,
+      Math.min(
+        100000,
+        Number.isFinite(requestedGrams) && requestedGrams > 0
+          ? requestedGrams * copies
+          : estimate?.grams || (Number(settings.default_grams) || 40) * copies,
+      ),
     );
     if (material && material.remaining_g < grams) {
       throw bad(`Nicht genug Filament: ${Math.round(material.remaining_g)} g übrig, ${grams} g benötigt.`, 409, "NOT_ENOUGH_FILAMENT");

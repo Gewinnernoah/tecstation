@@ -57,12 +57,14 @@ async function serverIsRunning(): Promise<boolean> {
   const host = config.host === "0.0.0.0" || config.host === "::" ? "127.0.0.1" : config.host;
   const urlHost = host.includes(":") ? `[${host}]` : host;
   try {
-    const response = await fetch(`http://${urlHost}:${config.port}/api/health`, {
+    await fetch(`http://${urlHost}:${config.port}/api/health`, {
       signal: AbortSignal.timeout(700),
     });
-    return response.ok;
-  } catch {
-    return false;
+    // Any HTTP response (even a degraded 503) proves the server is running.
+    return true;
+  } catch (error: any) {
+    // A timeout means the server may still be busy; never assume it is stopped.
+    return error?.name === "TimeoutError" || error?.name === "AbortError";
   }
 }
 

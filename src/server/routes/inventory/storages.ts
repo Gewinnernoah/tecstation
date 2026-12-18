@@ -76,8 +76,9 @@ PATCH(
     const row = q<any>("SELECT * FROM storages WHERE id = ?").get(ctx.params.id);
     if (!row) throw bad("Lagerort nicht gefunden.", 404, "NOT_FOUND");
     const body = await ctx.body();
-    const building = body.building ?? row.building;
-    const room = body.room ?? row.room;
+    const building = String(body.building ?? row.building ?? "").trim();
+    if (!building) throw bad("Bitte ein Gebäude angeben.", 400, "INVALID_BUILDING");
+    const room = body.room === undefined ? row.room : String(body.room || "").trim() || null;
     const textChanged = building !== row.building || room !== row.room;
     // Keep an existing link when only unrelated fields change; re-resolve when
     // the location text is edited.
@@ -104,6 +105,10 @@ DEL(
     requirePerm(ctx.user, "inventory.manage");
     const count = q<any>("SELECT count(*) AS c FROM items WHERE storage_id = ?").get(ctx.params.id)?.c || 0;
     if (count > 0) throw bad(`An diesem Lagerort liegen noch ${count} Gerät${count === 1 ? "" : "e"}. Bitte zuerst umlagern.`, 409, "STORAGE_IN_USE");
+    const consumableCount = q<any>("SELECT count(*) AS c FROM consumables WHERE storage_id = ?").get(ctx.params.id)?.c || 0;
+    if (consumableCount > 0) {
+      throw bad("Dieser Lagerort wird noch von Verbrauchsmaterial verwendet. Bitte zuerst umlagern.", 409, "STORAGE_IN_USE");
+    }
     q("DELETE FROM storages WHERE id = ?").run(ctx.params.id);
     audit(ctx.user.id, "storage.deleted", "storage", ctx.params.id, {}, ctx.ip);
     return ctx.json({ ok: true });

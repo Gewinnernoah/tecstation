@@ -57,17 +57,20 @@ PATCH(
     const printer = q<any>("SELECT * FROM printers WHERE id = ?").get(ctx.params.id);
     if (!printer) throw bad("Drucker nicht gefunden.", 404);
     const b = await ctx.body();
+    const name = b.name === undefined ? printer.name : String(b.name || "").trim();
+    if (!name) throw bad("Bitte einen Druckernamen eingeben.", 400, "INVALID_NAME");
     const bed = b.bed === undefined ? printer.bed : (() => {
       const parsed = parseBuildVolume(b.bed);
       return `${parsed.x}x${parsed.y}x${parsed.z}`;
     })();
+    const nozzle = b.nozzle === undefined ? printer.nozzle : Number(b.nozzle);
     q(
       `UPDATE printers SET name=?, model=?, status=?, nozzle=?, bed=?, notes=?, maintenance_interval_hours=?, cleaning_interval_hours=? WHERE id=?`
     ).run(
-      b.name ?? printer.name,
+      name,
       b.model ?? printer.model,
       ["idle", "printing", "maintenance", "offline"].includes(b.status) ? b.status : printer.status,
-      b.nozzle === undefined ? printer.nozzle : Number(b.nozzle),
+      Number.isFinite(nozzle) ? Math.max(0.1, Math.min(2, nozzle)) : printer.nozzle,
       bed,
       b.notes ?? printer.notes,
       b.maintenance_interval_hours === undefined
@@ -147,12 +150,16 @@ POST(
     const printer = q<any>("SELECT * FROM printers WHERE api_token = ?").get(hash);
     if (!printer) throw bad("Unbekanntes Drucker-Token.", 401, "UNAUTHENTICATED");
     const b = await ctx.body();
-    q("UPDATE printers SET last_seen_at = ?, status = coalesce(?, status) WHERE id = ?").run(now(), b.status || null, printer.id);
+    const printerStatus = ["idle", "printing", "maintenance", "offline"].includes(String(b.status || ""))
+      ? String(b.status)
+      : null;
+    q("UPDATE printers SET last_seen_at = ?, status = coalesce(?, status) WHERE id = ?").run(now(), printerStatus, printer.id);
     let job = null;
-    const jobId = b.job_id || printer.current_job_id;
+    // A printer may only report progress for the job that is assigned to it.
+    const jobId = printer.current_job_id;
     if (jobId) {
       const row = q<any>("SELECT * FROM print_jobs WHERE id = ?").get(jobId);
-      if (row && ["printing", "paused", "approved"].includes(row.status)) {
+      if (row && row.printer_id === printer.id && ["printing", "paused"].includes(row.status)) {
         job = applyProgress(row, { ...b, source: "printer" });
       }
     }

@@ -42,6 +42,7 @@ function usageHoursSince(printer: any, since: number | null | undefined): number
 
 export function serializePrinter(printer: any) {
   if (!printer) return printer;
+  const { api_token: _apiToken, ...safePrinter } = printer;
   const hours = Number(printer.hours) || 0;
   const maintenanceInterval = Number(printer.maintenance_interval_hours) || 200;
   const cleaningInterval = Number(printer.cleaning_interval_hours) || 50;
@@ -49,7 +50,7 @@ export function serializePrinter(printer: any) {
   const hoursSinceCleaning = printer.last_cleaned_at ? usageHoursSince(printer, printer.last_cleaned_at) : hours;
   const bed = parseBuildVolume(printer.bed);
   return {
-    ...printer,
+    ...safePrinter,
     bed_volume: bed,
     maintenance_interval_hours: maintenanceInterval,
     cleaning_interval_hours: cleaningInterval,
@@ -138,8 +139,9 @@ export function applyProgress(job: any, input: { progress?: number; layer?: numb
   }
   const totalLayers = input.total_layers ? intParam(input.total_layers, job.total_layers || 0, 0, 1_000_000) : job.total_layers;
   const layer = input.layer != null ? intParam(input.layer, job.current_layer || 0, 0, 1_000_000) : job.current_layer;
-  let progress = input.progress != null ? Math.max(0, Math.min(100, Number(input.progress))) : job.progress;
-  if (input.progress == null && totalLayers && layer != null) progress = Math.round((layer / totalLayers) * 1000) / 10;
+  const hasProgress = input.progress != null && Number.isFinite(Number(input.progress));
+  let progress = hasProgress ? Math.max(0, Math.min(100, Number(input.progress))) : Number(job.progress) || 0;
+  if (!hasProgress && totalLayers && layer != null) progress = Math.round((layer / totalLayers) * 1000) / 10;
   const status = input.status && ["printing", "paused"].includes(input.status) ? input.status : job.status;
   const startedAt = job.started_at || now();
   q("UPDATE print_jobs SET progress=?, current_layer=?, total_layers=?, status=?, started_at=coalesce(started_at, ?), updated_at=? WHERE id=?").run(

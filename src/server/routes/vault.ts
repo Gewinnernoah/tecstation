@@ -264,7 +264,7 @@ POST(
     const body = await ctx.body().catch(() => ({}) as any);
     const reauthPassword = String(body.password ?? "");
     if (!reauthPassword) throw bad("Bitte bestätigen Sie Ihr Passwort.", 400, "REAUTH_REQUIRED");
-    const viewer = q<any>("SELECT id, password_hash, totp_enabled, totp_secret FROM users WHERE id = ?").get(ctx.user.id);
+    const viewer = q<any>("SELECT id, password_hash, totp_enabled, totp_secret, totp_last_step FROM users WHERE id = ?").get(ctx.user.id);
     if (!viewer || !(await verifyPassword(reauthPassword, viewer.password_hash))) {
       audit(ctx.user.id, "vault.reauth_failed", "vault", ctx.params.id, {}, ctx.ip);
       throw bad("Das Passwort ist nicht korrekt.", 400, "REAUTH_FAILED");
@@ -343,7 +343,7 @@ POST(
     const body = await ctx.body().catch(() => ({}) as any);
     const password = String(body.password ?? "");
     if (!password) throw bad("Bitte bestätigen Sie Ihr Passwort.", 400, "REAUTH_REQUIRED");
-    const viewer = q<any>("SELECT id, password_hash, totp_enabled, totp_secret FROM users WHERE id = ?").get(ctx.user.id);
+    const viewer = q<any>("SELECT id, password_hash, totp_enabled, totp_secret, totp_last_step FROM users WHERE id = ?").get(ctx.user.id);
     if (!viewer || !(await verifyPassword(password, viewer.password_hash))) {
       audit(ctx.user.id, "vault.reauth_failed", "vault", null, {}, ctx.ip);
       throw bad("Das Passwort ist nicht korrekt.", 400, "REAUTH_FAILED");

@@ -66,7 +66,12 @@ export function resolveSession(req: Request): SessionInfo {
   const cookie = req.headers.get("cookie") || "";
   const match = cookie.match(new RegExp(`(?:^|;\\s*)${SESSION_COOKIE}=([^;]+)`));
   if (!match) return null;
-  const token = decodeURIComponent(match[1]);
+  let token: string;
+  try {
+    token = decodeURIComponent(match[1]);
+  } catch {
+    return null;
+  }
   const row = q<any>(
     `SELECT s.id AS session_id, s.last_seen, s.created_at AS session_created, s.kind, s.user_id, s.ip, s.user_agent,
             u.id, u.username, u.display_name, u.email, u.role, u.active, u.permissions, u.denied_permissions,

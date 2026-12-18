@@ -1,4 +1,5 @@
 import QRCode from "qrcode";
+import { config } from "../config";
 import {
   authenticate,
   authenticateWithPasskey,
@@ -69,7 +70,7 @@ GET(
       needs_setup: users === 0,
       user_count: users,
       app_name: "TEC Station",
-      version: "1.0.0",
+      version: config.version,
       school_name: users ? school.name : null,
       demo_available: demo > 0,
       allow_password_login: security.allow_password_login !== false,
@@ -201,6 +202,8 @@ GET("/api/auth/2fa", async (ctx) => {
 });
 
 POST("/api/auth/2fa/setup", async (ctx) => {
+  if (!rateLimit(`2fa-setup:${ctx.user.id}`, 10, 60_000))
+    throw bad("Zu viele Versuche. Bitte eine Minute warten.", 429, "RATE_LIMITED");
   const body = await ctx.body();
   const user = q<any>("SELECT * FROM users WHERE id = ?").get(ctx.user.id);
   if (!(await verifyPassword(String(body.password || ""), user.password_hash))) {
@@ -218,6 +221,8 @@ POST("/api/auth/2fa/setup", async (ctx) => {
 });
 
 POST("/api/auth/2fa/enable", async (ctx) => {
+  if (!rateLimit(`2fa-enable:${ctx.user.id}`, 10, 60_000))
+    throw bad("Zu viele Versuche. Bitte eine Minute warten.", 429, "RATE_LIMITED");
   const body = await ctx.body();
   const user = q<any>("SELECT * FROM users WHERE id = ?").get(ctx.user.id);
   if (user.totp_enabled) throw bad("Zwei-Faktor-Authentifizierung ist bereits aktiv.", 409, "TOTP_ALREADY_ENABLED");
@@ -232,20 +237,26 @@ POST("/api/auth/2fa/enable", async (ctx) => {
       "TOTP_SEED_UNREADABLE"
     );
   }
-  const verification = verifyTotp(seed, String(body.code || ""));
+  const verification = verifyTotp(seed, String(body.code || ""), user.totp_last_step ?? null);
   if (!verification.valid) throw bad("Der Code ist ungültig. Prüfen Sie die Uhrzeit Ihres Geräts.", 400, "INVALID_TOTP_CODE");
   const codes = generateRecoveryCodes();
   q("DELETE FROM user_recovery_codes WHERE user_id = ?").run(user.id);
   for (const hash of codes.hashes) {
     q("INSERT INTO user_recovery_codes (id, user_id, code_hash, created_at) VALUES (?,?,?,?)").run(uid(), user.id, hash, now());
   }
-  q("UPDATE users SET totp_enabled = 1, totp_confirmed_at = ?, totp_last_step = NULL WHERE id = ?").run(now(), user.id);
+  q("UPDATE users SET totp_enabled = 1, totp_confirmed_at = ?, totp_last_step = ?, totp_failed_attempts = 0, totp_locked_until = NULL WHERE id = ?").run(
+    now(),
+    verification.step ?? null,
+    user.id
+  );
   q("UPDATE users SET totp_required_until = NULL WHERE id = ?").run(user.id);
   audit(user.id, "auth.2fa_enabled", "user", user.id, {}, ctx.ip);
   return ctx.json({ ok: true, enabled: true, recovery_codes: codes.plain, recovery_codes_remaining: codes.plain.length });
 });
 
 POST("/api/auth/2fa/disable", async (ctx) => {
+  if (!rateLimit(`2fa-disable:${ctx.user.id}`, 10, 60_000))
+    throw bad("Zu viele Versuche. Bitte eine Minute warten.", 429, "RATE_LIMITED");
   const body = await ctx.body();
   const user = q<any>("SELECT * FROM users WHERE id = ?").get(ctx.user.id);
   if (!(await verifyPassword(String(body.password || ""), user.password_hash))) {
@@ -265,6 +276,8 @@ POST("/api/auth/2fa/disable", async (ctx) => {
 });
 
 POST("/api/auth/2fa/recovery-codes", async (ctx) => {
+  if (!rateLimit(`2fa-recovery:${ctx.user.id}`, 10, 60_000))
+    throw bad("Zu viele Versuche. Bitte eine Minute warten.", 429, "RATE_LIMITED");
   const body = await ctx.body();
   const user = q<any>("SELECT * FROM users WHERE id = ?").get(ctx.user.id);
   if (!user.totp_enabled) throw bad("Zwei-Faktor-Authentifizierung ist nicht aktiv.", 409, "TOTP_DISABLED");
@@ -310,6 +323,8 @@ POST("/api/auth/heartbeat", async (ctx) => {
 
 POST("/api/auth/password", async (ctx) => {
   if (!ctx.user) throw bad("Bitte melden Sie sich an.", 401, "UNAUTHENTICATED");
+  if (!rateLimit(`password-change:${ctx.user.id}`, 10, 60_000))
+    throw bad("Zu viele Versuche. Bitte eine Minute warten.", 429, "RATE_LIMITED");
   const body = await ctx.body();
   const current = String(body.current || "");
   const next = String(body.next || "");

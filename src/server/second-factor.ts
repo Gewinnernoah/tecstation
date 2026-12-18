@@ -15,7 +15,18 @@ export function checkSecondFactor(user: any, code: string): boolean {
   const clean = String(code || "").trim();
   if (/^\d{6}$/.test(clean.replace(/\s/g, "")) && user.totp_secret) {
     try {
-      if (verifyTotp(decryptTotpSecret(user.id, user.totp_secret), clean).valid) return true;
+      const verification = verifyTotp(
+        decryptTotpSecret(user.id, user.totp_secret),
+        clean,
+        user.totp_last_step ?? null
+      );
+      if (verification.valid) {
+        if (typeof verification.step === "number") {
+          q("UPDATE users SET totp_last_step = ? WHERE id = ?").run(verification.step, user.id);
+          user.totp_last_step = verification.step;
+        }
+        return true;
+      }
     } catch (error: any) {
       // Fall through to recovery codes when the TOTP seed cannot be decrypted.
       log("warn", "TOTP seed could not be decrypted while checking a second factor", {

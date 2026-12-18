@@ -9,7 +9,7 @@ function auditSummary(id: string) {
      FROM audit_entries ae LEFT JOIN items i ON i.id = ae.item_id WHERE ae.audit_id = ? ORDER BY ae.found ASC, i.name`
   ).all(id);
   const missing = rows.filter((r) => !r.found && r.item_id);
-  const unexpected = rows.filter((r) => r.found && !r.item_id);
+  const unexpected = rows.filter((r) => r.found && (!r.item_id || r.expected_storage === "__unexpected__"));
   const missingValue = missing.reduce((sum: number, r: any) => sum + (r.value_cents || 0), 0);
   let risk = "low";
   if (missing.length >= 3 || missingValue >= 50000) risk = "medium";
@@ -95,7 +95,7 @@ POST(
     if (entry) {
       q("UPDATE audit_entries SET found = 1, scanned_at = ? WHERE id = ?").run(now(), entry.id);
     } else {
-      q("INSERT INTO audit_entries (id, audit_id, item_id, code, found, scanned_at) VALUES (?,?,?,?,1,?)").run(
+      q("INSERT INTO audit_entries (id, audit_id, item_id, code, found, scanned_at, expected_storage) VALUES (?,?,?,?,1,?,'__unexpected__')").run(
         uid(),
         auditRow.id,
         item.id,

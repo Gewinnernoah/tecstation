@@ -898,6 +898,9 @@ export function seedDemoSchool(adminId: string) {
   }
 
   refreshItemStatuses();
+  q("INSERT INTO meta (key, value) VALUES ('demo_seeded_at', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(
+    String(now())
+  );
 
   return {
     users: teacherIds.length + staffIds.length + 1,

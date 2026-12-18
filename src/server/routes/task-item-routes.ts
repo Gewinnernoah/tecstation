@@ -1,4 +1,4 @@
-import { audit, notify, now, q, requirePerm, uid } from "../db";
+import { audit, can, notify, now, q, requirePerm, uid } from "../db";
 import { bad, DEL, GET, PATCH, POST, parseForm, saveUpload } from "../http";
 import { changed } from "../realtime";
 import { assertFreshUpdate } from "../concurrency";
@@ -71,10 +71,19 @@ PATCH("/api/tasks/:id", async (ctx) => {
   let nextStatus = task.status;
   let nextColumnId = task.column_id;
   let columnChanged = false;
+  const nextBoardId = "board_id" in body ? (body.board_id ? String(body.board_id) : null) : task.board_id;
+  if ("board_id" in body) {
+    if ("board_id" in body && body.board_id && !q<any>("SELECT id FROM task_boards WHERE id = ? AND project_id = ?").get(nextBoardId, task.project_id)) {
+      throw bad("Board nicht gefunden.", 404, "BOARD_NOT_FOUND");
+    }
+    if (!nextBoardId) throw bad("Board ist erforderlich.", 400, "BOARD_REQUIRED");
+  }
+  const boardChanged = nextBoardId !== task.board_id;
 
   if ("column_id" in body) {
     if (!body.column_id) throw bad("Spalte ist erforderlich.", 400);
-    const column = columnFor(task.board_id, String(body.column_id));
+    if (!nextBoardId) throw bad("Board ist erforderlich.", 400, "BOARD_REQUIRED");
+    const column = columnFor(nextBoardId, String(body.column_id));
     const count = q<any>("SELECT count(*) AS c FROM tasks WHERE column_id = ? AND id != ? AND archived = 0").get(column.id, task.id)?.c || 0;
     if (column.wip_limit && column.category !== "done" && count >= column.wip_limit && !body.force) {
       throw bad(`WIP-Limit von ${column.name} erreicht (${count}/${column.wip_limit}).`, 409, "WIP_LIMIT");
@@ -86,12 +95,23 @@ PATCH("/api/tasks/:id", async (ctx) => {
     args.push(column.id);
   } else if ("status" in body) {
     if (!TASK_STATUSES.includes(body.status)) throw bad("Ungültiger Status.", 400);
-    const column = q<any>("SELECT * FROM task_columns WHERE board_id = ? AND category = ? ORDER BY sort LIMIT 1").get(task.board_id, body.status);
+    if (!nextBoardId) throw bad("Board ist erforderlich.", 400, "BOARD_REQUIRED");
+    const column = q<any>("SELECT * FROM task_columns WHERE board_id = ? AND category = ? ORDER BY sort LIMIT 1").get(nextBoardId, body.status);
     if (!column) throw bad("Für diesen Status gibt es keine Spalte.", 400);
     const count = q<any>("SELECT count(*) AS c FROM tasks WHERE column_id = ? AND id != ? AND archived = 0").get(column.id, task.id)?.c || 0;
     if (column.wip_limit && column.category !== "done" && count >= column.wip_limit && !body.force) {
       throw bad(`WIP-Limit von ${column.name} erreicht (${count}/${column.wip_limit}).`, 409, "WIP_LIMIT");
     }
+    nextColumnId = column.id;
+    nextStatus = column.category;
+    columnChanged = true;
+    updates.push("column_id = ?");
+    args.push(column.id);
+  } else if (boardChanged) {
+    const column =
+      q<any>("SELECT * FROM task_columns WHERE board_id = ? AND category = ? ORDER BY sort LIMIT 1").get(nextBoardId, task.status) ||
+      q<any>("SELECT * FROM task_columns WHERE board_id = ? ORDER BY sort LIMIT 1").get(nextBoardId);
+    if (!column) throw bad("Das neue Board hat keine Spalten.", 400, "BOARD_EMPTY");
     nextColumnId = column.id;
     nextStatus = column.category;
     columnChanged = true;
@@ -138,13 +158,20 @@ PATCH("/api/tasks/:id", async (ctx) => {
     const value = body[key] || null;
     if (key === "assignee_id" && value && !q<any>("SELECT id FROM users WHERE id = ? AND active = 1").get(value)) throw bad("Person nicht gefunden.", 404);
     if (key === "sprint_id" && value && !q<any>("SELECT id FROM task_sprints WHERE id = ? AND project_id = ?").get(value, task.project_id)) throw bad("Sprint nicht gefunden.", 404);
+    if (key === "event_id" && value && !can(ctx.user, "events.view")) throw bad("Für die Verknüpfung mit Veranstaltungen fehlt die Berechtigung.", 403, "FORBIDDEN");
     if (key === "event_id" && value && !q<any>("SELECT id FROM events WHERE id = ?").get(value)) throw bad("Veranstaltung nicht gefunden.", 404);
     if (key === "parent_id") {
       if (value === task.id) throw bad("Eine Aufgabe kann nicht ihre eigene Unteraufgabe sein.", 400);
       if (value) {
-        const parent = q<any>("SELECT id, parent_id FROM tasks WHERE id = ? AND project_id = ? AND archived = 0").get(value, task.project_id);
+        let parent = q<any>("SELECT id, parent_id FROM tasks WHERE id = ? AND project_id = ? AND archived = 0").get(value, task.project_id);
         if (!parent) throw bad("Übergeordnete Aufgabe nicht gefunden.", 404);
-        if (parent.id === task.id) throw bad("Ungültige Hierarchie.", 400);
+        const seen = new Set<string>();
+        while (parent) {
+          if (parent.id === task.id) throw bad("Ungültige Hierarchie: Die Aufgabe kann nicht unter einer eigenen Unteraufgabe hängen.", 400, "HIERARCHY_CYCLE");
+          if (!parent.parent_id || seen.has(parent.id)) break;
+          seen.add(parent.id);
+          parent = q<any>("SELECT id, parent_id FROM tasks WHERE id = ? AND project_id = ? AND archived = 0").get(parent.parent_id, task.project_id);
+        }
       }
     }
     updates.push(`${key} = ?`);
@@ -160,9 +187,9 @@ PATCH("/api/tasks/:id", async (ctx) => {
   for (const key of ["estimate_minutes", "spent_minutes", "sort", "board_id"]) {
     if (!(key in body)) continue;
     if (key === "board_id") {
-      if (body.board_id && !q<any>("SELECT id FROM task_boards WHERE id = ? AND project_id = ?").get(body.board_id, task.project_id)) throw bad("Board nicht gefunden.", 404);
+      if (!nextBoardId) throw bad("Board ist erforderlich.", 400, "BOARD_REQUIRED");
       updates.push("board_id = ?");
-      args.push(body.board_id || null);
+      args.push(nextBoardId);
     } else {
       updates.push(`${key} = ?`);
       args.push(key === "sort" ? intParam(body.sort, task.sort, 0, 100000) : intParam(body[key], 0, 0, 1000000));
@@ -523,6 +550,7 @@ POST("/api/tasks/templates/:templateId/apply", async (ctx) => {
   requirePerm(ctx.user, "tasks.view");
   const template = q<any>("SELECT * FROM task_templates WHERE id = ?").get(ctx.params.templateId);
   if (!template) throw bad("Vorlage nicht gefunden.", 404);
+  assertProject(ctx.user, template.project_id, "view");
   const body = await ctx.body();
   const projectId = String(body.project_id || template.project_id || "");
   const { project } = assertProject(ctx.user, projectId, "contribute");

@@ -52,6 +52,7 @@ export const UPDATE_MANAGED_PATHS = [
   "src",
   "tools",
   "tests",
+  "plugin-src",
   ".github",
   "package.json",
   "bun.lock",
@@ -65,7 +66,7 @@ export const UPDATE_MANAGED_PATHS = [
   "install.sh",
 ] as const;
 
-const RELEASE_TOP_LEVEL_DIRS = new Set(["src", "tools", "tests", ".github"]);
+const RELEASE_TOP_LEVEL_DIRS = new Set(["src", "tools", "tests", "plugin-src", ".github"]);
 const RELEASE_TOP_LEVEL_FILES = new Set(
   UPDATE_MANAGED_PATHS.filter((path) => !RELEASE_TOP_LEVEL_DIRS.has(path)),
 );

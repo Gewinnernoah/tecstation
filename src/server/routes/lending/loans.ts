@@ -299,11 +299,28 @@ POST(
     if (loan.status !== "requested") throw bad("Nur angefragte Ausleihen können genehmigt werden.", 409, "INVALID_STATE");
     const body = await ctx.body();
     const due = body.due_at ? parseTs(body.due_at) : loan.due_at;
+    if (due <= loan.starts_at) throw bad("Die Rückgabe muss nach der Abholung liegen.", 400, "INVALID_WINDOW");
     const roomId = body.room_id ? String(body.room_id) : loan.room_id;
     if (roomId && !q<any>("SELECT id FROM rooms WHERE id = ? AND archived = 0").get(roomId)) {
       throw bad("Raum nicht gefunden.", 400, "INVALID_ROOM");
     }
     const itemIds = q<any>("SELECT item_id FROM loan_items WHERE loan_id = ?").all(loan.id).map((r: any) => r.item_id);
+    const items = itemIds.length
+      ? q<any>(`SELECT id, name, status, audience FROM items WHERE id IN (${itemIds.map(() => "?").join(",")})`).all(...itemIds)
+      : [];
+    const blocked = items.filter((item: any) => ["maintenance", "defective"].includes(item.status));
+    if (blocked.length) {
+      throw bad(`Nicht verfügbar (Wartung/defekt): ${blocked.map((item: any) => item.name).join(", ")}`, 409, "ITEM_UNAVAILABLE");
+    }
+    const borrower = ensureTeacherActive(loan.teacher_id);
+    const restricted = items.filter((item: any) => !audienceAllows(item, borrower.role));
+    if (restricted.length) {
+      throw bad(
+        `Dieses Gerät ist für die Rolle der ausleihenden Person nicht freigegeben: ${restricted.map((item: any) => item.name).join(", ")}`,
+        403,
+        "AUDIENCE_RESTRICTED"
+      );
+    }
     const conflict = checkAvailability(itemIds, loan.starts_at, due, loan.id);
     if (!conflict.ok) throw bad("Die Geräte sind in diesem Zeitraum nicht mehr verfügbar.", 409, "DOUBLE_BOOKED");
     q("UPDATE loans SET status = 'approved', approved_by = ?, due_at = ?, room_id = ?, updated_at = ? WHERE id = ?").run(

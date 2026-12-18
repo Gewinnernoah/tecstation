@@ -223,6 +223,7 @@ export function getSetting<T = any>(key: string): T {
 
 function deepMerge(target: any, patch: any) {
   for (const [k, v] of Object.entries(patch || {})) {
+    if (k === "__proto__" || k === "constructor" || k === "prototype") continue;
     if (v && typeof v === "object" && !Array.isArray(v) && target[k] && typeof target[k] === "object" && !Array.isArray(target[k])) {
       deepMerge(target[k], v);
     } else {
@@ -274,14 +275,16 @@ export function nextCode(prefix: string, width = 4): string {
 export function effectivePermissions(user: any): string[] {
   if (!user) return [];
   const base = new Set(ROLE_PERMISSIONS[user.role] || []);
-  let grants: string[] = [];
-  let denied: string[] = [];
-  try {
-    grants = JSON.parse(user.permissions || "[]");
-  } catch {}
-  try {
-    denied = JSON.parse(user.denied_permissions || "[]");
-  } catch {}
+  const parseList = (value: any): string[] => {
+    try {
+      const parsed = typeof value === "string" ? JSON.parse(value || "[]") : value;
+      return Array.isArray(parsed) ? parsed.filter((entry): entry is string => typeof entry === "string") : [];
+    } catch {
+      return [];
+    }
+  };
+  const grants = parseList(user.permissions);
+  const denied = parseList(user.denied_permissions);
   for (const g of grants) if ((PERMISSIONS as string[]).includes(g)) base.add(g);
   if (vaultScopesImplyView(base)) base.add("passwords.view");
   for (const d of denied) base.delete(d);

@@ -1,4 +1,4 @@
-import { notify, now, parseJson, q, uid } from "../db";
+import { can, notify, now, parseJson, q, uid } from "../db";
 import { checkAvailability } from "../domain";
 import { DEFAULT_EVENT_TEMPLATES } from "../defaults";
 import {
@@ -90,7 +90,7 @@ export function milestoneSchedule(event: any) {
     }));
 }
 
-export function eventDetail(id: string) {
+export function eventDetail(id: string, viewer?: any) {
   const event = eventRow(id);
   if (!event) return null;
   event.tech_requirements = parseJson(event.tech_requirements, []);
@@ -180,6 +180,15 @@ export function eventDetail(id: string) {
          FROM loans l WHERE l.id = ?`
       ).get(event.reservation_loan_id) || null
     : null;
+  if (viewer) {
+    if (!can(viewer, "events.manage")) {
+      event.crew = event.crew.map(({ email: _email, phone: _phone, ...member }: any) => member);
+    }
+    if (!can(viewer, "inventory.view")) {
+      event.equipment = [];
+      event.materials = [];
+    }
+  }
   const open = event.tasks.filter((task: any) => task.status !== "done");
   event.summary = {
     task_count: event.tasks.length,

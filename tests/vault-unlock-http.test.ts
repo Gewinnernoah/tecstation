@@ -113,7 +113,15 @@ describe("vault unlock rules over HTTP", () => {
     expect(setup2fa.status).toBe(200);
     const secret = setup2fa.data.secret as string;
     const code = (offset = 0) => totpForStep(secret, currentTotpStep() + offset);
-    expect((await post("/api/auth/2fa/enable", { code: code(0) })).status).toBe(200);
+    const enableCode = code(0);
+    const enable = await post("/api/auth/2fa/enable", { code: enableCode });
+    expect(enable.status).toBe(200);
+    const recoveryCode = enable.data.recovery_codes?.[0];
+    expect(typeof recoveryCode).toBe("string");
+
+    // The code used to enable 2FA must not be replayable for another action.
+    const enableReplay = await post("/api/auth/2fa/recovery-codes", { code: enableCode });
+    expect(enableReplay.status).toBe(400);
 
     const unlockWithoutCode = await post("/api/vault/unlock", { password });
     expect(unlockWithoutCode.status).toBe(400);
@@ -125,8 +133,13 @@ describe("vault unlock rules over HTTP", () => {
     expect(revealWithoutWindow.data.code).toBe("SECOND_FACTOR_REQUIRED");
 
     // Password plus code unlocks for this session; notes and note search follow.
-    const unlock = await post("/api/vault/unlock", { password, code: code(1) });
+    const unlockCode = code(1);
+    const unlock = await post("/api/vault/unlock", { password, code: unlockCode });
     expect(unlock.status).toBe(200);
+
+    // The same TOTP step must not be accepted a second time for a sensitive action.
+    const replayed = await post("/api/auth/2fa/recovery-codes", { code: unlockCode });
+    expect(replayed.status).toBe(400);
 
     const unlocked = await get("/api/vault");
     const unlockedEntry = unlocked.data.entries.find((entry: any) => entry.id === entryId);
@@ -146,7 +159,7 @@ describe("vault unlock rules over HTTP", () => {
     expect(login.data.requires_2fa).toBe(true);
     const secondLogin = await post("/api/auth/2fa/login", {
       challenge_token: login.data.challenge_token,
-      code: code(1),
+      code: recoveryCode,
     });
     expect(secondLogin.status).toBe(200);
 

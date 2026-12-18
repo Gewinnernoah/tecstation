@@ -188,6 +188,8 @@ function createPluginApi(id: string, manifest: PluginManifest, recordRoutes: str
       throw new Error(`Ungültiger Plugin-Routenpfad: ${raw}`);
     if (!/^\/[A-Za-z0-9._:][A-Za-z0-9._:/*-]*$/.test(raw) || raw === "/client.js" || raw === "/assets" || raw.startsWith("/assets/"))
       throw new Error(`Ungültiger Plugin-Routenpfad: ${raw || "(leer)"}. Routen brauchen einen eigenen Unterpfad, z. B. "/info".`);
+    if (raw.includes("*") && (!raw.endsWith("/*") || raw.slice(0, -2).includes("*")))
+      throw new Error(`Ungültiger Plugin-Routenpfad: ${raw}. Ein Platzhalter "*" ist nur als letztes Pfadsegment erlaubt.`);
     const suffix = raw;
     const fullPath = `${base}${suffix}`;
     const key = `${verb} ${fullPath}`;

@@ -1,0 +1,10 @@
+{
+  "id": "shift-handover",
+  "name": "Schichtübergabe",
+  "version": "1.0.0",
+  "description": "Gemeinsames Notizbuch für die Übergabe im TEC-Team: offene Hinweise, wichtige Meldungen und erledigte Einträge.",
+  "author": "TEC Station",
+  "permission": "authenticated",
+  "server": "server.js",
+  "client": "client.js"
+}

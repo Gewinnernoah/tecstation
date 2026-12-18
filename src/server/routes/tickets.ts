@@ -527,7 +527,13 @@ PATCH(
         updates.push("resolution = ?");
         args.push(String(b.resolution || ticket.resolution || "").trim() || null);
       }
-      if (b.status === "closed") updates.push("closed_at = " + now());
+      if (b.status === "closed") {
+        updates.push("closed_at = ?");
+        args.push(now());
+      }
+      if (["open", "in_progress", "waiting"].includes(b.status)) {
+        updates.push("resolved_at = NULL", "closed_at = NULL");
+      }
       notes.push(`Status → ${TICKET_STATUS_LABELS[b.status] || b.status}`);
       notify({
         userId: ticket.created_by,

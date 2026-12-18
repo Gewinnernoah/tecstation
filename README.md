@@ -333,7 +333,7 @@ Automatic updates are opt-in and run only under the service wrapper `bun run ser
 2. Only a newer `x.y.z` version is accepted. The Ed25519 signature over the canonical manifest payload must match `TEC_UPDATE_PUBLIC_KEY`; the downloaded archive must match the signed size and SHA-256 checksum and contain only allowlisted app paths (no `data/`, `.env`, keys or `node_modules`).
 3. The release is extracted to a temporary staging directory and checked there with `bun install --frozen-lockfile --ignore-scripts`, `bun run build` and `bun test` with a clean test environment. Live files and data are untouched during this step.
 4. Before any swap, TEC Station stops the server, creates and verifies a complete backup bundle (database, encrypted key sidecar, manifest, files) and snapshots the previous app files under `data/updates/rollback/`.
-5. Managed app paths (`src/`, `tools/`, `tests/`, `.github/`, `package.json`, `bun.lock`, docs and install scripts) are replaced and runtime dependencies are installed. The transaction is recorded in `data/updates/status.json` as pending.
+5. Managed app paths (`src/`, `tools/`, `tests/`, `plugin-src/`, `.github/`, `package.json`, `bun.lock`, docs and install scripts) are replaced and runtime dependencies are installed. The transaction is recorded in `data/updates/status.json` as pending.
 6. The supervisor starts the new server and waits for `/healthz` with the new version. On success it finalizes the update; on failure it restores the app snapshot, restores the pre-update backup with the restored old restore tool, reinstalls the previous dependencies and starts the old version. An interrupted swap (`phase: "swapping"`) is rolled back on the next service start; a completed swap (`phase: "swapped"`) is started and finalized when healthy. Rollbacks remain visible in the system check and `data/logs/update.log`.
 7. A version that failed is not attempted again automatically, so a broken release cannot cause repeated outages. Automatic retries resume for a newer version or after `bun run update -- retry`. The newest rollback snapshots are kept (default 3, `TEC_UPDATE_ROLLBACK_KEEP`); older ones are removed after finalize or rollback while the pending transaction's snapshot is always protected. The running supervisor keeps its loaded wrapper code until the service is restarted once; the new server and update code itself are active immediately. Restart the service after a successful update if `tools/service.ts` or the update helpers changed.
 
@@ -356,19 +356,34 @@ Upload both generated files together to an HTTPS location:
 - `tecstation-<version>.tar.gz`
 - `tecstation-update.json` (signed manifest; point `TEC_UPDATE_URL` to this URL)
 
-The prepared workflow `.github/workflows/release.yml` does this on version tags `v1.2.3` when the repository secret `TEC_UPDATE_PRIVATE_KEY_BASE64` contains the Base64-encoded private key. With GitHub Releases the manifest URL can be `https://github.com/<owner>/<repo>/releases/latest/download/tecstation-update.json`.
+The workflow `.github/workflows/release.yml` does this on version tags `vX.Y.Z` (for example `v1.1.0`) after the version in `package.json` is bumped. The repository secret `TEC_UPDATE_PRIVATE_KEY_BASE64` contains the Base64-encoded private signing key. The signing key is stored only as an encrypted GitHub Actions secret; the public key is in the server configuration below. The repository is public so the server can download release assets from GitHub without a token.
 
-Server environment example for automatic updates:
+Release flow:
+
+```bash
+# 1. Bump the version in package.json (x.y.z) and commit your changes.
+git add -A && git commit -m "Release v1.1.0"
+# 2. Push the commit and the matching tag.
+git push origin main
+git tag v1.1.0
+git push origin v1.1.0
+```
+
+The release workflow builds and tests the tagged commit, creates a signed release and publishes `tecstation-<version>.tar.gz` plus `tecstation-update.json` as GitHub release assets. `releases/latest/download/tecstation-update.json` then points to this signed manifest.
+
+Server environment example for automatic updates directly from GitHub Releases:
 
 ```ini
-TEC_UPDATE_URL=https://updates.example.school/tecstation/tecstation-update.json
-TEC_UPDATE_PUBLIC_KEY=<base64-public-key-from-keygen>
+TEC_UPDATE_URL=https://github.com/Gewinnernoah/tecstation/releases/latest/download/tecstation-update.json
+TEC_UPDATE_PUBLIC_KEY=+XQPvzD5iDbN/H3+qjI3ENO40h3DIpGHD7eU/8yHdeE=
 TEC_UPDATE_AUTO=true
 TEC_UPDATE_WINDOW=02:00-05:00
 TEC_UPDATE_CHECK_MINUTES=60
 # optional: number of kept rollback snapshots (default 3)
 TEC_UPDATE_ROLLBACK_KEEP=3
 ```
+
+The public key fingerprint is `d19159b4cee37f9f`.
 
 Manual commands are available on the server. `apply` and `rollback` require a stopped server and the backup passphrase (`TEC_BACKUP_PASSPHRASE` or `TEC_BACKUP_PASSPHRASE_FILE`):
 
@@ -418,8 +433,8 @@ TEC_BACKUP_PASSPHRASE_FILE=/etc/tecstation-backup.passphrase
 # Optional: langes Zufallstoken für GET /metrics eintragen
 # TEC_METRICS_TOKEN=...
 # Optional: signierte automatische Updates im Wartungsfenster
-# TEC_UPDATE_URL=https://updates.example.school/tecstation/tecstation-update.json
-# TEC_UPDATE_PUBLIC_KEY=<Base64-Ed25519-Public-Key>
+# TEC_UPDATE_URL=https://github.com/Gewinnernoah/tecstation/releases/latest/download/tecstation-update.json
+# TEC_UPDATE_PUBLIC_KEY=+XQPvzD5iDbN/H3+qjI3ENO40h3DIpGHD7eU/8yHdeE=
 # TEC_UPDATE_AUTO=true
 # TEC_UPDATE_WINDOW=02:00-05:00
 ```

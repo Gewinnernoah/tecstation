@@ -14,7 +14,7 @@ POST(
     if (!job) throw bad("Druckauftrag nicht gefunden.", 404);
     if (!["queued", "rejected"].includes(job.status)) throw bad("Dieser Auftrag kann nicht genehmigt werden.", 409);
     const b = await ctx.body();
-    const grams = Math.max(1, Number(b.grams) || job.grams || 40);
+    const grams = Math.max(1, Math.min(100000, Number(b.grams) || job.grams || 40));
     const material = job.material_id ? q<any>("SELECT * FROM filaments WHERE id = ?").get(job.material_id) : null;
     if (material && material.remaining_g < grams) throw bad(`Nicht genug Filament (${Math.round(material.remaining_g)} g übrig).`, 409, "NOT_ENOUGH_FILAMENT");
     q("UPDATE print_jobs SET status='approved', grams=?, reviewed_by=?, notes=coalesce(?, notes), updated_at=? WHERE id=?").run(
@@ -46,6 +46,7 @@ POST(
     requirePerm(ctx.user, "prints.manage");
     const job = q<any>("SELECT * FROM print_jobs WHERE id = ?").get(ctx.params.id);
     if (!job) throw bad("Druckauftrag nicht gefunden.", 404);
+    if (!["queued", "approved"].includes(job.status)) throw bad("Nur wartende Aufträge können abgelehnt werden.", 409, "INVALID_STATE");
     const b = await ctx.body();
     const reason = String(b.reason || "").trim();
     if (!reason) throw bad("Bitte einen Grund angeben.", 400);
@@ -176,7 +177,7 @@ POST(
     if (!["printing", "paused"].includes(job.status)) throw bad("Dieser Auftrag wird gerade nicht gedruckt.", 409);
     const b = await ctx.body();
     const reported = Number(b.actual_grams ?? b.grams);
-    const usedGrams = Math.max(0, Number.isFinite(reported) && reported > 0 ? reported : Number(job.grams) || 0);
+    const usedGrams = Math.max(0, Math.min(100000, Number.isFinite(reported) && reported > 0 ? reported : Number(job.grams) || 0));
     const settings = getSetting("prints");
     const location = String(b.pickup_location || job.pickup_location || settings.pickup_location || "TEC-Raum, Regal A").trim();
     const code = job.pickup_code || pickupCode();
@@ -241,7 +242,7 @@ POST(
     const category = PRINT_FAILURE_CATEGORIES.includes(rawCategory) ? rawCategory : "other";
     const reported = Number(b.actual_grams ?? b.used_grams);
     const fallbackGrams = Math.round(((Number(job.grams) || 0) * (Number(job.progress) || 0)) / 100);
-    const usedGrams = Math.max(0, Number.isFinite(reported) && reported >= 0 && b.actual_grams !== undefined ? reported : fallbackGrams);
+    const usedGrams = Math.max(0, Math.min(100000, Number.isFinite(reported) && reported >= 0 && b.actual_grams !== undefined ? reported : fallbackGrams));
     const ts = now();
     q(
       "UPDATE print_jobs SET status='failed', fail_reason=?, failure_category=?, actual_grams=?, pause_reason=NULL, completed_at=?, updated_at=? WHERE id=?"

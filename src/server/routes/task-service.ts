@@ -295,7 +295,9 @@ export function listTasks(user: any, filters: Record<string, any> = {}) {
               CASE WHEN t.due_at IS NULL THEN 1 ELSE 0 END, t.due_at, t.sort, t.created_at
      LIMIT ${limit} OFFSET ${offset}`
   ).all(...args);
-  return hydrateTasks(rows);
+  const hydrated = hydrateTasks(rows);
+  if (can(user, "events.view")) return hydrated;
+  return hydrated.map((task: any) => ({ ...task, event_title: null, event_id: null }));
 }
 
 export function addActivity(projectId: string | null, taskId: string | null, userId: string | null, action: string, details?: any) {
@@ -436,6 +438,9 @@ export function createTaskRecord(user: any, projectId: string, body: any) {
   }
   if (body.assignee_id && !q<any>("SELECT id FROM users WHERE id = ? AND active = 1").get(body.assignee_id)) {
     throw bad("Verantwortliche Person nicht gefunden.", 404);
+  }
+  if (body.event_id && !can(user, "events.view")) {
+    throw bad("Für die Verknüpfung mit Veranstaltungen fehlt die Berechtigung.", 403, "FORBIDDEN");
   }
   if (body.event_id && !q<any>("SELECT id FROM events WHERE id = ?").get(body.event_id)) {
     throw bad("Verknüpfte Veranstaltung nicht gefunden.", 404);
@@ -607,6 +612,10 @@ export function taskDetail(user: any, id: string) {
   const task = taskRow(id);
   if (!task) throw bad("Aufgabe nicht gefunden.", 404, "TASK_NOT_FOUND");
   const access = assertProject(user, task.project_id, "view");
+  if (!can(user, "events.view")) {
+    task.event_id = null;
+    task.event_title = null;
+  }
   task.tags = parseJsonArray(task.tags);
   task.labels = labelsForTasks([task.id]).get(task.id) || [];
   task.checklist = q<any>("SELECT * FROM task_checklist WHERE task_id = ? ORDER BY sort, created_at").all(task.id);
@@ -783,7 +792,7 @@ export function projectDetail(user: any, projectId: string) {
     board.task_count = q<any>("SELECT count(*) AS c FROM tasks WHERE board_id = ? AND archived = 0").get(board.id)?.c || 0;
   }
   const members = q<any>(
-    `SELECT m.user_id, m.role, u.display_name, u.username, u.avatar_color, u.email FROM task_members m JOIN users u ON u.id = m.user_id
+    `SELECT m.user_id, m.role, u.display_name, u.username, u.avatar_color FROM task_members m JOIN users u ON u.id = m.user_id
      WHERE m.project_id = ? ORDER BY CASE m.role WHEN 'lead' THEN 0 WHEN 'member' THEN 1 ELSE 2 END, u.display_name`
   ).all(projectId);
   const labels = q<any>("SELECT * FROM task_labels WHERE project_id = ? ORDER BY name").all(projectId);
