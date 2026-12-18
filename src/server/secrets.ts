@@ -161,6 +161,7 @@ export function storeRetiredKey(key: Buffer): string {
     throw new Error("Vault-Key muss genau 32 Bytes enthalten.");
   const id = keyIdFor(key);
   const path = join(KEYRING_DIR, `${id}.key`);
+  ensureDataDir();
   mkdirSync(KEYRING_DIR, { recursive: true });
   try {
     chmodSync(KEYRING_DIR, 0o700);
