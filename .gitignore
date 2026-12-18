@@ -13,7 +13,6 @@
 !/install.cmd
 !/install.sh
 !/package.json
-!/plugin-src/
 !/src/
 !/tests/
 !/tools/

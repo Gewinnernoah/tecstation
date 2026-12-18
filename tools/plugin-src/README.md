@@ -1,6 +1,6 @@
 # Plugin-Quellen
 
-Hier liegen die Quellen der mitgelieferten Erweiterungen:
+Hier unter `tools/plugin-src/` liegen die Quellen der mitgelieferten Erweiterungen:
 
 - `shift-handover` – Schichtübergabe (Notizbuch für das TEC-Team, `authenticated`)
 - `checklists` – Checklisten (gemeinsame Listen, `authenticated`)

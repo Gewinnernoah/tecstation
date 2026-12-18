@@ -130,10 +130,10 @@ export function buildPlugins(sourceRoot: string, outDir: string): { id: string; 
 if (import.meta.main) {
   const root = resolve(import.meta.dir, "..");
   const outDir = resolve(process.argv[2] || join(root, "data", "plugins"));
-  const sourceDir = resolve(process.argv[3] || join(root, "plugin-src"));
+  const sourceDir = resolve(process.argv[3] || join(root, "tools", "plugin-src"));
   const built = buildPlugins(sourceDir, outDir);
   if (!built.length) {
-    console.error("Keine Plugins in plugin-src gefunden.");
+    console.error("Keine Plugins in tools/plugin-src gefunden.");
     process.exit(1);
   }
   for (const plugin of built) {

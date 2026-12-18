@@ -8,6 +8,7 @@ import {
   appVersion,
   assertAllowedUpdateUrl,
   compareVersions,
+  createReleaseFiles,
   createReleaseTarGz,
   createSignedManifest,
   createSignedRelease,
@@ -49,6 +50,30 @@ function cleanupDir(dir: string): void {
   } catch {
     /* Windows can briefly lock files; temp cleanup is best effort. */
   }
+}
+
+const RELEASE_100_TOP_LEVEL_DIRS = new Set(["src", "tools", "tests", ".github"]);
+const RELEASE_100_TOP_LEVEL_FILES = new Set([
+  "package.json",
+  "bun.lock",
+  "README.md",
+  "BETRIEB.md",
+  "DATENBANK.md",
+  "API.md",
+  "INSTALLATION.md",
+  "GO-LIVE-CHECKLISTE.md",
+  "install.cmd",
+  "install.sh",
+]);
+
+/** Exact path allowlist of v1.0.0; releases must stay installable from that version. */
+function isAllowedByRelease100(rawPath: string): boolean {
+  if (typeof rawPath !== "string" || !rawPath || rawPath.includes("\0") || rawPath.includes("\\")) return false;
+  if (rawPath.startsWith("/") || /^[a-zA-Z]:/.test(rawPath)) return false;
+  const parts = rawPath.split("/");
+  if (parts.some((part) => part === "" || part === "." || part === "..")) return false;
+  if (RELEASE_100_TOP_LEVEL_DIRS.has(parts[0])) return parts.length >= 2;
+  return parts.length === 1 && RELEASE_100_TOP_LEVEL_FILES.has(parts[0]);
 }
 
 afterAll(() => {
@@ -330,7 +355,8 @@ describe("update manifest, release format and configuration", () => {
 
     expect(isAllowedReleasePath("src/server/index.ts")).toBe(true);
     expect(isAllowedReleasePath(".github/workflows/check.yml")).toBe(true);
-    expect(isAllowedReleasePath("plugin-src/checklists/plugin.json")).toBe(true);
+    expect(isAllowedReleasePath("tools/plugin-src/checklists/plugin.json")).toBe(true);
+    expect(isAllowedReleasePath("plugin-src/checklists/plugin.json")).toBe(false);
     expect(isAllowedReleasePath("package.json")).toBe(true);
     expect(isAllowedReleasePath("API.md")).toBe(true);
     expect(isAllowedReleasePath("INSTALLATION.md")).toBe(true);
@@ -338,7 +364,7 @@ describe("update manifest, release format and configuration", () => {
     expect(UPDATE_MANAGED_PATHS).toContain("API.md");
     expect(UPDATE_MANAGED_PATHS).toContain("INSTALLATION.md");
     expect(UPDATE_MANAGED_PATHS).toContain("GO-LIVE-CHECKLISTE.md");
-    expect(UPDATE_MANAGED_PATHS).toContain("plugin-src");
+    expect(UPDATE_MANAGED_PATHS).toContain("tools");
     expect(isAllowedReleasePath("backup-schluessel.txt")).toBe(false);
     expect(isAllowedReleasePath("../data/tecstation.sqlite")).toBe(false);
     expect(isAllowedReleasePath("src/../../vault.key")).toBe(false);
@@ -365,6 +391,12 @@ describe("update manifest, release format and configuration", () => {
     expect(isServiceSupervised({} as any)).toBe(false);
   });
 
+  test("release archive stays compatible with the v1.0.0 path allowlist", () => {
+    const files = createReleaseFiles(realRoot);
+    expect(files.some((file) => file.path.startsWith("tools/plugin-src/"))).toBe(true);
+    expect(files.filter((file) => !isAllowedByRelease100(file.path)).map((file) => file.path)).toEqual([]);
+  });
+
   test("creates a signed archive, verifies it and rejects tampering", async () => {
     const base = tempDir("tec-update-format-");
     const builder = join(base, "builder");
@@ -374,8 +406,8 @@ describe("update manifest, release format and configuration", () => {
     writeFileSync(join(builder, "src", "old.sqlite3"), "must not be shipped");
     writeFileSync(join(builder, ".env"), "TEC_SECRET=must-not-ship");
     writeFileSync(join(builder, "data", "private.sqlite"), "private");
-    mkdirSync(join(builder, "plugin-src", "demo"), { recursive: true });
-    writeFileSync(join(builder, "plugin-src", "demo", "plugin.json"), '{"id":"demo"}\n');
+    mkdirSync(join(builder, "tools", "plugin-src", "demo"), { recursive: true });
+    writeFileSync(join(builder, "tools", "plugin-src", "demo", "plugin.json"), '{"id":"demo"}\n');
     const pair = generateUpdateKeyPair();
     expect(pair.publicKey.length).toBe(44);
     expect(updateKeyFingerprint(pair.publicKey)).toMatch(/^[0-9a-f]{16}$/);
@@ -419,7 +451,7 @@ describe("update manifest, release format and configuration", () => {
     expect(extracted.paths).toContain("src/server/index.ts");
     expect(extracted.paths).toContain("tools/update.ts");
     expect(extracted.paths).toContain("package.json");
-    expect(extracted.paths).toContain("plugin-src/demo/plugin.json");
+    expect(extracted.paths).toContain("tools/plugin-src/demo/plugin.json");
     expect(extracted.paths).not.toContain("src/secret.key");
     expect(extracted.paths).not.toContain("src/secret.passphrase");
     expect(extracted.paths).not.toContain("src/old.sqlite3");

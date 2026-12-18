@@ -6,7 +6,7 @@ import { pathToFileURL } from "node:url";
 import { buildPlugins } from "../tools/build-plugins";
 
 /**
- * Integration test for the bundled example plugins in plugin-src:
+ * Integration test for the bundled example plugins in tools/plugin-src:
  * packaging, automatic installation from the plugin folder, API routes,
  * permissions and client-side rendering with escaped output.
  */
@@ -60,7 +60,7 @@ async function createUser(username: string, extra: Record<string, any> = {}): Pr
 }
 
 async function loadClientModule(dir: string, pluginId: string, cookie: string) {
-  const module: any = await import(pathToFileURL(join(root, "plugin-src", dir, "client.js")).href);
+  const module: any = await import(pathToFileURL(join(root, "tools", "plugin-src", dir, "client.js")).href);
   const pages: any[] = [];
   const navs: any[] = [];
   const prefix = `/api/plugins/${pluginId}`;
@@ -99,7 +99,7 @@ function unwrap(result: ApiResult) {
 
 beforeAll(async () => {
   mkdirSync(dataDir, { recursive: true });
-  const built = buildPlugins(join(root, "plugin-src"), pluginsDir);
+  const built = buildPlugins(join(root, "tools", "plugin-src"), pluginsDir);
   expect(built.map((entry) => entry.id).sort()).toEqual(["checklists", "maintenance-board", "shift-handover"]);
 
   server = Bun.spawn({
@@ -478,7 +478,7 @@ describe("bundled TEC Station plugins", () => {
     try {
       const source = join(scratch, "src");
       const out = join(scratch, "out");
-      cpSync(join(root, "plugin-src", "maintenance-board"), join(source, "maintenance-board"), { recursive: true });
+      cpSync(join(root, "tools", "plugin-src", "maintenance-board"), join(source, "maintenance-board"), { recursive: true });
       mkdirSync(join(source, "shared-helper"), { recursive: true });
       writeFileSync(join(source, "shared-helper", "note.txt"), "Hilfsordner ohne Manifest");
       mkdirSync(out, { recursive: true });
