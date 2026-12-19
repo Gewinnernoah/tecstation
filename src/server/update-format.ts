@@ -766,6 +766,140 @@ export function extractReleaseArchive(archiveGz: Buffer, targetDir: string): { f
   return extractTar(tar, targetDir);
 }
 
+/**
+ * Extract a GitHub source archive (archive/refs/heads/<ref>.tar.gz) safely.
+ * GitHub wraps all files in one top-level folder (for example tecstation-main/).
+ * Only paths that belong to the managed app paths are written. Repository
+ * files outside the app (for example .gitignore) and sensitive or local
+ * paths (data/, node_modules/, keys) are skipped.
+ */
+export function extractGitHubSourceArchive(
+  archiveGz: Buffer,
+  targetDir: string,
+): { files: number; bytes: number; paths: string[]; prefix: string } {
+  let tar: Buffer;
+  try {
+    tar = gunzipSync(archiveGz, { maxOutputLength: UPDATE_EXTRACTED_MAX_BYTES + 16 * 1024 * 1024 });
+  } catch (error) {
+    throw new Error(`GitHub-Archiv konnte nicht entpackt werden: ${message(error)}`);
+  }
+  const root = resolve(targetDir);
+  mkdirSync(root, { recursive: true, mode: 0o700 });
+  let offset = 0;
+  let count = 0;
+  let totalBytes = 0;
+  let pendingLongName: string | null = null;
+  let prefix: string | null = null;
+  const seen = new Set<string>();
+  const paths: string[] = [];
+  let ended = false;
+
+  const inspectName = (rawName: string): string[] => {
+    if (!rawName || rawName.includes("\0") || rawName.includes("\\")) {
+      throw new Error("Ungültiger Dateiname im GitHub-Archiv.");
+    }
+    if (rawName.startsWith("/") || /^[a-zA-Z]:/.test(rawName)) {
+      throw new Error("GitHub-Archiv enthält einen absoluten Pfad.");
+    }
+    const parts = rawName.split("/");
+    if (parts.some((part) => part === "." || part === "..")) {
+      throw new Error("GitHub-Archiv enthält einen unsicheren Pfad.");
+    }
+    return parts;
+  };
+
+  const acceptPrefix = (parts: string[]): string => {
+    const top = parts[0];
+    if (!/^[A-Za-z0-9._-]+$/.test(top)) throw new Error("Ungültiger Wurzelordner im GitHub-Archiv.");
+    if (!prefix) prefix = top;
+    else if (prefix !== top) throw new Error("GitHub-Archiv enthält mehrere Wurzelordner.");
+    return top;
+  };
+
+  while (offset + 512 <= tar.length) {
+    const header = tar.subarray(offset, offset + 512);
+    offset += 512;
+    if (allZero(header)) {
+      ended = true;
+      break;
+    }
+    const storedChecksum = readOctal(header, 148, 8);
+    let checksum = 0;
+    for (let index = 0; index < 512; index++) {
+      checksum += index >= 148 && index < 156 ? 0x20 : header[index];
+    }
+    if (storedChecksum !== checksum) throw new Error("GitHub-Archiv hat eine ungültige Tar-Prüfsumme.");
+
+    const type = String.fromCharCode(header[156] || 0x30);
+    const mode = readOctal(header, 100, 8);
+    const size = readOctal(header, 124, 12);
+    const padded = padBlock(size);
+    if (size > UPDATE_EXTRACTED_MAX_BYTES || offset + size + padded > tar.length)
+      throw new Error("GitHub-Archiv ist beschädigt oder zu groß.");
+    const data = tar.subarray(offset, offset + size);
+    offset += size + padded;
+
+    if (type === "L") {
+      if (pendingLongName || size <= 0 || size > 4096) throw new Error("Ungültiger langer Dateiname im GitHub-Archiv.");
+      pendingLongName = data.toString("utf8").replace(/\0+$/, "");
+      continue;
+    }
+    if (type === "g" || type === "x") {
+      // PAX headers as written by git archive; file names stay in the ustar headers.
+      if (size > 65536) throw new Error("Ungültiger PAX-Kopf im GitHub-Archiv.");
+      continue;
+    }
+    const rawName = header
+      .subarray(0, 100)
+      .toString("utf8")
+      .replace(/\0.*$/s, "");
+    const ustarPrefix = header
+      .subarray(345, 500)
+      .toString("utf8")
+      .replace(/\0.*$/s, "");
+    const headerName = ustarPrefix ? `${ustarPrefix}/${rawName}` : rawName;
+    const name = pendingLongName || headerName;
+    pendingLongName = null;
+
+    if (type === "5") {
+      if (size !== 0) throw new Error("Ungültiger Verzeichniseintrag im GitHub-Archiv.");
+      const trimmed = name.endsWith("/") ? name.slice(0, -1) : name;
+      const parts = inspectName(trimmed);
+      if (parts.some((part) => part === "")) throw new Error("Ungültiger Verzeichniseintrag im GitHub-Archiv.");
+      acceptPrefix(parts);
+      continue;
+    }
+    if (type !== "0" && type !== "\0") throw new Error(`Nicht unterstützter Eintrag im GitHub-Archiv (Typ ${type}).`);
+    const parts = inspectName(name);
+    if (parts.some((part) => part === "") || parts.length < 2) {
+      throw new Error("Ungültiger Dateiname im GitHub-Archiv.");
+    }
+    acceptPrefix(parts);
+    const relativeParts = parts.slice(1);
+    const relative = relativeParts.join("/");
+    if (relativeParts.some((part) => SKIPPED_RELEASE_DIRS.has(part))) continue;
+    if (SKIPPED_RELEASE_FILES.test(relativeParts[relativeParts.length - 1] || "")) continue;
+    if (!isAllowedReleasePath(relative)) continue;
+    const key = process.platform === "win32" ? relative.toLowerCase() : relative;
+    if (seen.has(key)) throw new Error(`Doppelter Eintrag im GitHub-Archiv: ${relative}`);
+    seen.add(key);
+    count += 1;
+    if (count > UPDATE_EXTRACTED_MAX_FILES) throw new Error("GitHub-Archiv enthält zu viele Dateien.");
+    totalBytes += size;
+    if (totalBytes > UPDATE_EXTRACTED_MAX_BYTES) throw new Error("GitHub-Archiv ist entpackt zu groß.");
+    const destination = resolve(root, relative);
+    if (destination !== root && !destination.startsWith(root + sep)) {
+      throw new Error(`Datei im GitHub-Archiv verlässt das Zielverzeichnis: ${relative}`);
+    }
+    mkdirSync(dirname(destination), { recursive: true, mode: 0o755 });
+    writeFileSync(destination, data, { mode: mode & 0o111 ? 0o755 : 0o644 });
+    paths.push(relative);
+  }
+  if (!ended) throw new Error("GitHub-Archiv ist unvollständig (Tar-Endblöcke fehlen).");
+  if (!prefix) throw new Error("GitHub-Archiv enthält keine passenden Dateien.");
+  return { files: count, bytes: totalBytes, paths: paths.sort(), prefix };
+}
+
 /* ------------------------------------------------------------------ release */
 
 export function createSignedRelease(options: {

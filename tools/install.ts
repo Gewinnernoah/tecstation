@@ -3,6 +3,7 @@
  *
  * Prepares a local installation without administrator rights:
  *   - verifies the Bun version and the pinned lockfile
+ *   - downloads the newest app files from GitHub (branch main) and applies them
  *   - installs dependencies from the lockfile (no lifecycle scripts)
  *   - builds server and browser bundles
  *   - creates the data directory with permissions for the current user only
@@ -17,8 +18,10 @@
  */
 
 import { Database } from "bun:sqlite";
-import { chmodSync, existsSync, readFileSync, statSync } from "node:fs";
+import { chmodSync, existsSync, readFileSync, rmSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { restoreManagedApp } from "../src/server/update-format";
+import { applyLatestSource, GITHUB_SOURCE_REF, GITHUB_SOURCE_REPO } from "./install-github";
 
 const root = resolve(import.meta.dir, "..");
 const args = process.argv.slice(2);
@@ -50,6 +53,7 @@ function validateArgs() {
   const flags = new Set([
     "--no-start",
     "--no-open",
+    "--skip-update",
     "--skip-install",
     "--skip-build",
     "--allow-elevated",
@@ -84,10 +88,16 @@ Optionen:
   --data-dir <Pfad>     Datenverzeichnis (Standard: ./data)
   --no-start            Nur installieren, Server nicht starten
   --no-open             Browser nach dem Start nicht öffnen
+  --skip-update         Lokale Dateien verwenden und nicht von GitHub laden
   --skip-install        Abhängigkeiten nicht erneut installieren
   --skip-build          Bundle nicht erneut bauen
   --allow-elevated      Ausführung mit Administratorrechten erlauben
   --help                Diese Hilfe anzeigen
+
+Der Installer lädt vor der Installation immer die neueste Version von GitHub
+(Gewinnernoah/tecstation, Zweig main) und ersetzt damit die Programmdateien.
+Daten, .git, node_modules und .build bleiben unberührt. Mit --skip-update
+werden nur die lokalen Dateien verwendet.
 
 Der Installer bindet ausschließlich an 127.0.0.1. Die Ersteinrichtung
 (Schule, Administrator, Passwort) erfolgt danach im Browser.
@@ -166,6 +176,32 @@ async function run(command: string[], label: string) {
   });
   const code = await child.exited;
   if (code !== 0) fail(`${label} fehlgeschlagen (Exit-Code ${code}).`);
+}
+
+async function updateFromGitHub(): Promise<string> {
+  if (hasFlag("--skip-update")) {
+    say("GitHub", "Aktualisierung von GitHub übersprungen (--skip-update).");
+    return "";
+  }
+  say("GitHub", `Lade neueste Version von GitHub (${GITHUB_SOURCE_REPO}, ${GITHUB_SOURCE_REF}) …`);
+  try {
+    const result = await applyLatestSource({
+      appRoot: root,
+      archiveUrl: process.env.TEC_INSTALL_SOURCE_URL?.trim() || undefined,
+      keepSnapshot: true,
+    });
+    say(
+      "GitHub",
+      `Version ${result.version} geladen (${result.files} Dateien, ${Math.max(1, Math.round(result.bytes / 1024))} KB).`
+    );
+    return result.rollbackDir || "";
+  } catch (error: any) {
+    throw new Error(
+      `Die neueste Version konnte nicht von GitHub geladen werden: ${String(error?.message || error)}\n` +
+        "  Internetverbindung und GitHub-Erreichbarkeit prüfen.\n" +
+        "  Ohne Aktualisierung die lokalen Dateien verwenden: --skip-update"
+    );
+  }
 }
 
 async function installDependencies() {
@@ -429,47 +465,93 @@ async function main() {
   const noStart = hasFlag("--no-start");
   const open = !hasFlag("--no-open") && Boolean(process.stdout.isTTY);
 
-  if (!hasFlag("--skip-install")) {
-    await installDependencies();
-  } else {
-    say("Schritt 2", "Abhängigkeiten übersprungen.");
+  // Check the port before touching app files: a running server keeps serving
+  // src/web from disk and must not see replaced files without a restart.
+  const runningBeforeUpdate = await serverHealth(port);
+  if (runningBeforeUpdate === "other") {
+    fail(`Port ${port} ist bereits durch eine andere Anwendung belegt. Bitte --port verwenden.`);
   }
-
-  if (!hasFlag("--skip-build")) {
-    await buildApplication();
-  } else {
-    say("Schritt 3", "Build übersprungen.");
+  if (runningBeforeUpdate === "degraded") {
+    fail(
+      `Auf Port ${port} antwortet TEC Station, meldet aber eine gestörte Datenbank. Bitte zuerst die Ursache beheben und die Daten sichern.`
+    );
   }
-
-  await prepareDataDir(dataDir);
-  const dbPath = join(dataDir, "tecstation.sqlite");
-  const freshInstall = needsSetup(dbPath);
-
-  if (freshInstall) {
-    console.log("\nNeue Installation: Die Einrichtung wird nach dem Start im Browser geöffnet.");
-  } else {
-    console.log("\nBestehende Installation erkannt: Datenbank und Daten bleiben unverändert.");
-  }
-
-  if (noStart) {
-    console.log("\n" + "─".repeat(68));
-    console.log("Installation abgeschlossen.");
-    console.log(`  Daten: ${dataDir}`);
-    console.log(`  Port:  ${port}`);
-    console.log("\nStarten:");
-    if (process.platform === "win32") {
-      console.log(`  set "PORT=${port}"`);
-      console.log(`  set "TEC_DATA_DIR=${dataDir}"`);
-      console.log("  bun run start");
-    } else {
-      console.log(`  PORT=${port} TEC_DATA_DIR="${dataDir}" bun run start`);
-    }
-    console.log("\nOder als Kiosk: bun run desktop");
-    console.log("─".repeat(68));
+  if (runningBeforeUpdate === "ok") {
+    const url = `http://127.0.0.1:${port}/`;
+    console.log(`\nTEC Station läuft bereits unter ${url}`);
+    console.log("  Programmdateien werden nicht verändert. Zum Aktualisieren TEC Station zuerst stoppen.");
+    if (open && !noStart) openBrowser(url);
     return;
   }
 
-  await startServer(port, dataDir, open);
+  let rollbackDir = "";
+  let keepRollback = false;
+  try {
+    rollbackDir = await updateFromGitHub();
+    readPackage();
+
+    if (!hasFlag("--skip-install")) {
+      await installDependencies();
+    } else {
+      say("Schritt 2", "Abhängigkeiten übersprungen.");
+    }
+
+    if (!hasFlag("--skip-build")) {
+      await buildApplication();
+    } else {
+      say("Schritt 3", "Build übersprungen.");
+    }
+
+    await prepareDataDir(dataDir);
+    const dbPath = join(dataDir, "tecstation.sqlite");
+    const freshInstall = needsSetup(dbPath);
+
+    if (freshInstall) {
+      console.log("\nNeue Installation: Die Einrichtung wird nach dem Start im Browser geöffnet.");
+    } else {
+      console.log("\nBestehende Installation erkannt: Datenbank und Daten bleiben unverändert.");
+    }
+
+    if (noStart) {
+      console.log("\n" + "─".repeat(68));
+      console.log("Installation abgeschlossen.");
+      console.log(`  Daten: ${dataDir}`);
+      console.log(`  Port:  ${port}`);
+      console.log(process.platform === "win32" ? "\nStarten (PowerShell):" : "\nStarten:");
+      if (process.platform === "win32") {
+        console.log(`  $env:PORT = "${port}"`);
+        console.log(`  $env:TEC_DATA_DIR = "${dataDir}"`);
+        console.log("  bun run start");
+      } else {
+        console.log(`  PORT=${port} TEC_DATA_DIR="${dataDir}" bun run start`);
+      }
+      console.log("\nOder als Kiosk: bun run desktop");
+      console.log("─".repeat(68));
+      return;
+    }
+
+    await startServer(port, dataDir, open);
+  } catch (error: any) {
+    if (rollbackDir) {
+      try {
+        restoreManagedApp(root, rollbackDir);
+        console.error("\nHinweis: Die vorherige Programmversion wurde wiederhergestellt.");
+      } catch (restoreError: any) {
+        keepRollback = true;
+        console.error(`\nWiederherstellen der vorherigen Programmversion fehlgeschlagen: ${String(restoreError?.message || restoreError)}`);
+        console.error(`  Sicherung der vorherigen Programmdateien: ${rollbackDir}`);
+      }
+    }
+    throw error;
+  } finally {
+    if (rollbackDir && !keepRollback) {
+      try {
+        rmSync(rollbackDir, { recursive: true, force: true });
+      } catch {
+        /* temp cleanup is best effort */
+      }
+    }
+  }
 }
 
 main().catch((error: any) => {

@@ -12,6 +12,7 @@ import {
   createReleaseTarGz,
   createSignedManifest,
   createSignedRelease,
+  extractGitHubSourceArchive,
   extractReleaseArchive,
   fetchReleaseArchive,
   fetchSignedManifest,
@@ -31,6 +32,7 @@ import {
   writeUpdateStatus,
   type UpdatePayload,
 } from "../src/server/update-format";
+import { applyLatestSource } from "../tools/install-github";
 const readText = (path: string) => readFileSync(path, "utf8");
 
 const realRoot = join(import.meta.dir, "..");
@@ -580,6 +582,189 @@ describe("update manifest, release format and configuration", () => {
     expect(existsSync(join(rollbackRoot, "keep1"))).toBe(false);
     expect(existsSync(join(rollbackRoot, "keep2"))).toBe(true);
     expect(existsSync(join(rollbackRoot, "pending"))).toBe(true);
+  });
+});
+
+function githubTarHeader(name: string, size: number, type: string, mode = 0o644): Buffer {
+  const header = Buffer.alloc(512);
+  header.write(name.slice(0, 100), 0, 100, "utf8");
+  header.write(`${(mode & 0o777).toString(8).padStart(7, "0")}\0`, 100, 8, "ascii");
+  header.write("0000000\0", 108, 8, "ascii");
+  header.write("0000000\0", 116, 8, "ascii");
+  header.write(`${size.toString(8).padStart(11, "0")}\0`, 124, 12, "ascii");
+  header.write("00000000000\0", 136, 12, "ascii");
+  header.fill(0x20, 148, 156);
+  header.write(type, 156, 1, "ascii");
+  header.write("ustar\0", 257, 6, "ascii");
+  header.write("00", 263, 2, "ascii");
+  let checksum = 0;
+  for (const byte of header) checksum += byte;
+  header.write(`${checksum.toString(8).padStart(6, "0")}\0 `, 148, 8, "ascii");
+  return header;
+}
+
+/** Build an archive shaped like GitHub's archive/refs/heads/<ref>.tar.gz. */
+function githubTar(entries: { name: string; data?: string | Buffer; type?: string }[]): Buffer {
+  const chunks: Buffer[] = [];
+  for (const entry of entries) {
+    const type = entry.type || "0";
+    const data = Buffer.isBuffer(entry.data) ? entry.data : Buffer.from(entry.data || "", "utf8");
+    chunks.push(githubTarHeader(entry.name, type === "5" ? 0 : data.length, type));
+    if (type !== "5") {
+      chunks.push(data, Buffer.alloc((512 - (data.length % 512)) % 512));
+    }
+  }
+  chunks.push(Buffer.alloc(1024));
+  return gzipSync(Buffer.concat(chunks));
+}
+
+describe("GitHub source installation", () => {
+  test("extracts GitHub archives safely and takes only managed app files", () => {
+    const base = tempDir("tec-github-extract-");
+    const out = join(base, "staging");
+    const archive = githubTar([
+      { name: "pax_global_header", type: "g", data: "52 comment=abc\n" },
+      { name: "tecstation-main/", type: "5" },
+      { name: "tecstation-main/.github/", type: "5" },
+      { name: "tecstation-main/.github/workflows/check.yml", data: "name: Check\n" },
+      { name: "tecstation-main/package.json", data: '{"name":"tecstation","version":"1.2.3"}\n' },
+      { name: "tecstation-main/src/server/index.ts", data: "export {};\n" },
+      { name: "tecstation-main/.gitignore", data: "data/\n" },
+      { name: "tecstation-main/src/secret.key", data: "secret" },
+      { name: "tecstation-main/data/tecstation.sqlite", data: "db" },
+      { name: "tecstation-main/node_modules/pkg/index.js", data: "x" },
+    ]);
+    const result = extractGitHubSourceArchive(archive, out);
+    expect(result.prefix).toBe("tecstation-main");
+    expect(result.files).toBe(3);
+    expect(result.paths).toEqual([".github/workflows/check.yml", "package.json", "src/server/index.ts"]);
+    expect(readText(join(out, "package.json"))).toContain('"version":"1.2.3"');
+    expect(readText(join(out, ".github", "workflows", "check.yml"))).toBe("name: Check\n");
+    expect(existsSync(join(out, ".gitignore"))).toBe(false);
+    expect(existsSync(join(out, "src", "secret.key"))).toBe(false);
+    expect(existsSync(join(out, "data"))).toBe(false);
+    expect(existsSync(join(out, "node_modules"))).toBe(false);
+
+    expect(() =>
+      extractGitHubSourceArchive(githubTar([{ name: "tecstation-main/../evil.txt", data: "x" }]), join(base, "bad-traversal")),
+    ).toThrow("unsicheren Pfad");
+    expect(() =>
+      extractGitHubSourceArchive(githubTar([{ name: "/tecstation-main/package.json", data: "{}" }]), join(base, "bad-absolute")),
+    ).toThrow("absoluten Pfad");
+    expect(() =>
+      extractGitHubSourceArchive(
+        githubTar([
+          { name: "tecstation-main/package.json", data: "{}" },
+          { name: "other-repo/file.txt", data: "x" },
+        ]),
+        join(base, "bad-root"),
+      ),
+    ).toThrow("Wurzelordner");
+    expect(() =>
+      extractGitHubSourceArchive(
+        githubTar([{ name: "tecstation-main/link", type: "2", data: "" }]),
+        join(base, "bad-link"),
+      ),
+    ).toThrow("Nicht unterstützter Eintrag");
+    expect(() => extractGitHubSourceArchive(Buffer.from("not gzip"), join(base, "bad-gzip"))).toThrow("konnte nicht entpackt");
+  });
+
+  test("installs the latest GitHub source and keeps local data, git and modules untouched", async () => {
+    const base = tempDir("tec-github-apply-");
+    const app = join(base, "app");
+    mkdirSync(join(app, "src", "server"), { recursive: true });
+    mkdirSync(join(app, "tools"), { recursive: true });
+    mkdirSync(join(app, "data"), { recursive: true });
+    mkdirSync(join(app, "node_modules", "qrcode"), { recursive: true });
+    mkdirSync(join(app, ".git"), { recursive: true });
+    mkdirSync(join(app, ".build"), { recursive: true });
+    writeFileSync(join(app, "package.json"), '{"name":"tecstation","version":"1.0.0"}\n');
+    writeFileSync(join(app, "bun.lock"), "old lock\n");
+    writeFileSync(join(app, "src", "server", "index.ts"), "// old\n");
+    writeFileSync(join(app, "tools", "install.ts"), "// old installer\n");
+    writeFileSync(join(app, "tools", "README.old.md"), "old tool file\n");
+    writeFileSync(join(app, "data", "tecstation.sqlite"), "keep-db");
+    writeFileSync(join(app, "node_modules", "qrcode", "index.js"), "keep-module");
+    writeFileSync(join(app, ".git", "HEAD"), "ref: refs/heads/main\n");
+    writeFileSync(join(app, ".build", "keep.txt"), "keep-build");
+
+    const archive = githubTar([
+      { name: "tecstation-main/", type: "5" },
+      { name: "tecstation-main/package.json", data: '{"name":"tecstation","version":"9.9.9"}\n' },
+      { name: "tecstation-main/bun.lock", data: "new lock\n" },
+      { name: "tecstation-main/src/", type: "5" },
+      { name: "tecstation-main/src/server/index.ts", data: "// new\n" },
+      { name: "tecstation-main/src/server/update-format.ts", data: "// format\n" },
+      { name: "tecstation-main/tools/", type: "5" },
+      { name: "tecstation-main/tools/install.ts", data: "// new installer\n" },
+      { name: "tecstation-main/tools/install-github.ts", data: "// new helper\n" },
+      { name: "tecstation-main/data/evil.txt", data: "must be skipped" },
+    ]);
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: (request) =>
+        new URL(request.url).pathname === "/main.tar.gz" ? new Response(archive) : new Response("not found", { status: 404 }),
+    });
+    servers.push(server);
+    const archiveUrl = `http://127.0.0.1:${server.port}/main.tar.gz`;
+    const result = await applyLatestSource({ appRoot: app, archiveUrl });
+    expect(result).toMatchObject({ version: "9.9.9", files: 6 });
+    expect(result.rollbackDir).toBeUndefined();
+    expect(readText(join(app, "package.json"))).toContain("9.9.9");
+    expect(readText(join(app, "bun.lock"))).toBe("new lock\n");
+    expect(readText(join(app, "src", "server", "index.ts"))).toBe("// new\n");
+    expect(readText(join(app, "src", "server", "update-format.ts"))).toBe("// format\n");
+    expect(readText(join(app, "tools", "install.ts"))).toBe("// new installer\n");
+    expect(readText(join(app, "tools", "install-github.ts"))).toBe("// new helper\n");
+    expect(existsSync(join(app, "tools", "README.old.md"))).toBe(false);
+    expect(readText(join(app, "data", "tecstation.sqlite"))).toBe("keep-db");
+    expect(existsSync(join(app, "data", "evil.txt"))).toBe(false);
+    expect(readText(join(app, "node_modules", "qrcode", "index.js"))).toBe("keep-module");
+    expect(readText(join(app, ".git", "HEAD"))).toBe("ref: refs/heads/main\n");
+    expect(readText(join(app, ".build", "keep.txt"))).toBe("keep-build");
+
+    writeFileSync(join(app, "package.json"), '{"name":"tecstation","version":"8.8.8"}\n');
+    const kept = await applyLatestSource({ appRoot: app, archiveUrl, keepSnapshot: true });
+    expect(kept.rollbackDir).toBeTruthy();
+    expect(readText(join(kept.rollbackDir!, "package.json"))).toContain("8.8.8");
+    expect(readText(join(app, "package.json"))).toContain("9.9.9");
+    rmSync(kept.rollbackDir!, { recursive: true, force: true });
+
+    await expect(applyLatestSource({ appRoot: app, archiveUrl: `http://127.0.0.1:${server.port}/missing.tar.gz` })).rejects.toThrow(
+      "HTTP 404",
+    );
+    expect(readText(join(app, "package.json"))).toContain("9.9.9");
+
+    const incomplete = githubTar([{ name: "tecstation-main/package.json", data: '{"name":"tecstation","version":"9.9.9"}\n' }]);
+    const incompleteServer = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: () => new Response(incomplete),
+    });
+    servers.push(incompleteServer);
+    await expect(
+      applyLatestSource({ appRoot: app, archiveUrl: `http://127.0.0.1:${incompleteServer.port}/main.tar.gz` }),
+    ).rejects.toThrow("Pflichtdatei");
+    expect(readText(join(app, "bun.lock"))).toBe("new lock\n");
+    expect(readText(join(app, "src", "server", "index.ts"))).toBe("// new\n");
+  });
+
+  test("installer help documents the GitHub download and the skip option", async () => {
+    const proc = Bun.spawn([process.execPath, "run", join(realRoot, "tools", "install.ts"), "--help"], {
+      cwd: realRoot,
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const [stdout, , code] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+      proc.exited,
+    ]);
+    expect(code).toBe(0);
+    expect(stdout).toContain("--skip-update");
+    expect(stdout).toContain("Gewinnernoah/tecstation");
+    expect(stdout).toContain("neueste Version von GitHub");
   });
 });
 

@@ -5,6 +5,8 @@ Dieser Leitfaden beschreibt die wiederkehrenden Aufgaben im Betrieb. Alle Daten 
 ## 1. Täglicher Start und neue Arbeitsplätze
 
 1. TEC Station starten: `bun run start` oder auf dem Bedienplatz `bun run desktop`.
+   - Windows 11 Teststart mit eigenem Test-Datenordner: siehe [INSTALLATION.md](INSTALLATION.md), Abschnitt **Teststart auf Windows 11 (PowerShell)**.
+   - Jede Installation über `install.cmd`, `install.sh` oder `bun run setup` lädt zuerst die neueste Version von GitHub (`main`) und ersetzt die Programmdateien; `--skip-update` nutzt die lokalen Dateien.
 2. Im Browser `http://127.0.0.1:8787` öffnen und mit einem Administratorkonto anmelden.
 3. Unter **Systemcheck** prüfen, ob Backups, Messwerte, Drucker und Warnungen in Ordnung sind.
 4. Einen neuen Arbeitsplatz einrichten:

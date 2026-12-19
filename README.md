@@ -16,11 +16,14 @@ A simple German step-by-step guide is available in [INSTALLATION.md](INSTALLATIO
 
 Windows: double-click `install.cmd`. Linux/macOS: run `./install.sh`.
 
+Every installer run (including test installs with a separate data directory) first downloads the newest program files from GitHub `main` (`https://github.com/Gewinnernoah/tecstation/archive/refs/heads/main.tar.gz`) and replaces the managed app files before installing dependencies and building. Local data, `.git`, `node_modules`, `.build` and the selected data directory stay untouched. Add `--skip-update` to install the local files without downloading from GitHub; if GitHub cannot be reached, the installer stops with a clear message instead of silently using an older local copy. If TEC Station already answers on the selected port, the installer leaves app files unchanged and only opens the page; stop the server before updating. For test setups or mirrors, `TEC_INSTALL_SOURCE_URL` can point to another HTTPS archive with the same layout. If `bun install`, the build or the server start fails after the swap, the previous managed app files are restored from the temporary snapshot. This installer download uses HTTPS from the fixed GitHub repository and is not signed like `bun run update`; automatic updates for running services still require the signed releases.
+
 The installer runs without administrator rights and does not ask for credentials. It checks Bun 1.2+, installs dependencies from `bun.lock` with `--frozen-lockfile --ignore-scripts`, builds the server and web client, creates the data directory with access restricted to the local account (plus SYSTEM and Administrators on Windows), and starts TEC Station on `127.0.0.1`. The first-run setup for school name and administrator opens in the browser; the administrator password is entered there, never in the terminal or a script.
 
 ```bash
 bun run setup                       # install, build and start
 bun run setup -- --no-start         # install and build only
+bun run setup -- --skip-update      # use local files without downloading from GitHub
 bun run setup -- --port 8899        # use another local port
 bun run setup -- --data-dir D:\TEC  # store data on another drive
 ```
@@ -31,10 +34,24 @@ The installer never exposes a port beyond loopback, installs no service or autos
 
 ```bash
 bun install
-PORT=8787 bun run start
+bun run start
 ```
 
-Open <http://127.0.0.1:8787>. On the first run the setup screen asks for the school name, timezone and the first administrator account. The setup can install a realistic demo school (devices, rooms, loans, tickets, print jobs, network samples) so every feature can be explored immediately.
+`bun run start` and `bun run dev` use the local files and do not contact GitHub. The server listens on `http://127.0.0.1:8787` by default. To use another port or a separate test data directory, set the environment variables before the start. The simple German guide for Windows 11 is in [INSTALLATION.md](INSTALLATION.md) under **Teststart auf Windows 11 (PowerShell)**.
+
+```powershell
+# Windows PowerShell
+$env:PORT = "8899"
+$env:TEC_DATA_DIR = "$env:TEMP\tecstation-test"
+bun run start
+```
+
+```bash
+# Linux and macOS
+PORT=8899 TEC_DATA_DIR="$HOME/tecstation-test" bun run start
+```
+
+Open <http://127.0.0.1:8787> (or the port you set). On the first run the setup screen asks for the school name, timezone and the first administrator account. The setup can install a realistic demo school (devices, rooms, loans, tickets, print jobs, network samples) so every feature can be explored immediately.
 
 Default demo accounts when the demo dataset is installed (the administrator is the account created in the setup screen):
 
@@ -45,10 +62,10 @@ Default demo accounts when the demo dataset is installed (the administrator is t
 
 Change these passwords after installation. Demo data can be purged under **Admin → Diagnostics** without touching the administrator account. The 66 rooms of Schulzentrum Lintorf are baseline data, are installed automatically on a fresh data directory and remain when demo data is purged. Each baseline room has a stable seed key, so renaming it or changing its building does not create a duplicate on restart; deleting a baseline room archives it instead of removing it.
 
-For development with automatic server restart:
+For development with automatic server restart (default port 8787):
 
 ```bash
-PORT=8787 bun run dev
+bun run dev
 ```
 
 ## Desktop lending station
