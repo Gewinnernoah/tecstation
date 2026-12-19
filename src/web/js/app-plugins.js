@@ -1,7 +1,7 @@
 import { api } from "./api.js";
 import { page, navigate } from "./router.js";
 import { NAV } from "./app-nav.js";
-import { esc, toast } from "./ui.js";
+import { esc, printDocument, toast } from "./ui.js";
 
 const PLUGIN_NAV_GROUP = "Erweiterungen";
 const pluginEntryPaths = new Map();
@@ -68,6 +68,7 @@ function createHost(plugin) {
     api: pluginApi,
     esc,
     toast,
+    printDocument: (title, bodyHtml, options) => printDocument(title, bodyHtml, options),
     navigate: (path) => navigate(String(path || "")),
     assetUrl: (path) => {
       const value = String(path || "").replace(/^\/+/, "");

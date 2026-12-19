@@ -28,7 +28,7 @@ import {
 import { dirname, join, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { config } from "./config";
-import { audit, can, db } from "./db";
+import { audit, can, db, notify as notifyCore } from "./db";
 import { mimeFor, route, unregisterRoutes, type Handler } from "./http";
 import { log as appLog } from "./logger";
 import {
@@ -89,7 +89,20 @@ export type PluginApi = {
     get: (key: string, fallback?: unknown) => unknown;
     set: (key: string, value: unknown) => void;
     delete: (key: string) => boolean;
+    getFrom: (pluginId: string, key: string, fallback?: unknown) => unknown;
   };
+  notify: (input: {
+    userId?: string | null;
+    role?: string | null;
+    kind: string;
+    title: string;
+    body?: string;
+    level?: "info" | "warn" | "crit" | "success";
+    link?: string;
+    dedupeKey?: string;
+    dedupeHours?: number;
+  }) => string | null;
+  can: (user: any, permission: string) => boolean;
   changed: (resource?: string) => void;
   log: (level: "info" | "warn" | "error", message: string, fields?: Record<string, unknown>) => void;
 };
@@ -176,6 +189,20 @@ function manifestFromDir(dir: string): PluginManifest {
 
 const STORE_KEY_PATTERN = /^[A-Za-z0-9._:-]{1,80}$/;
 
+/** Read a value from another plugin's store without exposing write access. */
+export function readPluginStoreValue(pluginId: string, key: string, fallback: unknown = null): unknown {
+  const id = String(pluginId ?? "");
+  const storeKey = String(key ?? "");
+  if (!PLUGIN_ID_PATTERN.test(id) || !STORE_KEY_PATTERN.test(storeKey)) return fallback;
+  const row = db.query("SELECT value FROM meta WHERE key = ?").get(`plugin:${id}:${storeKey}`) as { value: string } | null;
+  if (!row) return fallback;
+  try {
+    return JSON.parse(row.value);
+  } catch {
+    return fallback;
+  }
+}
+
 function createPluginApi(id: string, manifest: PluginManifest, recordRoutes: string[]): PluginApi {
   const base = `/api/plugins/${id}`;
   const prefix = `plugin:${id}:`;
@@ -241,6 +268,37 @@ function createPluginApi(id: string, manifest: PluginManifest, recordRoutes: str
         const result = db.query("DELETE FROM meta WHERE key = ?").run(checkStoreKey(key));
         return Number(result.changes || 0) > 0;
       },
+      getFrom(pluginId, key, fallback = null) {
+        return readPluginStoreValue(String(pluginId ?? ""), String(key ?? ""), fallback);
+      },
+    },
+    notify(input) {
+      const data: Record<string, unknown> = input && typeof input === "object" ? (input as Record<string, unknown>) : {};
+      const title = String(data.title ?? "").trim().slice(0, 200);
+      if (!title) return null;
+      const requestedLevel = String(data.level ?? "info");
+      const level = (["info", "warn", "crit", "success"].includes(requestedLevel) ? requestedLevel : "info") as
+        | "info"
+        | "warn"
+        | "crit"
+        | "success";
+      const rawLink = String(data.link ?? "").trim();
+      const link = rawLink.startsWith("/") && !rawLink.startsWith("//") ? rawLink.slice(0, 300) : undefined;
+      const dedupeHours = Number(data.dedupeHours);
+      return notifyCore({
+        userId: data.userId ? String(data.userId).slice(0, 100) : null,
+        role: data.role ? String(data.role).slice(0, 40) : null,
+        kind: String(data.kind ?? "plugin").trim().slice(0, 80) || "plugin",
+        title,
+        body: data.body ? String(data.body).slice(0, 500) : undefined,
+        level,
+        link,
+        dedupeKey: data.dedupeKey ? String(data.dedupeKey).slice(0, 200) : undefined,
+        dedupeHours: Number.isFinite(dedupeHours) ? dedupeHours : undefined,
+      });
+    },
+    can(user, permission) {
+      return can(user, String(permission ?? ""));
     },
     changed(resource) {
       changed(String(resource || `plugin:${id}`));

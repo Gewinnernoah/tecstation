@@ -1,0 +1,10 @@
+{
+  "id": "duty-roster",
+  "name": "TEC-Dienstplan",
+  "version": "1.0.0",
+  "description": "Wochenplan und Vertretungen für den TEC-Dienst: Dienste eintragen, Vertretungen organisieren und auf einen Blick sehen, wer heute im Dienst ist.",
+  "author": "TEC Station",
+  "permission": "authenticated",
+  "server": "server.js",
+  "client": "client.js"
+}

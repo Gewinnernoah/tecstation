@@ -500,7 +500,7 @@ export function deactivate(api) {
 
 Routes registered with `api.get`, `api.post`, `api.patch`, `api.put`, `api.del` or `api.route(method, path, handler)` are mounted below `/api/plugins/<id>/…`. The path needs its own subpath (for example `/items`; `/client.js` and `/assets/...` are reserved). Handlers receive the normal request context (`ctx.json`, `ctx.body`, `ctx.params`, `ctx.query`, `ctx.user`, `ctx.ip`, `ctx.req`). Authentication and the manifest permission are applied centrally by TEC Station; plugin routes cannot opt out. Returning a cleanup function from `activate` or exporting `deactivate(api)` is optional.
 
-`api.store.get(key, fallback)`, `api.store.set(key, value)` and `api.store.delete(key)` persist JSON values per plugin in the SQLite `meta` table (max. 256 KB per value). These values are part of database backups and are removed when the plugin is removed. `api.log(level, message, fields)` writes to the application log; `api.changed(resource)` broadcasts a realtime refresh event (`plugin:<id>` by default).
+`api.store.get(key, fallback)`, `api.store.set(key, value)` and `api.store.delete(key)` persist JSON values per plugin in the SQLite `meta` table (max. 256 KB per value). These values are part of database backups and are removed when the plugin is removed. `api.store.getFrom(pluginId, key, fallback)` reads a value from another plugin's store read-only. `api.notify({ userId?, role?, kind, title, body?, level?, link?, dedupeKey?, dedupeHours? })` creates a TEC Station notification, and `api.can(user, permission)` checks a core permission. `api.log(level, message, fields)` writes to the application log; `api.changed(resource)` broadcasts a realtime refresh event (`plugin:<id>` by default).
 
 ### Client API (`client.js`)
 
@@ -530,6 +530,7 @@ export default function register(host) {
 - `host.api.get/post/patch/put/del/upload(path, …)` call the plugin's own routes and add the `/api/plugins/<id>` prefix automatically.
 - `host.assetUrl("logo.png")` addresses package assets served to users with the manifest permission; allowed asset types are CSS, fonts (`.woff2`), JSON/text/Markdown and raster images (no JavaScript or SVG).
 - `host.esc`, `host.toast`, `host.navigate` and `host.plugin` expose the app helper for escaping HTML, notifications, hash navigation and plugin metadata.
+- `host.printDocument(title, bodyHtml, { landscape?, schoolName? }?)` opens the application's print template with header, tables, signature rows and footer.
 
 Plugin state lives in the data directory and is preserved across application updates and restores. Backup bundles include the SQLite plugin store, but not the installed plugin code; keep the plugin ZIP packages separately so they can be re-uploaded after a data restore. The system check includes an **Erweiterungen** item for load errors and rejected packages; failed load entries can be removed on the admin page. Update failures keep the previous version active and restore its files and routes; if restoring the old version fails, its backup stays in `plugins/recovery/` and the problem is shown on the admin page.
 

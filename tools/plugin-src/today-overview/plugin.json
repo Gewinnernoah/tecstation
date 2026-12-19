@@ -1,0 +1,10 @@
+{
+  "id": "today-overview",
+  "name": "Heute im TEC",
+  "version": "1.0.0",
+  "description": "Tagesübersicht über alle Erweiterungen: heutiger Dienst, offene Übergaben, Nachweise mit Frist, offene Bestellungen und offene Checklisten mit direkten Links zu den jeweiligen Seiten.",
+  "author": "TEC Station",
+  "permission": "authenticated",
+  "server": "server.js",
+  "client": "client.js"
+}

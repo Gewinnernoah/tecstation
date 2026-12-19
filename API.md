@@ -665,6 +665,9 @@ export default function activate(api) {
 - Handler erhalten den normalen Anfrage-Kontext (`ctx.req`, `ctx.url`, `ctx.params`, `ctx.query`, `ctx.user`, `ctx.ip`, `ctx.origin`, `ctx.json()`, `ctx.body()`, `ctx.file()`).
 - Authentifizierung und Manifest-Berechtigung prüft der Server zentral für jede Route. Eine Erweiterung kann die Rechte nicht erweitern.
 - `api.store.get(key, fallback)`, `api.store.set(key, value)`, `api.store.delete(key)` speichern JSON in der Tabelle `meta` unter `plugin:<id>:<key>` (max. 256 KB pro Wert). Die Daten sind in Backups enthalten und werden beim Entfernen gelöscht.
+- `api.store.getFrom(pluginId, key, fallback)` liest schreibgeschützt einen Wert aus dem Speicher einer anderen Erweiterung (z. B. `api.store.getFrom("duty-roster", "entries", [])`).
+- `api.notify({ userId?, role?, kind, title, body?, level?, link?, dedupeKey?, dedupeHours? })` legt eine Benachrichtigung in TEC Station an (gleiche Felder wie die Kernfunktion `notify`, `link` beginnt mit `/`).
+- `api.can(user, permission)` prüft eine Kernberechtigung für ein Konto, etwa um optionale Bereiche einer Seite nur mit `inventory.view` zu zeigen.
 - `api.changed(resource?)` sendet ein Echtzeitereignis; Standard ist `plugin:<id>`.
 - `api.log(level, message, fields?)` schreibt ins Anwendungsprotokoll (`info`, `warn`, `error`).
 - Rückgabewert von `activate`: optionale Aufräumfunktion. Alternativ `export function deactivate(api)` exportieren. Beides wird bei Update, Entfernen und beim Herunterfahren aufgerufen.
@@ -693,11 +696,12 @@ export default function register(host) {
 ```
 
 - `host.registerPage(view)`: legt eine Seite an. `path` muss mit `/plugins/<id>` beginnen (Standard `/plugins/<id>`). `title`, `load`, `render`, `mount`, `unmount`, `refreshOn`, `fullscreen` entsprechen der normalen Ansicht. Die Manifest-Berechtigung gilt auch für die Seite.
-- `host.registerNav({ label, icon, path })`: ergänzt die Navigationsgruppe **Erweiterungen**. `path` nutzt dieselbe Pfadprüfung; eingebaute Icons sind z. B. `star`, `box`, `list`, `chart`, `book`, `wrench`, `shield`, `layers`, `tag` (sonst `star`).
+- `host.registerNav({ label, icon, path })`: ergänzt die Navigationsgruppe **Erweiterungen**. `path` nutzt dieselbe Pfadprüfung; eingebaute Icons sind z. B. `star`, `activity`, `calendar`, `check`, `box`, `list`, `chart`, `book`, `wrench`, `shield`, `layers`, `tag` (sonst `star`).
 - `host.api.get/post/patch/put/del/upload(path, …)`: ruft `/api/plugins/<id><path>` mit Sitzungscookie und Same-Origin-Schutz auf.
 - `host.assetUrl(path)`: liefert `/api/plugins/<id>/assets/<path>` für erlaubte Dateien.
 - `host.plugin`: `{ id, name, version, description, author, permission }`.
 - `host.esc(html)`, `host.toast(message, level?)`, `host.navigate(path)`.
+- `host.printDocument(title, bodyHtml, { landscape?, schoolName? }?)` öffnet die Druckvorlage der Anwendung mit Kopf, Tabellen, Unterschriftszeilen und Fußzeile.
 
 ### 20.4 Lebenszyklus und Fehler
 

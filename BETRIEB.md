@@ -261,6 +261,7 @@ export function deactivate(api) {
 - `api.get/post/patch/put/del(path, handler)` und `api.route(method, path, handler)` registrieren Routen unter `/api/plugins/<id>/…`. Der Pfad braucht einen eigenen Unterpfad (z. B. `/items`; `/client.js` und `/assets/...` sind reserviert).
 - Handler erhalten den normalen Anfrage-Kontext (`ctx.json`, `ctx.body`, `ctx.params`, `ctx.query`, `ctx.user`, `ctx.ip`, `ctx.req`). Anmeldung und die Manifest-Berechtigung prüft TEC Station zentral für jede Route; eine Erweiterung kann sich keine weitergehenden Rechte geben.
 - `api.store.get(key, fallback)`, `api.store.set(key, value)`, `api.store.delete(key)` speichern JSON-Werte je Erweiterung in der SQLite-Tabelle `meta` (maximal 256 KB pro Wert). Die Daten sind in Datenbank-Sicherungen enthalten und werden beim Entfernen der Erweiterung gelöscht.
+- `api.store.getFrom(pluginId, key, fallback)` liest schreibgeschützt einen Wert aus dem Speicher einer anderen Erweiterung. `api.notify({ userId?, role?, kind, title, body?, level?, link?, dedupeKey?, dedupeHours? })` legt eine Benachrichtigung in TEC Station an; `api.can(user, permission)` prüft eine Kernberechtigung.
 - `api.log(level, message, fields)` schreibt ins Anwendungsprotokoll; `api.changed(resource)` sendet ein Echtzeit-Ereignis (Standard `plugin:<id>`).
 
 ### Oberfläche (`client.js`)
@@ -288,6 +289,7 @@ export default function register(host) {
 - `host.api.get/post/patch/put/del/upload(path, …)` rufen die eigenen Routen mit automatischem Präfix `/api/plugins/<id>` auf.
 - `host.assetUrl("logo.png")` liefert Paketdateien für Konten mit der Manifest-Berechtigung (CSS, Schrift `.woff2`, JSON/Text/Markdown, Rasterbilder; kein JavaScript oder SVG).
 - `host.esc`, `host.toast`, `host.navigate` und `host.plugin` stellen HTML-Escaping, Hinweise, Hash-Navigation und Plugin-Metadaten bereit.
+- `host.printDocument(title, bodyHtml, { landscape?, schoolName? }?)` öffnet die Druckvorlage der Anwendung mit Kopf, Tabellen, Unterschriftszeilen und Fußzeile.
 
 ### Sicherheit und Sicherung
 

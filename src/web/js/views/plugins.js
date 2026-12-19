@@ -9,6 +9,7 @@ const PERMISSION_TEXT = {
   "settings.manage": "Einstellungen verwalten (standardmäßig Administration)",
   "diagnostics.view": "Diagnose & Wartung",
   "inventory.view": "Inventar ansehen",
+  "inventory.manage": "Inventar und Verbrauchsmaterial verwalten",
   "users.manage": "Benutzer verwalten"
 };
 

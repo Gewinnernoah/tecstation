@@ -1,8 +1,10 @@
 import { randomBytes } from "node:crypto";
 import { can, getSetting, now, q } from "../db";
 import { bad, DEL, GET, POST, rateLimit } from "../http";
-import { scheduleState } from "../domain";
+import { schedule, scheduleState } from "../domain";
 import { buildCalendarIcs, icsResponse, type IcsEntry } from "../ics";
+import { readPluginStoreValue } from "../plugins";
+import { zonedTimeToUtc } from "../time";
 
 function taskScope(user: any) {
   if (can(user, "tasks.manage")) return { sql: "1=1", args: [] as any[] };
@@ -14,6 +16,57 @@ function taskScope(user: any) {
 
 function eventTitle(event: any) {
   return String(event.title || "Veranstaltung");
+}
+
+const DUTY_DATE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
+const DUTY_TIME_PATTERN = /^([01]\d|2[0-3]):([0-5]\d)$/;
+
+/** Own shifts and taken-over substitutions from the duty roster plugin. */
+function dutyEntries(user: any, from: number, to: number): IcsEntry[] {
+  const raw = readPluginStoreValue("duty-roster", "entries", []);
+  if (!Array.isArray(raw)) return [];
+  const timezone = String(schedule().timezone || "UTC");
+  const entries: IcsEntry[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const id = typeof item.id === "string" ? item.id : "";
+    const dateMatch = DUTY_DATE_PATTERN.exec(String(item.date || ""));
+    const startMatch = DUTY_TIME_PATTERN.exec(String(item.start || ""));
+    const endMatch = DUTY_TIME_PATTERN.exec(String(item.end || ""));
+    if (!id || !dateMatch || !startMatch || !endMatch) continue;
+    const year = Number(dateMatch[1]);
+    const month = Number(dateMatch[2]);
+    const day = Number(dateMatch[3]);
+    if (year < 2000 || year > 2100) continue;
+    const calendarDay = new Date(Date.UTC(year, month - 1, day));
+    if (calendarDay.getUTCFullYear() !== year || calendarDay.getUTCMonth() !== month - 1 || calendarDay.getUTCDate() !== day) continue;
+    const substituteId = typeof item.substitute_user_id === "string" && item.substitute_user_id ? item.substitute_user_id : null;
+    const isSubstitute = Boolean(substituteId) && substituteId === user.id;
+    const isOwner = item.user_id === user.id;
+    if (!isSubstitute && !isOwner) continue;
+    // A shift that someone else took over is no longer the original person's appointment.
+    if (isOwner && substituteId && substituteId !== user.id) continue;
+    const startsAt = zonedTimeToUtc(year, month, day, Number(startMatch[1]), Number(startMatch[2]), timezone);
+    const endsAt = zonedTimeToUtc(year, month, day, Number(endMatch[1]), Number(endMatch[2]), timezone);
+    if (!(endsAt > startsAt) || startsAt > to || endsAt < from) continue;
+    const title = String(item.title || "Dienst").slice(0, 80) || "Dienst";
+    const originalName = String(item.user_name || "Unbekannt").slice(0, 120) || "Unbekannt";
+    const parts: string[] = [];
+    if (isSubstitute) parts.push(`Vertretung für ${originalName}`);
+    const note = String(item.note || "").slice(0, 240);
+    if (note) parts.push(note);
+    const reason = String(item.substitute_note || "").slice(0, 240);
+    if (isSubstitute && reason) parts.push(`Grund: ${reason}`);
+    entries.push({
+      uid: `duty-${id}@tecstation`,
+      title: `${isSubstitute ? "Vertretung" : "Dienst"}: ${title}`,
+      starts_at: startsAt,
+      ends_at: endsAt,
+      description: parts.join(" · ") || null,
+      url: "/#/plugins/duty-roster",
+    });
+  }
+  return entries.sort((a, b) => a.starts_at - b.starts_at).slice(0, 500);
 }
 
 function calendarEntries(user: any, ts = now()): IcsEntry[] {
@@ -101,6 +154,7 @@ function calendarEntries(user: any, ts = now()): IcsEntry[] {
       });
     }
   }
+  entries.push(...dutyEntries(user, from, to));
   return entries;
 }
 
