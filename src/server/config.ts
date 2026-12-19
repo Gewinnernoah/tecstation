@@ -1,5 +1,6 @@
 import { chmodSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { isValidBackupPassphrase, MIN_BACKUP_PASSPHRASE_LENGTH } from "../shared/backup";
 
 /**
  * Central configuration. Everything is resolved once at boot so that
@@ -108,6 +109,44 @@ export function backupPassphraseFileIssue(): string | null {
     return "TEC_BACKUP_PASSPHRASE_FILE ist nicht lesbar.";
   }
   return null;
+}
+
+export type BackupPassphraseStatus =
+  | { ok: true; source: "env" | "file" }
+  | { ok: false; reason: "missing" | "too_short" | "unreadable"; message: string };
+
+/** Describe whether a usable backup passphrase is configured, without exposing its value. */
+export function backupPassphraseStatus(): BackupPassphraseStatus {
+  const file = config.backupPassphraseFile;
+  let value = "";
+  if (file) {
+    try {
+      value = readFileSync(file, "utf8").trim();
+    } catch {
+      return {
+        ok: false,
+        reason: "unreadable",
+        message: "TEC_BACKUP_PASSPHRASE_FILE ist nicht lesbar. Dateipfad und Zugriffsrechte prüfen.",
+      };
+    }
+  } else {
+    value = String(process.env.TEC_BACKUP_PASSPHRASE || "").trim();
+  }
+  if (!value) {
+    return {
+      ok: false,
+      reason: "missing",
+      message: "TEC_BACKUP_PASSPHRASE oder TEC_BACKUP_PASSPHRASE_FILE ist nicht gesetzt.",
+    };
+  }
+  if (!isValidBackupPassphrase(value)) {
+    return {
+      ok: false,
+      reason: "too_short",
+      message: `Die Backup-Passphrase muss mindestens ${MIN_BACKUP_PASSPHRASE_LENGTH} Zeichen lang sein.`,
+    };
+  }
+  return { ok: true, source: file ? "file" : "env" };
 }
 
 export function ensureDirs() {

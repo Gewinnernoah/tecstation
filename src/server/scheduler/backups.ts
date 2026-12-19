@@ -1,18 +1,37 @@
-import { readdirSync, statSync } from "node:fs";
+import { existsSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { notify, now } from "../db";
-import { config } from "../config";
+import { backupPassphraseStatus, config } from "../config";
 import { log } from "../logger";
+import { backupKeyPath } from "../backup-verification";
 import { createBackupBundle, pruneBackups } from "../backup-bundle";
 import { state } from "./state";
 
+/**
+ * True when the backup verification failed only because no passphrase is
+ * configured and therefore no key sidecar exists. The database itself is
+ * intact; the backup is still reported as unverified by the system check.
+ */
+export function backupVerificationOnlyMissingKey(verification: any): boolean {
+  const status = backupPassphraseStatus();
+  if (status.ok || status.reason !== "missing") return false;
+  const checks = verification?.checks || {};
+  return (
+    checks.backup_exists === true &&
+    checks.integrity === true &&
+    checks.foreign_keys === true &&
+    checks.key_exists === false
+  );
+}
+
 export function backupWarnings() {
-  if (!config.backupPassphrase) {
+  const status = backupPassphraseStatus();
+  if (!status.ok) {
     notify({
       role: "admin",
       kind: "backup.passphrase",
       title: "Backup-Passphrase fehlt",
-      body: "Ohne TEC_BACKUP_PASSPHRASE enthalten Sicherungen keinen geschützten Vault-Schlüssel und sind nicht vollständig wiederherstellbar.",
+      body: `${status.message} Ohne gültige Backup-Passphrase enthalten Sicherungen keinen geschützten Vault-Schlüssel und sind nicht vollständig wiederherstellbar.`,
       level: "warn",
       link: "/system-check",
       dedupeKey: "backup-passphrase-missing",
@@ -26,16 +45,25 @@ export function backupWarnings() {
 export async function dailyBackup() {
   if (now() - state.lastDailyBackup < 20 * 3600000) return "skipped";
   let newest = 0;
+  let newestPath = "";
   try {
     for (const f of readdirSync(config.backupDir)) {
       if (!f.endsWith(".sqlite")) continue;
-      const mtime = statSync(join(config.backupDir, f)).mtimeMs;
-      if (mtime > newest) newest = mtime;
+      const path = join(config.backupDir, f);
+      const mtime = statSync(path).mtimeMs;
+      if (mtime > newest) {
+        newest = mtime;
+        newestPath = path;
+      }
     }
   } catch {
     /* ignore */
   }
-  if (now() - newest < 20 * 3600000) {
+  const passphraseUsable = backupPassphraseStatus().ok;
+  const newestHasKey = newestPath ? existsSync(backupKeyPath(newestPath)) : false;
+  // A recent backup without a key sidecar does not count as fresh once a
+  // usable passphrase is configured: add a new restorable backup right away.
+  if (now() - newest < 20 * 3600000 && (!passphraseUsable || newestHasKey)) {
     state.lastDailyBackup = now();
     return "fresh";
   }
@@ -43,10 +71,17 @@ export async function dailyBackup() {
   const bundle = await createBackupBundle();
   const verification = bundle.verification;
   if (!verification.ok) {
-    log("error", "automatic backup verification failed", {
-      file: bundle.name,
-      error: verification.error,
-    });
+    if (backupVerificationOnlyMissingKey(verification)) {
+      log("warn", "automatic backup created without key sidecar", {
+        file: bundle.name,
+        reason: verification.error,
+      });
+    } else {
+      log("error", "automatic backup verification failed", {
+        file: bundle.name,
+        error: verification.error,
+      });
+    }
   }
   state.lastDailyBackup = now();
   log("info", "automatic backup created", {

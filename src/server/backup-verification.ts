@@ -325,6 +325,36 @@ export function verifyBackupFiles(backupPath: string): BackupVerification {
     result.size = null;
   }
 
+  // Check database integrity and foreign keys before the key sidecar so a
+  // damaged snapshot is reported even when no key sidecar exists.
+  let probe: Database | null = null;
+  try {
+    probe = new Database(backupPath, { readonly: true });
+    const integrityRows = probe.query("PRAGMA integrity_check").all() as Record<string, unknown>[];
+    result.checks.integrity =
+      integrityRows.length > 0 &&
+      integrityRows.every((row) => String(Object.values(row)[0] ?? "").toLowerCase() === "ok");
+    if (!result.checks.integrity) {
+      result.error = "Die SQLite-Integritätsprüfung der Sicherung ist fehlgeschlagen.";
+      return result;
+    }
+    const foreignKeyRows = probe.query("PRAGMA foreign_key_check").all() as unknown[];
+    result.checks.foreign_keys = foreignKeyRows.length === 0;
+    if (!result.checks.foreign_keys) {
+      result.error = "Die Fremdschlüsselprüfung der Sicherung ist fehlgeschlagen.";
+      return result;
+    }
+  } catch (error) {
+    result.error = `Sicherungsdatenbank konnte nicht geöffnet werden: ${message(error)}`;
+    return result;
+  } finally {
+    try {
+      probe?.close();
+    } catch {
+      /* already closed */
+    }
+  }
+
   if (!existsSync(keyPath)) {
     result.error = "Key-Sidecar fehlt. Die Sicherung kann ohne den Schlüssel nicht wiederhergestellt werden.";
     return result;
@@ -353,22 +383,6 @@ export function verifyBackupFiles(backupPath: string): BackupVerification {
   let database: Database | null = null;
   try {
     database = new Database(backupPath, { readonly: true });
-    const integrityRows = database.query("PRAGMA integrity_check").all() as Record<string, unknown>[];
-    result.checks.integrity =
-      integrityRows.length > 0 &&
-      integrityRows.every((row) => String(Object.values(row)[0] ?? "").toLowerCase() === "ok");
-    if (!result.checks.integrity) {
-      result.error = "Die SQLite-Integritätsprüfung der Sicherung ist fehlgeschlagen.";
-      return result;
-    }
-
-    const foreignKeyRows = database.query("PRAGMA foreign_key_check").all() as unknown[];
-    result.checks.foreign_keys = foreignKeyRows.length === 0;
-    if (!result.checks.foreign_keys) {
-      result.error = "Die Fremdschlüsselprüfung der Sicherung ist fehlgeschlagen.";
-      return result;
-    }
-
     if (!database.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'vault_entries'").get()) {
       result.error = "Tabelle vault_entries fehlt in der Sicherung.";
       return result;

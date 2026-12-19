@@ -167,6 +167,7 @@ function parseDataDir(): string {
   return dir;
 }
 
+
 async function run(command: string[], label: string) {
   const child = Bun.spawn(command, {
     cwd: root,
@@ -202,6 +203,25 @@ async function updateFromGitHub(): Promise<string> {
         "  Ohne Aktualisierung die lokalen Dateien verwenden: --skip-update"
     );
   }
+}
+
+async function checkBackupPassphrase() {
+  let status: { ok: boolean; message?: string };
+  try {
+    const { backupPassphraseStatus } = await import("../src/server/config");
+    status = backupPassphraseStatus();
+  } catch (error: any) {
+    status = { ok: false, message: String(error?.message || error) };
+  }
+  if (status.ok) return;
+  say("Hinweis", `Backup-Passphrase nicht nutzbar: ${status.message || "TEC_BACKUP_PASSPHRASE fehlt."}`);
+  console.log("  Automatische Sicherungen enthalten dann keinen Schlüssel und sind nicht vollständig wiederherstellbar.");
+  if (process.platform === "win32") {
+    console.log('  Vor dem Start oder Neustart in PowerShell setzen: $env:TEC_BACKUP_PASSPHRASE = "mindestens-12-zeichen"');
+  } else {
+    console.log('  Vor dem Start oder Neustart setzen: TEC_BACKUP_PASSPHRASE="mindestens-12-zeichen"');
+  }
+  console.log("  Sichere Aufbewahrung und Wiederherstellung: BETRIEB.md, Abschnitt Sicherung (Backup).");
 }
 
 async function installDependencies() {
@@ -505,6 +525,8 @@ async function main() {
     await prepareDataDir(dataDir);
     const dbPath = join(dataDir, "tecstation.sqlite");
     const freshInstall = needsSetup(dbPath);
+
+    await checkBackupPassphrase();
 
     if (freshInstall) {
       console.log("\nNeue Installation: Die Einrichtung wird nach dem Start im Browser geöffnet.");

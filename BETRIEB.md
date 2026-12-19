@@ -24,7 +24,7 @@ Dieser Leitfaden beschreibt die wiederkehrenden Aufgaben im Betrieb. Alle Daten 
   - `backup-….manifest.json` – Prüfsummen und Metadaten
   - `backup-….files/` – Uploads, Fotos, Signaturen und Pläne
 - Alle vier Teile gemeinsam an einen sicheren Ort kopieren (z. B. verschlüsselter USB-Stick oder Schulfreigabe).
-- **Ohne `TEC_BACKUP_PASSPHRASE` wird kein Schlüsselteil geschrieben.** Dann gilt die Sicherung als ungeprüft und Passwörter lassen sich daraus nicht wiederherstellen. Passphrase in einem Passwortmanager und einem Offline-Notfallpaket aufbewahren. Im Produktivbetrieb `TEC_BACKUP_PASSPHRASE_FILE` mit Dateirechten `600` nutzen; der Systemcheck warnt bei zu offenen Rechten.
+- **Ohne `TEC_BACKUP_PASSPHRASE` wird kein Schlüsselteil geschrieben.** Dann gilt die Sicherung als ungeprüft und Passwörter lassen sich daraus nicht wiederherstellen. Der Scheduler meldet dies als Warnung, der Systemcheck warnt, und die Seite **Diagnose** zeigt die Sicherung als ungeprüft. Sobald eine Passphrase gesetzt ist, erstellt der Scheduler beim nächsten Start eine neue, geprüfte Sicherung. Passphrase in einem Passwortmanager und einem Offline-Notfallpaket aufbewahren. Im Produktivbetrieb `TEC_BACKUP_PASSPHRASE_FILE` mit Dateirechten `600` nutzen; der Systemcheck warnt bei zu offenen Rechten.
 - Aufbewahrung steuert `TEC_BACKUP_KEEP` (Standard: 14 Sicherungen).
 
 ## 3. Wiederherstellung

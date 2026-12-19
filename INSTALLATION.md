@@ -111,14 +111,21 @@ Beide Varianten laden die neueste Version von GitHub und nutzen einen eigenen Te
 
 1. Öffne den TEC-Station-Ordner im Datei-Explorer.
 2. Klicke in die Adressleiste, tippe `powershell` und drücke die Eingabetaste.
-3. Starte den Installer mit einem eigenen Test-Datenordner und dem Port `8899`:
+3. Setze eine Backup-Passphrase mit mindestens 12 Zeichen. Sie schützt den Schlüssel in den automatischen Sicherungen. Für einen Test reicht ein eigenes Test-Passwort; notiere es, falls du eine Sicherung wiederherstellen willst:
+
+   ```powershell
+   $env:TEC_BACKUP_PASSPHRASE = "TEC-Test-Passphrase-2026"
+   ```
+
+   Ohne Passphrase erstellt der Scheduler Sicherungen ohne Schlüssel. Die Seite **Systemcheck** warnt dann, und die Sicherungen sind nicht vollständig wiederherstellbar.
+4. Starte den Installer mit einem eigenen Test-Datenordner und dem Port `8899`:
 
    ```powershell
    .\install.cmd --data-dir "$env:TEMP\tecstation-test" --port 8899
    ```
 
-4. Der Installer lädt die neueste Version von GitHub, installiert alles, startet den Server und öffnet `http://127.0.0.1:8899` im Browser.
-5. Schließe das Fenster oder drücke **Strg+C**, um den Server zu stoppen.
+5. Der Installer lädt die neueste Version von GitHub, installiert alles, startet den Server und öffnet `http://127.0.0.1:8899` im Browser.
+6. Schließe das Fenster oder drücke **Strg+C**, um den Server zu stoppen.
 
 ### Variante B: Von Hand in PowerShell starten
 
@@ -129,33 +136,39 @@ Beide Varianten laden die neueste Version von GitHub und nutzen einen eigenen Te
    cd "C:\Users\DeinName\tecstation"
    ```
 
-3. Lade die neueste Version von GitHub und installiere die Abhängigkeiten:
+3. Setze eine Backup-Passphrase mit mindestens 12 Zeichen, zum Beispiel:
+
+   ```powershell
+   $env:TEC_BACKUP_PASSPHRASE = "TEC-Test-Passphrase-2026"
+   ```
+
+4. Lade die neueste Version von GitHub und installiere die Abhängigkeiten:
 
    ```powershell
    .\install.cmd --no-start --data-dir "$env:TEMP\tecstation-test" --port 8899
    ```
 
-4. Setze Test-Datenordner und Port im aktuellen Fenster:
+5. Setze Test-Datenordner und Port im aktuellen Fenster:
 
    ```powershell
    $env:TEC_DATA_DIR = "$env:TEMP\tecstation-test"
    $env:PORT = "8899"
    ```
 
-5. Starte den Server von Hand:
+6. Starte den Server von Hand:
 
    ```powershell
    bun run start
    ```
 
-6. Öffne im Browser `http://127.0.0.1:8899`. Beim ersten Start erscheint die Einrichtung. Setze den Haken bei **Demo-Schule für Tests installieren**, um alle Funktionen mit Beispieldaten zu sehen.
-7. Prüfe, ob der Server läuft: `http://127.0.0.1:8899/healthz` zeigt `{"ok":true,...}`.
-8. Stoppe den Server mit **Strg+C** im PowerShell-Fenster.
+7. Öffne im Browser `http://127.0.0.1:8899`. Beim ersten Start erscheint die Einrichtung. Setze den Haken bei **Demo-Schule für Tests installieren**, um alle Funktionen mit Beispieldaten zu sehen.
+8. Prüfe, ob der Server läuft: `http://127.0.0.1:8899/healthz` zeigt `{"ok":true,...}`.
+9. Stoppe den Server mit **Strg+C** im PowerShell-Fenster.
 
 Hinweise:
 
 - Der Port `8899` ist absichtlich nicht der Standardport `8787`. Läuft TEC Station schon auf `8787`, gibt es so keinen Konflikt. Ist auch `8899` belegt, wähle einen anderen freien Port. Setze ihn dann bei `$env:PORT` und in der Browser-Adresse ein. Bei Variante A gibst du den Port hinter `--port` an.
-- Die Variablen `$env:PORT` und `$env:TEC_DATA_DIR` gelten nur in diesem PowerShell-Fenster. In einem neuen Fenster startet TEC Station wieder mit Port `8787` und dem Ordner `data`.
+- Die Variablen `$env:PORT`, `$env:TEC_DATA_DIR` und `$env:TEC_BACKUP_PASSPHRASE` gelten nur in diesem PowerShell-Fenster. In einem neuen Fenster startet TEC Station wieder mit Port `8787`, dem Ordner `data` und ohne Backup-Passphrase. Setze die Passphrase dort erneut, wenn die Sicherungen vollständig wiederherstellbar sein sollen.
 - Für einen frischen Test: Server stoppen, den Testordner löschen und neu starten:
 
   ```powershell
@@ -253,6 +266,7 @@ Das Paketformat und die Regeln für Erweiterungen stehen in [README.md](README.m
 | „Bun 1.2 oder neuer wurde nicht gefunden“ | Installiere Bun aus Schritt 1 neu. Schließe danach das Fenster und öffne es erneut. |
 | PowerShell findet `bun` nicht | Schließe das PowerShell-Fenster, öffne ein neues und prüfe `bun --version`. Notfalls `& "$env:USERPROFILE\.bun\bin\bun.exe" run start` verwenden. |
 | GitHub ist nicht erreichbar | Internetverbindung prüfen und den Installer erneut starten. Ohne Aktualisierung `--skip-update` anhängen, zum Beispiel `bun run setup -- --skip-update`. |
+| Meldung „Key-Sidecar fehlt“ oder „Sicherung konnte nicht verifiziert werden“ | `TEC_BACKUP_PASSPHRASE` (mindestens 12 Zeichen) im PowerShell-Fenster setzen und TEC Station neu starten. Eine neue Sicherung wird dann automatisch erstellt. Alternativ unter **Admin → Diagnose** eine Sicherung auslösen. |
 | Port 8787 (die Nummer in der Adresse) ist belegt | Starte mit einem anderen Port, zum Beispiel `bun run setup -- --port 8899`. In PowerShell geht auch `$env:PORT = "8899"` und danach `bun run start`. Öffne dann `http://127.0.0.1:8899`. |
 | Der Browser öffnet sich nicht | Öffne `http://127.0.0.1:8787` von Hand. |
 | „Dieser Ordner ist keine TEC-Station-Installation“ | Starte den Installer direkt im TEC-Station-Ordner. |

@@ -1,6 +1,6 @@
 import { chmodSync, closeSync, copyFileSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { config } from "./config";
+import { backupPassphraseStatus, config } from "./config";
 import { db } from "./db";
 import { log } from "./logger";
 import { copyVaultKeyTo } from "./secrets";
@@ -109,7 +109,15 @@ export async function createBackupBundle(): Promise<BackupBundleResult> {
   } catch (error: any) {
     keyIncluded = false;
     rmSync(keyPath, { force: true });
-    log("error", "vault key backup failed", { error: String(error?.message || error) });
+    const message = String(error?.message || error);
+    const passphrase = backupPassphraseStatus();
+    if (!passphrase.ok && passphrase.reason === "missing") {
+      // A missing passphrase is a configuration warning, not a failed backup:
+      // the database and files are still backed up, only the key sidecar is omitted.
+      log("warn", "backup created without vault key sidecar", { reason: message });
+    } else {
+      log("error", "vault key backup failed", { error: message });
+    }
   }
 
   rmSync(paths.filesDir, { recursive: true, force: true });

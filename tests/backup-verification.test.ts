@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "no
 import { join } from "node:path";
 import { Database } from "bun:sqlite";
 import { backupKeyPath, verifyBackupFiles } from "../src/server/backup-verification";
+import { backupPassphraseStatus } from "../src/server/config";
 import {
   copyVaultKeyTo,
   encryptSecret,
@@ -65,6 +66,41 @@ describe("backup restore verification", () => {
     expect(result.ok).toBe(false);
     expect(result.checks.key_exists).toBe(false);
     expect(result.error).toContain("Key-Sidecar fehlt");
+  }, 30_000);
+
+  test("reports a damaged backup even when the key sidecar is missing", () => {
+    const damagedPath = join(directory, "backup-damaged.sqlite");
+    writeFileSync(damagedPath, "keine gueltige SQLite-Datei");
+    const result = verifyBackupFiles(damagedPath);
+    expect(result.ok).toBe(false);
+    expect(result.checks.key_exists).toBe(false);
+    expect(String(result.error)).not.toContain("Key-Sidecar fehlt");
+    expect(String(result.error)).toContain("Sicherungsdatenbank");
+  }, 30_000);
+
+  test("classifies missing, short, unreadable and file-based backup passphrases", () => {
+    const previousPassphrase = process.env.TEC_BACKUP_PASSPHRASE;
+    const previousFile = process.env.TEC_BACKUP_PASSPHRASE_FILE;
+    try {
+      delete process.env.TEC_BACKUP_PASSPHRASE;
+      delete process.env.TEC_BACKUP_PASSPHRASE_FILE;
+      expect(backupPassphraseStatus()).toMatchObject({ ok: false, reason: "missing" });
+      process.env.TEC_BACKUP_PASSPHRASE = "zu-kurz";
+      expect(backupPassphraseStatus()).toMatchObject({ ok: false, reason: "too_short" });
+      process.env.TEC_BACKUP_PASSPHRASE = testPassphrase;
+      expect(backupPassphraseStatus()).toEqual({ ok: true, source: "env" });
+      const file = join(directory, "backup-passphrase.txt");
+      writeFileSync(file, `${testPassphrase}\n`);
+      process.env.TEC_BACKUP_PASSPHRASE_FILE = file;
+      expect(backupPassphraseStatus()).toEqual({ ok: true, source: "file" });
+      process.env.TEC_BACKUP_PASSPHRASE_FILE = join(directory, "missing-passphrase.txt");
+      expect(backupPassphraseStatus()).toMatchObject({ ok: false, reason: "unreadable" });
+    } finally {
+      if (previousPassphrase === undefined) delete process.env.TEC_BACKUP_PASSPHRASE;
+      else process.env.TEC_BACKUP_PASSPHRASE = previousPassphrase;
+      if (previousFile === undefined) delete process.env.TEC_BACKUP_PASSPHRASE_FILE;
+      else process.env.TEC_BACKUP_PASSPHRASE_FILE = previousFile;
+    }
   }, 30_000);
 
   test("rejects a key sidecar that cannot decrypt the backup", () => {

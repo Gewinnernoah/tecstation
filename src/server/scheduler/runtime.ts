@@ -8,7 +8,7 @@ import { dueSoonAndOverdue } from "./loan-reminders";
 import { ticketAutomation } from "./ticket-automation";
 import { taskReminders } from "./task-reminders";
 import { stockAndMaintenance } from "./maintenance";
-import { backupWarnings, dailyBackup } from "./backups";
+import { backupVerificationOnlyMissingKey, backupWarnings, dailyBackup } from "./backups";
 import { housekeeping } from "./housekeeping";
 
 async function tick() {
@@ -39,6 +39,12 @@ async function tick() {
       await runTask("backup-verify", async () => {
         const verification = await verifyLatestBackup();
         if (!verification.ok) {
+          if (backupVerificationOnlyMissingKey(verification)) {
+            // Without a passphrase backups have no key sidecar by design. The
+            // backup-warnings task and the system check already report this;
+            // do not add a failed scheduler task and error log every six hours.
+            return { skipped: "backup-passphrase-missing" };
+          }
           notify({
             role: "admin",
             kind: "backup.failed",

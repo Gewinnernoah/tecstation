@@ -11,6 +11,7 @@ import {
 import { join } from "node:path";
 import { createCipheriv, createDecipheriv, createHash, randomBytes, scryptSync } from "node:crypto";
 import { config } from "./config";
+import { MIN_BACKUP_PASSPHRASE_LENGTH } from "../shared/backup";
 
 /**
  * Application-level key for the password vault and TOTP seeds.
@@ -28,7 +29,6 @@ const KEY_FILE = join(config.dataDir, "vault.key");
 const KEYRING_DIR = join(config.dataDir, "vault.keys");
 const KEY_ID_LENGTH = 16;
 const WRAPPED_BACKUP_KEY_PREFIX = "TECBACKUP1:";
-const MIN_BACKUP_PASSPHRASE_LENGTH = 12;
 let cachedKey: Buffer | null = null;
 let cachedRetiredKeys: Map<string, Buffer> | null = null;
 
