@@ -1,9 +1,7 @@
-import { mkdirSync } from "node:fs";
-import { join } from "node:path";
-import { config } from "./config";
 import { audit, getSetting, notify, now, parseJson, q, uid } from "./db";
 import { bad, saveUpload } from "./http";
-import { currentPeriod, type ScheduleSettings, breakWindows } from "./time";
+import { inspectSignatureDataUrl } from "./signature";
+import { currentPeriod, nextBreakWindow, type ScheduleSettings, breakWindows } from "./time";
 
 export const LOAN_OPEN_STATUSES = ["requested", "approved", "issued", "overdue"];
 export const LOAN_BLOCKING_STATUSES = ["approved", "issued", "overdue"];
@@ -21,7 +19,8 @@ export function audienceAllows(item: any, role: string | null | undefined): bool
 
 export function userById(id: string | null | undefined) {
   if (!id) return null;
-  return q<any>("SELECT id, username, display_name, role, email, subject, avatar_color FROM users WHERE id = ?").get(id) || null;
+  const row = q<any>("SELECT id, username, display_name, role, email, subject, avatar_color, avatar_file FROM users WHERE id = ?").get(id) || null;
+  return row ? { ...row, avatar_url: row.avatar_file ? `/files/${row.avatar_file}` : null } : null;
 }
 
 export function userName(id: string | null | undefined): string {
@@ -66,6 +65,8 @@ export function serializeItem(row: any, extras: { loan?: any; storage?: any } = 
   return {
     ...row,
     requires_charge: Boolean(row.requires_charge),
+    requires_license: Boolean(row.requires_license),
+    requires_instruction: Boolean(row.requires_instruction),
     archived: Boolean(row.archived),
     storage,
     storage_label: storageLabel(storage),
@@ -289,9 +290,14 @@ export function loanDetail(loanId: string) {
   if (!loan) return null;
   const items = q<any>(
     `SELECT li.id AS loan_item_id, li.condition_out, li.condition_in, li.returned, li.note,
+            li.return_requested_at, li.return_requested_by, li.return_request_note,
+            li.return_confirmed_at, li.return_confirmed_by,
+            rru.display_name AS return_requested_by_name, rcu.display_name AS return_confirmed_by_name,
             i.id, i.inv_no, i.name, i.category, i.serial, i.status, i.barcode, i.nfc_uid, i.requires_charge,
             s.building, s.room, s.cabinet, s.shelf
      FROM loan_items li JOIN items i ON i.id = li.item_id
+     LEFT JOIN users rru ON rru.id = li.return_requested_by
+     LEFT JOIN users rcu ON rcu.id = li.return_confirmed_by
      LEFT JOIN storages s ON s.id = i.storage_id
      WHERE li.loan_id = ?`
   ).all(loanId);
@@ -317,20 +323,14 @@ export function ticketsForItem(itemId: string, limit = 5) {
 
 /* --------------------------------------------------------------- signatures */
 
-export async function saveSignature(dataUrl: string, prefix: string): Promise<string> {
-  if (!dataUrl || typeof dataUrl !== "string") throw bad("Bitte zuerst unterschreiben.", 400, "SIGNATURE_REQUIRED");
-  const match = dataUrl.match(/^data:image\/png;base64,([A-Za-z0-9+/=]+)$/);
-  if (!match) throw bad("Die Unterschrift muss ein PNG-Bild sein.", 400, "SIGNATURE_INVALID");
-  const buf = Buffer.from(match[1], "base64");
-  if (buf.length < 300) throw bad("Die Unterschrift ist leer. Bitte erneut unterschreiben.", 400, "SIGNATURE_EMPTY");
-  if (buf.length > 2_000_000) throw bad("Das Unterschriftsbild ist zu groß.", 413, "SIGNATURE_TOO_LARGE");
-  if (!(buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47)) {
-    throw bad("Die Unterschrift ist kein gültiges PNG-Bild.", 400, "SIGNATURE_INVALID");
-  }
-  mkdirSync(config.signatureDir, { recursive: true });
-  const name = `${prefix}-${Date.now()}-${uid().slice(0, 8)}.png`;
-  await Bun.write(join(config.signatureDir, name), buf);
-  return `signatures/${name}`;
+/**
+ * A signature only confirms the current handover or return. It is validated
+ * (PNG with visible strokes, never a blank canvas) and then discarded; no
+ * image is written to disk or stored in the database.
+ */
+export function validateSignature(dataUrl: unknown): void {
+  const result = inspectSignatureDataUrl(dataUrl);
+  if (!result.ok) throw bad(result.message, result.status, result.code);
 }
 
 export const CONDITION_LEVELS = ["new", "good", "used", "worn", "damaged"] as const;
@@ -417,16 +417,55 @@ export function scheduleState(ts = now()) {
     school_day: schoolDay,
     current_period: period,
     current_break: activeBreak,
+    next_break: nextBreakWindow(s, ts),
     breaks: breaks.map(({ key, label, start, end, activeNow }) => ({ key, label, start, end, activeNow })),
     pickup_in_breaks_only: s.pickup_in_breaks_only,
     local_date: parts.dateKey,
     local_time: parts.timeKey,
+    periods: (s.periods || []).map((period) => ({
+      key: period.key,
+      label: period.label,
+      start: period.start,
+      end: period.end,
+      break: Boolean(period.break),
+    })),
     lesson_presets: s.lesson_presets,
   };
 }
 
 export function logActivity(userId: string | null, action: string, entityType: string, entityId: string | null, details: any, ip = "") {
   audit(userId, action, entityType, entityId, details, ip);
+}
+
+/** Read the equipment-license plugin records without requiring the plugin module. */
+export function licenseRecords(): any[] {
+  try {
+    const row = q<{ value: string }>("SELECT value FROM meta WHERE key = 'plugin:equipment-licenses:records'").get();
+    const parsed = row?.value ? JSON.parse(row.value) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Missing license/instruction requirements for a borrower and a set of items. */
+export function itemRequirementWarnings(userId: string | null | undefined, items: any[]): any[] {
+  if (!userId) return [];
+  const today = scheduleState().local_date;
+  const records = licenseRecords().filter((record) => {
+    if (!record || record.user_id !== userId || record.revoked_at) return false;
+    if (record.valid_until && String(record.valid_until) < today) return false;
+    return record.kind === "license" || record.kind === "instruction";
+  });
+  const warnings: any[] = [];
+  for (const item of items || []) {
+    const missing: string[] = [];
+    const hasKind = (kind: string) => records.some((record) => record.kind === kind && record.item_id === item.id);
+    if (item.requires_license && !hasKind("license")) missing.push("Geräteführerschein");
+    if (item.requires_instruction && !hasKind("instruction")) missing.push("Einweisung");
+    if (missing.length) warnings.push({ item_id: item.id, item_name: item.name, missing });
+  }
+  return warnings;
 }
 
 export function ensureTeacherActive(userId: string) {

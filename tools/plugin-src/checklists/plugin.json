@@ -2,9 +2,11 @@
   "id": "checklists",
   "name": "Checklisten",
   "version": "1.0.0",
-  "description": "Gemeinsame Checklisten für Veranstaltungen, Abbau, Ausleihe und Technik im TEC-Bereich.",
+  "description": "Wiederkehrende Aufgaben-Checklisten für Veranstaltungen, Abbau, Ausleihe und Technik im TEC-Bereich – klar getrennt von den Kurznotizen der Schichtübergabe.",
   "author": "TEC Station",
+  "docs": "https://github.com/Gewinnernoah/tecstation-plugin-checklists#readme",
   "permission": "authenticated",
   "server": "server.js",
-  "client": "client.js"
+  "client": "client.js",
+  "repository": "https://github.com/Gewinnernoah/tecstation-plugin-checklists"
 }

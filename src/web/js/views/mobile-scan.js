@@ -2,9 +2,12 @@ import { api } from "../api.js";
 import { page } from "../router.js";
 import { badge, emptyState, esc, fmtTime, icon, itemStatusBadge, ITEM_STATUS, scanFeedback, toast } from "../ui.js";
 import { pageHeader } from "./shared.js";
+import { cameraActiveHtml, cameraButtonHtml, cameraErrorHtml, cameraPanelHtml, createCameraScanner } from "../camera-scan.js";
+
+let activeScanner = null;
 
 function modeLabel(mode) {
-  return mode === "audit" ? "Inventur" : mode === "lending" ? "Ausleihe" : "Gerät suchen";
+  return mode === "audit" ? "Inventur" : mode === "lending" ? "Ausleihe" : mode === "relocate" ? "Standortwechsel" : "Gerät suchen";
 }
 
 function resultRow(entry) {
@@ -24,8 +27,10 @@ function resultRow(entry) {
 
 page("/scan", {
   permissionAny: ["inventory.audit", "lending.process", "inventory.view"],
+  hideRoles: ["teacher"],
   title: "Mobiler Scan",
   refreshOn: ["inventory", "loans"],
+  shouldSkipAutoRefresh: () => Boolean(activeScanner?.isActive()),
   async load(ctx) {
     let audits = [];
     if (ctx.has("inventory.audit")) {
@@ -41,9 +46,11 @@ page("/scan", {
   render(data, ctx) {
     const auditMode = ctx.has("inventory.audit");
     const lendingMode = ctx.has("lending.process");
+    const manageMode = ctx.has("inventory.manage");
     const modes = [];
     if (auditMode) modes.push(["audit", "Inventur", "scan"]);
     if (lendingMode) modes.push(["lending", "Ausleihe", "refresh"]);
+    if (manageMode) modes.push(["relocate", "Standortwechsel", "map"]);
     if (!auditMode && !lendingMode) modes.push(["lookup", "Gerät suchen", "search"]);
     const preferred = ctx.query.get("mode");
     const activeMode = modes.some(([key]) => key === preferred) ? preferred : modes[0][0];
@@ -69,6 +76,10 @@ page("/scan", {
           <div data-mode-panel="lending" ${activeMode === "lending" ? "" : "hidden"}>
             <div class="hint mb-2">Gerät scannen: Der Status zeigt sofort, ob ein Gerät verfügbar, ausgeliehen oder reserviert ist. Rückgaben und Ausgaben werden an der Ausleihtheke abgeschlossen.</div>
           </div>
+          <div data-mode-panel="relocate" ${activeMode === "relocate" ? "" : "hidden"}>
+            <div class="hint mb-2">Gerät scannen, danach das Etikett des neuen Regals oder Schranks scannen. Der Standort wird sofort aktualisiert. Etiketten drucken Sie in der <a href="#/inventory?tab=map">Lagerortkarte</a>.</div>
+            <div id="relocate-guide"></div>
+          </div>
           <div data-mode-panel="lookup" ${activeMode === "lookup" ? "" : "hidden"}>
             <div class="hint mb-2">Inventarnummer, Barcode oder NFC-Tag scannen, um das Gerät zu finden.</div>
           </div>
@@ -77,13 +88,10 @@ page("/scan", {
             <input class="input scan-input scan-mobile-input" id="mobile-scan-input" autocomplete="off" autocapitalize="characters" spellcheck="false" enterkeyhint="done" placeholder="Code scannen oder eingeben…" aria-label="Scan-Code" />
             <div class="row row--wrap mt-2" style="gap:8px">
               <button class="btn btn--primary btn--lg grow" type="button" id="mobile-scan-submit">${icon("scan", 18)} Prüfen</button>
-              <button class="btn btn--lg" type="button" id="mobile-camera-btn">${icon("camera", 18)} Kamera</button>
+              ${cameraButtonHtml({ id: "mobile-camera-btn" })}
               <button class="btn btn--lg btn--ghost" type="button" id="mobile-clear">${icon("refresh", 16)} Leeren</button>
             </div>
-            <div id="mobile-camera-wrap" class="mt-2" hidden>
-              <video id="mobile-camera" playsinline muted style="width:100%;max-height:46vh;border-radius:12px;background:#000;object-fit:cover"></video>
-              <div class="row between mt-1"><span class="hint">Code in den Kamerabereich halten. Der Scan startet automatisch.</span><button class="btn btn--sm" type="button" id="mobile-camera-stop">Kamera stoppen</button></div>
-            </div>
+            ${cameraPanelHtml({ wrapId: "mobile-camera-wrap", videoId: "mobile-camera", stopId: "mobile-camera-stop" })}
             <div class="scanner-hint"><span>Enter drücken nach dem Scannen</span><span>Handscanner und Tastatur werden unterstützt</span></div>
           </div>
 
@@ -110,20 +118,17 @@ page("/scan", {
     const cameraVideo = root.querySelector("#mobile-camera");
     const cameraButton = root.querySelector("#mobile-camera-btn");
     const auditSelect = root.querySelector("#scan-audit-select");
+    const relocateGuide = root.querySelector("#relocate-guide");
     const hasAudit = ctx.has("inventory.audit");
     const hasLending = ctx.has("lending.process");
+    const canRelocate = ctx.has("inventory.manage");
     const modes = root.querySelectorAll("[data-scan-mode]");
-    let mode = root.querySelector("[data-scan-mode].active")?.getAttribute("data-scan-mode") || (hasAudit ? "audit" : hasLending ? "lending" : "lookup");
+    let mode = root.querySelector("[data-scan-mode].active")?.getAttribute("data-scan-mode") || (hasAudit ? "audit" : hasLending ? "lending" : canRelocate ? "relocate" : "lookup");
     let auditId = auditSelect?.value || "";
     let auditState = null;
+    let pendingRelocateItem = null;
     let results = [];
     let codes = [];
-    let cameraStream = null;
-    let detector = null;
-    let cameraActive = false;
-    let cameraTimer = null;
-    let lastCameraCode = "";
-    let lastCameraAt = 0;
 
     const setStatus = (html) => {
       if (statusBox) statusBox.innerHTML = html;
@@ -152,6 +157,25 @@ page("/scan", {
         input?.select?.();
       }, 60);
     };
+    const syncPlaceholder = () => {
+      if (!input) return;
+      input.placeholder = mode === "audit"
+        ? "Inventarnummer, Barcode oder NFC scannen…"
+        : mode === "lending"
+          ? "Gerät scannen (Ausleihe)…"
+          : mode === "relocate"
+            ? pendingRelocateItem ? "Regal- oder Schrank-Etikett scannen…" : "Gerät scannen…"
+            : "Inventarnummer, Barcode oder NFC scannen…";
+      input.setAttribute("aria-label", mode === "relocate" ? (pendingRelocateItem ? "Etikett des neuen Lagerorts scannen" : "Gerät scannen") : input.placeholder);
+    };
+    const updateRelocateUi = () => {
+      if (relocateGuide && mode === "relocate") {
+        relocateGuide.innerHTML = pendingRelocateItem
+          ? `<div class="note note--info">${icon("box", 15)}<div><b>Schritt 2 von 2:</b> Gerät <b>${esc(pendingRelocateItem.name)}</b> (<span class="mono">${esc(pendingRelocateItem.inv_no)}</span>) erkannt. Jetzt das Regal- oder Schrank-Etikett scannen.</div></div>`
+          : `<div class="note note--info">${icon("scan", 15)}<div><b>Schritt 1 von 2:</b> Gerät scannen, danach das Etikett des neuen Regals oder Schranks.</div></div>`;
+      }
+      syncPlaceholder();
+    };
     const syncModeUi = () => {
       modes.forEach((button) => {
         const active = button.getAttribute("data-scan-mode") === mode;
@@ -161,9 +185,7 @@ page("/scan", {
       root.querySelectorAll("[data-mode-panel]").forEach((panel) => {
         panel.hidden = panel.getAttribute("data-mode-panel") !== mode;
       });
-      if (input) {
-        input.placeholder = mode === "audit" ? "Inventarnummer, Barcode oder NFC scannen…" : mode === "lending" ? "Gerät scannen (Ausleihe)…" : "Inventarnummer, Barcode oder NFC scannen…";
-      }
+      updateRelocateUi();
       renderStats();
       focusInput();
     };
@@ -179,6 +201,68 @@ page("/scan", {
       const code = String(rawCode || "").trim();
       if (!code) return;
       if (input) input.value = "";
+      if (mode === "relocate") {
+        if (!canRelocate) {
+          toast("Für den Standortwechsel fehlt die Berechtigung zum Verwalten des Inventars.", "warn");
+          focusInput();
+          return;
+        }
+        try {
+          if (!pendingRelocateItem) {
+            const result = await api.get("/api/inventory/lookup", { code });
+            const item = result.item;
+            if (item.archived) {
+              addResult({ ok: false, title: "Gerät archiviert", sub: `${item.name} · ${item.inv_no}`, meta: "Archivierte Geräte können nicht umgelagert werden." });
+              scanFeedback(false, "Gerät archiviert");
+              setStatus(`<div class="note note--warn">${icon("alert", 15)}<div><b>${esc(item.name)}</b> ist archiviert und kann nicht umgelagert werden.</div></div>`);
+              focusInput();
+              return;
+            }
+            if (item.status === "borrowed" || item.active_loan) {
+              addResult({ ok: false, title: "Gerät ausgeliehen", sub: `${item.name} · ${item.inv_no}`, meta: item.active_loan?.code ? `Ausleihe ${item.active_loan.code}` : "Status: Ausgeliehen" });
+              scanFeedback(false, "Gerät ausgeliehen");
+              setStatus(`<div class="note note--warn">${icon("alert", 15)}<div><b>${esc(item.name)}</b> ist ausgeliehen oder reserviert und kann nicht umgelagert werden. Bitte zuerst zurückgeben.</div></div>`);
+              focusInput();
+              return;
+            }
+            pendingRelocateItem = item;
+            addResult({
+              ok: true,
+              title: item.name,
+              sub: `${item.inv_no} · ${item.category || ""}`,
+              meta: `Standort: ${item.storage_label || "Nicht zugewiesen"} · Jetzt Lagerort scannen`,
+              href: `#/inventory/${item.id}`,
+            });
+            scanFeedback(true, `${item.name}: Lagerort scannen`);
+            setStatus(`<div class="note note--info">${icon("box", 15)}<div><b>${esc(item.name)}</b> <span class="mono">${esc(item.inv_no)}</span> erkannt. Jetzt das Etikett des neuen Regals oder Schranks scannen.</div></div>`);
+            updateRelocateUi();
+          } else {
+            const result = await api.post(`/api/inventory/items/${encodeURIComponent(pendingRelocateItem.id)}/relocate`, { storage_code: code });
+            const item = result.item;
+            const location = result.storage?.label || item.storage_label || "Lagerort";
+            if (result.unchanged) {
+              addResult({ ok: true, title: "Standort unverändert", sub: `${item.name} · ${item.inv_no}`, meta: location, href: `#/inventory/${item.id}` });
+              scanFeedback(true, `${item.name}: Standort unverändert`);
+              setStatus(`<div class="note note--info">${icon("check", 15)}<div><b>${esc(item.name)}</b> liegt bereits im Lagerort <b>${esc(location)}</b>.</div></div>`);
+            } else {
+              addResult({ ok: true, title: "Standort aktualisiert", sub: `${item.name} · ${item.inv_no}`, meta: `Neu: ${location}`, href: `#/inventory/${item.id}` });
+              scanFeedback(true, `${item.name}: ${location}`);
+              setStatus(`<div class="note note--ok">${icon("map", 15)}<div><b>${esc(item.name)}</b> wurde umgelagert. Neuer Standort: <b>${esc(location)}</b>.</div></div>`);
+            }
+            pendingRelocateItem = null;
+            updateRelocateUi();
+          }
+        } catch (err) {
+          const storageStep = Boolean(pendingRelocateItem);
+          addResult({ ok: false, title: storageStep ? "Lagerort nicht erkannt" : "Gerät nicht erkannt", sub: code, meta: err.message });
+          scanFeedback(false, storageStep ? "Lagerort nicht erkannt" : "Gerät nicht erkannt");
+          setStatus(`<div class="note note--danger">${icon("alert", 15)}<div>${esc(err.message)}</div></div>`);
+          if (storageStep && ["ITEM_ON_LOAN", "ITEM_ARCHIVED"].includes(err?.code)) pendingRelocateItem = null;
+          updateRelocateUi();
+        }
+        focusInput();
+        return;
+      }
       if (mode === "audit") {
         if (!auditId) {
           toast("Bitte zuerst eine laufende Inventur wählen.", "warn");
@@ -246,64 +330,22 @@ page("/scan", {
       focusInput();
     };
 
-    const stopCamera = () => {
-      cameraActive = false;
-      clearTimeout(cameraTimer);
-      cameraTimer = null;
-      detector = null;
-      if (cameraStream) {
-        cameraStream.getTracks().forEach((track) => track.stop());
-        cameraStream = null;
+    const scanner = createCameraScanner({
+      video: cameraVideo,
+      wrap: cameraWrap,
+      button: cameraButton,
+      stopButton: root.querySelector("#mobile-camera-stop"),
+      onCode: processCode,
+      onStart: () => setStatus(cameraActiveHtml()),
+      onStop: () => {
+        setStatus("");
+        focusInput();
+      },
+      onError: (message, { unsupported }) => {
+        setStatus(cameraErrorHtml(message, { unsupported }));
+        toast(message, unsupported ? "warn" : "error");
       }
-      if (cameraVideo) cameraVideo.srcObject = null;
-      if (cameraWrap) cameraWrap.hidden = true;
-    };
-    const cameraLoop = async () => {
-      if (!cameraActive || !cameraVideo || !detector) return;
-      try {
-        if (cameraVideo.readyState >= 2) {
-          const found = await detector.detect(cameraVideo);
-          const raw = found?.[0]?.rawValue ? String(found[0].rawValue) : "";
-          if (raw && raw !== lastCameraCode || (raw && Date.now() - lastCameraAt > 2500)) {
-            lastCameraCode = raw;
-            lastCameraAt = Date.now();
-            await processCode(raw);
-          }
-        }
-      } catch {
-        /* keep scanning */
-      }
-      if (cameraActive) cameraTimer = setTimeout(cameraLoop, 350);
-    };
-    const startCamera = async () => {
-      if (cameraStream) return;
-      if (!("BarcodeDetector" in window)) {
-        setStatus(`<div class="note note--warn">${icon("camera", 15)}<div><b>Kamera-Scan wird von diesem Browser nicht unterstützt.</b> Bitte Handscanner oder manuelle Eingabe nutzen.</div></div>`);
-        toast("Kamera-Scan wird von diesem Browser nicht unterstützt. Bitte Handscanner oder Eingabe nutzen.", "warn");
-        return;
-      }
-      try {
-        cameraStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" } }, audio: false });
-        if (cameraVideo) {
-          cameraVideo.srcObject = cameraStream;
-          await cameraVideo.play();
-        }
-        try {
-          detector = new window.BarcodeDetector({ formats: ["qr_code", "code_128", "code_39", "ean_13"] });
-        } catch {
-          detector = new window.BarcodeDetector();
-        }
-        cameraActive = true;
-        if (cameraWrap) cameraWrap.hidden = false;
-        setStatus(`<div class="note note--info">${icon("camera", 15)}<div>Kamera aktiv. Bitte einen Code in den Kamerabereich halten.</div></div>`);
-        void cameraLoop();
-      } catch (err) {
-        stopCamera();
-        const message = err?.name === "NotAllowedError" ? "Kamerazugriff wurde nicht erlaubt." : "Die Kamera konnte nicht gestartet werden.";
-        setStatus(`<div class="note note--danger">${icon("alert", 15)}<div>${esc(message)}</div></div>`);
-        toast(message, "error");
-      }
-    };
+    });
 
     modes.forEach((button) => button.addEventListener("click", () => {
       const next = button.getAttribute("data-scan-mode");
@@ -312,7 +354,8 @@ page("/scan", {
       results = [];
       codes = [];
       auditState = null;
-      stopCamera();
+      pendingRelocateItem = null;
+      scanner.stop();
       renderList();
       setStatus("");
       syncModeUi();
@@ -338,29 +381,27 @@ page("/scan", {
       results = [];
       codes = [];
       auditState = null;
+      pendingRelocateItem = null;
       renderList();
       renderStats();
       setStatus(mode === "audit" && !auditId ? `<div class="note note--warn">${icon("alert", 15)}<div>Keine laufende Inventur. Starten Sie zuerst eine Inventur im Inventar.</div></div>` : "");
-      stopCamera();
-      focusInput();
-    });
-    cameraButton?.addEventListener("click", () => {
-      if (cameraStream) stopCamera();
-      else void startCamera();
-    });
-    root.querySelector("#mobile-camera-stop")?.addEventListener("click", () => {
-      stopCamera();
-      setStatus("");
+      updateRelocateUi();
+      scanner.stop();
       focusInput();
     });
 
+    activeScanner = scanner;
     renderStats();
     renderList();
     syncModeUi();
     if (mode === "audit" && !runningHasAudit(auditSelect)) {
       setStatus(`<div class="note note--warn">${icon("alert", 15)}<div>Keine laufende Inventur. Starten Sie zuerst eine Inventur im Inventar.</div></div>`);
     }
-    return () => stopCamera();
+    return () => {
+      scanner.stop();
+      if (activeScanner === scanner)
+        activeScanner = null;
+    };
   }
 });
 

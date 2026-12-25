@@ -9,6 +9,7 @@ import {
   REPAIR_STATUS_LABELS,
   TICKET_STATUS_LABELS,
 } from "../../shared/domain.js";
+import { currentLogoUrl, currentSchoolName } from "../../shared/branding.js";
 
 var esc = (value) => String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 var ICONS = {
@@ -30,6 +31,7 @@ var ICONS = {
   plus: "M12 5v14M5 12h14",
   "chevron-left": "m15 18-6-6 6-6",
   "chevron-right": "m9 18 6-6-6-6",
+  "chevron-down": "m6 9 6 6 6-6",
   x: "M18 6 6 18M6 6l12 12",
   check: "m20 6-11 11-5-5",
   wifi: "M5 12.55a11 11 0 0 1 14.08 0M1.42 9a16 16 0 0 1 21.16 0M8.53 16.11a6 6 0 0 1 6.95 0M12 20h.01",
@@ -85,11 +87,20 @@ var ICONS = {
 };
 function icon(name, size = 18, cls = "") {
   const path = ICONS[name] || ICONS.box;
-  return `<svg class="${cls}" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${path}"/></svg>`;
+  return `<svg class="${cls}" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="${path}"/></svg>`;
 }
 var fmtDate = (ts) => ts ? new Intl.DateTimeFormat("de-DE", { day: "2-digit", month: "short", year: "numeric" }).format(new Date(ts)) : "—";
 var fmtTime = (ts) => ts ? new Intl.DateTimeFormat("de-DE", { hour: "2-digit", minute: "2-digit" }).format(new Date(ts)) : "—";
 var fmtDateTime = (ts) => ts ? `${new Intl.DateTimeFormat("de-DE", { day: "2-digit", month: "short" }).format(new Date(ts))}, ${fmtTime(ts)}` : "—";
+function fmtUptime(seconds) {
+  const total = Math.max(0, Math.floor(Number(seconds) || 0));
+  const days = Math.floor(total / 86400);
+  const hours = Math.floor((total % 86400) / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  if (days > 0) return `${days} T. ${hours} Std. ${minutes} Min.`;
+  if (hours > 0) return `${hours} Std. ${minutes} Min.`;
+  return `${minutes} Min.`;
+}
 function timeAgo(ts) {
   if (!ts)
     return "—";
@@ -146,8 +157,16 @@ function bytes(n) {
 function initials(name) {
   return String(name || "?").split(/\s+/).filter(Boolean).slice(0, 2).map((part) => part[0]).join("").toUpperCase();
 }
-function avatar(name, color, extra = "") {
-  return `<span class="avatar ${extra}" style="background:${esc(color || "#5be3a6")}">${esc(initials(name))}</span>`;
+function avatarPhotoSrc(photo) {
+  const value = String(photo || "").trim();
+  if (!value) return "";
+  if (/^(?:https?:)?\/\//i.test(value) || value.startsWith("/") || value.startsWith("data:") || value.startsWith("blob:"))
+    return value;
+  return `/files/${value.replace(/^\/+/, "")}`;
+}
+function avatar(name, color, extra = "", photo = "") {
+  const src = avatarPhotoSrc(photo);
+  return `<span class="avatar ${extra}" style="background:${esc(color || "#5be3a6")}">${src ? `<img src="${esc(src)}" alt="" loading="lazy" />` : esc(initials(name))}</span>`;
 }
 var toneMap = (labels, tones) => Object.fromEntries(Object.entries(labels).map(([value, label]) => [value, [label, tones[value] || "neutral"]]));
 var ITEM_STATUS = toneMap(ITEM_STATUS_LABELS, { available: "ok", borrowed: "info", maintenance: "warn", defective: "crit", internal: "purple" });
@@ -155,7 +174,7 @@ var ITEM_CONDITION = toneMap(ITEM_CONDITION_LABELS, { new: "ok", good: "ok", use
 var LOAN_STATUS = toneMap(LOAN_STATUS_LABELS, { requested: "warn", approved: "info", issued: "info", overdue: "crit", returned: "ok", rejected: "neutral", cancelled: "neutral" });
 var TICKET_STATUS = toneMap(TICKET_STATUS_LABELS, { open: "warn", in_progress: "info", waiting: "purple", resolved: "ok", closed: "neutral" });
 var PRINT_STATUS = toneMap(PRINT_STATUS_LABELS, { queued: "warn", approved: "info", printing: "info", paused: "warn", completed: "ok", failed: "crit", rejected: "neutral" });
-var PRIORITY = { urgent: [PRIORITY_LABELS.urgent, "crit", "#ff6b81"], high: [PRIORITY_LABELS.high, "warn", "#f6c177"], normal: [PRIORITY_LABELS.normal, "info", "#7cc4ff"], low: [PRIORITY_LABELS.low, "neutral", "#8aa79b"] };
+var PRIORITY = { urgent: [PRIORITY_LABELS.urgent, "crit", "var(--priority-urgent)"], high: [PRIORITY_LABELS.high, "warn", "var(--priority-high)"], normal: [PRIORITY_LABELS.normal, "info", "var(--priority-normal)"], low: [PRIORITY_LABELS.low, "neutral", "var(--priority-low)"] };
 var REPAIR_STATUS = toneMap(REPAIR_STATUS_LABELS, { open: "warn", in_repair: "info", done: "ok", unrepairable: "crit" });
 var REPAIR_SEVERITY = toneMap(REPAIR_SEVERITY_LABELS, { minor: "neutral", major: "warn", critical: "crit" });
 var NETWORK_SOURCE_LABELS = { ticket: "Ticket", web: "Web", probe: "Dauerprobe", monitor: "Monitoring", manual: "Manuell" };
@@ -187,7 +206,7 @@ function priorityBadge(priority) {
 }
 function traffic(level, label) {
   const map = { good: "ok", ok: "ok", warn: "warn", crit: "crit", unknown: "idle" };
-  return `<span class="row" style="gap:6px"><span class="traffic traffic--${map[level] || "idle"}"></span>${label ? `<span>${esc(label)}</span>` : ""}</span>`;
+  return `<span class="row" style="gap:6px"><span class="traffic traffic--${map[level] || "idle"}" aria-hidden="true"></span>${label ? `<span>${esc(label)}</span>` : ""}</span>`;
 }
 function toast(message, kind = "ok", timeout = kind === "error" ? 8000 : kind === "warn" ? 6500 : 4500, action = null) {
   const root = document.getElementById("toast-root");
@@ -196,8 +215,9 @@ function toast(message, kind = "ok", timeout = kind === "error" ? 8000 : kind ==
   const el = document.createElement("div");
   el.className = `toast toast--${kind === "ok" ? "ok" : kind === "error" ? "error" : kind === "warn" ? "warn" : "default"}`;
   el.setAttribute("role", kind === "error" ? "alert" : "status");
+  el.setAttribute("aria-atomic", "true");
   const iconName = kind === "error" ? "alert" : kind === "warn" ? "alert" : "check";
-  el.innerHTML = `${icon(iconName, 16)}<div class="grow"></div>${action ? `<button class="toast-action" type="button"></button>` : ""}<button class="toast-close" aria-label="Ausblenden">${icon("x", 14)}</button>`;
+  el.innerHTML = `${icon(iconName, 16)}<div class="grow"></div>${action ? `<button class="toast-action" type="button"></button>` : ""}<button class="toast-close" type="button" aria-label="Meldung ausblenden">${icon("x", 14)}</button>`;
   el.querySelector(".grow").textContent = message;
   if (action) {
     const button = el.querySelector(".toast-action");
@@ -246,7 +266,9 @@ function scanFeedback(ok, text, { sound = true, toastKind = null } = {}) {
     old.remove();
   const el = document.createElement("div");
   el.className = `scan-feedback ${ok ? "scan-feedback--ok" : "scan-feedback--error"}`;
-  el.setAttribute("role", "status");
+  el.setAttribute("role", ok ? "status" : "alert");
+  el.setAttribute("aria-live", ok ? "polite" : "assertive");
+  el.setAttribute("aria-atomic", "true");
   el.innerHTML = `${icon(ok ? "check" : "alert", 42)}<b></b>`;
   el.querySelector("b").textContent = text;
   document.body.appendChild(el);
@@ -284,7 +306,7 @@ function updateModalLayer() {
 }
 
 function focusModal(entry) {
-  const preferred = entry.modal.querySelector("[autofocus], input:not([disabled]), textarea:not([disabled]), select:not([disabled]), button:not([disabled]):not([data-close])");
+  const preferred = entry.modal.querySelector("[autofocus], input:not([disabled]):not([type=\"hidden\"]):not([hidden]), textarea:not([disabled]):not([hidden]), select:not([disabled]):not([hidden]), button:not([disabled]):not([data-close]):not([hidden])");
   (preferred || modalFocusables(entry.modal)[0] || entry.modal).focus();
 }
 
@@ -326,18 +348,234 @@ function onModalKeydown(event) {
   }
 }
 
-function openModal({ title, body, footer = "", size = "", onMount, onClose, dismissable = true }) {
+function comboboxOptionList(options = []) {
+  return (Array.isArray(options) ? options : [])
+    .filter((option) => option && option.id !== undefined && option.id !== null && String(option.id) !== "")
+    .map((option) => ({
+      id: String(option.id),
+      label: String(option.label ?? option.display_name ?? option.name ?? option.id),
+      sub: String(option.sub ?? ""),
+      keywords: String(option.keywords ?? ""),
+      data: option.data && typeof option.data === "object" ? option.data : {}
+    }));
+}
+
+/** Searchable single picker: the user must type and then pick a matching hit. */
+function comboboxHtml({ id, name = "", value = "", options = [], placeholder = "Name eingeben und aus Treffern wählen …", allowEmpty = false, emptyHint = "Bitte Namen oder Begriff eingeben, um Treffer zu sehen." }) {
+  const list = comboboxOptionList(options);
+  const selected = list.find((option) => option.id === String(value || "")) || null;
+  const required = !allowEmpty;
+  return `<div class="combobox" data-combobox="${esc(id)}" data-combobox-options="${esc(JSON.stringify(list))}" data-combobox-required="${required ? "1" : "0"}" data-combobox-empty="${esc(emptyHint)}">
+    <input type="hidden" id="${esc(id)}" ${name ? `name="${esc(name)}"` : ""} value="${selected ? esc(selected.id) : ""}" data-selected="${esc(JSON.stringify(selected?.data || {}))}" />
+    <input class="input combobox-input" id="${esc(id)}-search" type="text" role="combobox" autocomplete="off" spellcheck="false" placeholder="${esc(placeholder)}" aria-autocomplete="list" aria-expanded="false" aria-controls="${esc(id)}-list" aria-haspopup="listbox" aria-required="${required}" aria-invalid="false" value="${selected ? esc(selected.label) : ""}" />
+    <div class="combobox-list" id="${esc(id)}-list" role="listbox" aria-label="Auswahlliste" hidden></div>
+  </div>`;
+}
+
+function comboboxBox(root, id) {
+  if (!root?.querySelector) return null;
+  return [...root.querySelectorAll("[data-combobox]")].find((box) => box.getAttribute("data-combobox") === String(id)) || null;
+}
+
+/** Bind accessible show/hide toggles for password inputs. */
+function wirePasswordToggles(root = document) {
+  if (!root?.querySelectorAll) return;
+  root.querySelectorAll("[data-password-toggle]").forEach((button) => {
+    if (button.dataset.passwordToggleWired) return;
+    button.dataset.passwordToggleWired = "1";
+    button.addEventListener("click", () => {
+      const inputId = button.getAttribute("data-password-toggle");
+      const input = inputId ? document.getElementById(inputId) : null;
+      if (!(input instanceof HTMLInputElement)) return;
+      const show = input.type === "password";
+      input.type = show ? "text" : "password";
+      button.setAttribute("aria-pressed", show ? "true" : "false");
+      const label = show ? "Passwort verbergen" : "Passwort anzeigen";
+      button.setAttribute("aria-label", label);
+      button.setAttribute("title", label);
+      input.focus();
+    });
+  });
+}
+
+function wireComboboxes(root = document) {
+  if (!root?.querySelectorAll) return;
+  root.querySelectorAll("[data-combobox]").forEach((box) => {
+    if (box.dataset.comboboxWired) return;
+    box.dataset.comboboxWired = "1";
+    let options = [];
+    try {
+      options = comboboxOptionList(JSON.parse(box.getAttribute("data-combobox-options") || "[]"));
+    } catch {
+      options = [];
+    }
+    const hidden = box.querySelector('input[type="hidden"]');
+    const input = box.querySelector(".combobox-input");
+    const list = box.querySelector(".combobox-list");
+    if (!hidden || !input || !list) return;
+    const required = box.getAttribute("data-combobox-required") === "1";
+    const comboId = box.getAttribute("data-combobox") || "";
+    const emptyHint = box.getAttribute("data-combobox-empty") || "Bitte Namen oder Begriff eingeben, um Treffer zu sehen.";
+    input.required = required;
+    let matches = [];
+    let activeIndex = -1;
+    const syncValidity = () => {
+      input.setCustomValidity("");
+      if (required) {
+        if (!input.value.trim()) input.setCustomValidity("Bitte Namen eingeben und aus den Treffern auswählen.");
+        else if (!hidden.value) input.setCustomValidity("Bitte einen Treffer aus der angezeigten Liste auswählen.");
+      }
+      input.setAttribute("aria-invalid", input.validationMessage ? "true" : "false");
+    };
+    const syncActiveOption = () => {
+      list.querySelectorAll(".combobox-option").forEach((button, index) => {
+        const active = index === activeIndex;
+        button.classList.toggle("is-active", active);
+        button.setAttribute("aria-selected", active ? "true" : "false");
+      });
+      if (activeIndex >= 0 && matches[activeIndex])
+        input.setAttribute("aria-activedescendant", `${comboId}-opt-${activeIndex}`);
+      else
+        input.removeAttribute("aria-activedescendant");
+    };
+    const closeList = () => {
+      list.hidden = true;
+      input.setAttribute("aria-expanded", "false");
+      input.removeAttribute("aria-activedescendant");
+      activeIndex = -1;
+    };
+    const renderMatches = () => {
+      const term = input.value.trim().toLowerCase();
+      const current = options.find((option) => option.id === hidden.value);
+      if (current && input.value === current.label) {
+        closeList();
+        return;
+      }
+      if (!term) {
+        matches = [];
+        activeIndex = -1;
+        list.innerHTML = `<div class="combobox-hint">${esc(emptyHint)}</div>`;
+        list.hidden = false;
+        input.setAttribute("aria-expanded", "true");
+        input.removeAttribute("aria-activedescendant");
+        return;
+      }
+      matches = options.filter((option) => `${option.label} ${option.sub} ${option.keywords}`.toLowerCase().includes(term)).slice(0, 12);
+      activeIndex = matches.length ? 0 : -1;
+      list.innerHTML = matches.length
+        ? matches.map((option, index) => `<button type="button" class="combobox-option${index === activeIndex ? " is-active" : ""}" id="${esc(comboId)}-opt-${index}" role="option" aria-selected="${index === activeIndex ? "true" : "false"}" data-combobox-index="${index}"><span>${esc(option.label)}</span>${option.sub ? `<small>${esc(option.sub)}</small>` : ""}</button>`).join("")
+        : `<div class="combobox-hint">Keine Treffer für „${esc(input.value.trim())}“.</div>`;
+      list.hidden = false;
+      input.setAttribute("aria-expanded", "true");
+      syncActiveOption();
+    };
+    const selectOption = (option) => {
+      hidden.value = option.id;
+      hidden.dataset.selected = JSON.stringify(option.data || {});
+      input.value = option.label;
+      input.setCustomValidity("");
+      closeList();
+      hidden.dispatchEvent(new Event("change", { bubbles: true }));
+    };
+    input.addEventListener("focus", () => renderMatches());
+    input.addEventListener("input", () => {
+      if (hidden.value) {
+        hidden.value = "";
+        hidden.dataset.selected = "{}";
+        hidden.dispatchEvent(new Event("change", { bubbles: true }));
+      }
+      syncValidity();
+      renderMatches();
+    });
+    input.addEventListener("keydown", (event) => {
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        if (list.hidden) renderMatches();
+        if (!matches.length) return;
+        event.preventDefault();
+        activeIndex = (activeIndex + (event.key === "ArrowDown" ? 1 : -1) + matches.length) % matches.length;
+        syncActiveOption();
+      } else if (event.key === "Enter") {
+        if (!list.hidden && matches.length && activeIndex >= 0) {
+          event.preventDefault();
+          selectOption(matches[activeIndex]);
+        }
+      } else if (event.key === "Escape") {
+        closeList();
+      }
+    });
+    input.addEventListener("blur", () => {
+      setTimeout(() => {
+        closeList();
+        syncValidity();
+      }, 140);
+    });
+    list.addEventListener("mousedown", (event) => {
+      const button = event.target instanceof Element ? event.target.closest("[data-combobox-index]") : null;
+      if (!button) return;
+      event.preventDefault();
+      const option = matches[Number(button.getAttribute("data-combobox-index"))];
+      if (option) selectOption(option);
+    });
+  });
+}
+
+function comboboxData(root, id) {
+  const box = comboboxBox(root, id);
+  const hidden = box?.querySelector('input[type="hidden"]');
+  if (!hidden) return {};
+  try {
+    return JSON.parse(hidden.dataset.selected || "{}");
+  } catch {
+    return {};
+  }
+}
+
+function setComboboxValue(root, id, value) {
+  const box = comboboxBox(root, id);
+  const hidden = box?.querySelector('input[type="hidden"]');
+  const input = box?.querySelector(".combobox-input");
+  if (!box || !hidden || !input) return false;
+  let options = [];
+  try {
+    options = comboboxOptionList(JSON.parse(box.getAttribute("data-combobox-options") || "[]"));
+  } catch {
+    options = [];
+  }
+  const option = options.find((entry) => entry.id === String(value || ""));
+  hidden.value = option ? option.id : "";
+  hidden.dataset.selected = JSON.stringify(option?.data || {});
+  input.value = option ? option.label : "";
+  input.setCustomValidity("");
+  return Boolean(option);
+}
+
+function validateCombobox(root, id, options = {}) {
+  const box = comboboxBox(root, id);
+  const hidden = box?.querySelector('input[type="hidden"]');
+  const input = box?.querySelector(".combobox-input");
+  if (!box || !hidden || !input) return true;
+  if (hidden.value) return true;
+  if (options.allowEmpty && !input.value.trim()) return true;
+  input.setCustomValidity(input.value.trim() ? "Bitte einen Treffer aus der angezeigten Liste auswählen." : "Bitte Namen eingeben und aus den Treffern auswählen.");
+  input.reportValidity();
+  input.focus();
+  return false;
+}
+
+function openSurface({ title, body, footer = "", size = "", onMount, onClose, dismissable = true, variant = "modal" }) {
   const root = document.getElementById("modal-root");
   const titleId = `modal-title-${++modalSequence}`;
   const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  const isDrawer = variant === "drawer";
   const backdrop = document.createElement("div");
-  backdrop.className = "modal-backdrop";
-  backdrop.innerHTML = `<div class="modal ${size === "wide" ? "modal--wide" : size === "narrow" ? "modal--narrow" : ""}" role="dialog" aria-modal="true" aria-labelledby="${titleId}" tabindex="-1">
-      <div class="modal-head"><h3 id="${titleId}">${esc(title || "")}</h3>${dismissable ? `<button class="icon-btn modal-close" data-close aria-label="Schließen">${icon("x", 18)}</button>` : ""}</div>
+  backdrop.className = isDrawer ? "modal-backdrop modal-backdrop--drawer" : "modal-backdrop";
+  const panelClass = isDrawer ? "drawer" : `modal ${size === "wide" ? "modal--wide" : size === "narrow" ? "modal--narrow" : ""}`;
+  backdrop.innerHTML = `<div class="${panelClass}" role="dialog" aria-modal="true" aria-labelledby="${titleId}" tabindex="-1">
+      <div class="modal-head"><h3 id="${titleId}">${esc(title || "")}</h3>${dismissable ? `<button class="icon-btn modal-close" type="button" data-close aria-label="Schließen">${icon("x", 18)}</button>` : ""}</div>
       <div class="modal-body">${body || ""}</div>
       ${footer ? `<div class="modal-foot">${footer}</div>` : ""}
     </div>`;
-  const modal = backdrop.querySelector(".modal");
+  const modal = backdrop.querySelector(isDrawer ? ".drawer" : ".modal");
   const entry = { backdrop, modal, dismissable, onClose, close: () => {} };
   let closed = false;
   const close = () => {
@@ -374,8 +612,18 @@ function openModal({ title, body, footer = "", size = "", onMount, onClose, dism
     if (modalStack.includes(entry) && modalStack[modalStack.length - 1] === entry)
       focusModal(entry);
   }, 40);
+  wireComboboxes(modal);
   onMount?.(modal, close);
   return { modal, close, backdrop };
+}
+
+function openModal(options) {
+  return openSurface({ ...options, variant: "modal" });
+}
+
+/** Right-hand side panel that shares the modal stack, focus trap and Escape handling. */
+function openDrawer(options) {
+  return openSurface({ ...options, variant: "drawer" });
 }
 
 if (typeof document !== "undefined")
@@ -673,6 +921,11 @@ function parseMarkdown(md) {
   return out.join(`
 `);
 }
+function accentColor() {
+  if (typeof document === "undefined") return "#5be3a6";
+  const value = getComputedStyle(document.documentElement).getPropertyValue("--accent").trim();
+  return value || "#5be3a6";
+}
 function lineChart({ series = [], labels = [], height = 190, valueFormat = (v) => v, area = true }) {
   const width = 720;
   const pad = { top: 12, right: 12, bottom: 24, left: 34 };
@@ -697,9 +950,9 @@ function lineChart({ series = [], labels = [], height = 190, valueFormat = (v) =
       continue;
     const points = s.values.map((v, i) => `${xFor(i).toFixed(1)},${yFor(v).toFixed(1)}`);
     if (area && series.length === 1) {
-      paths += `<polygon class="chart-area" fill="${esc(s.color || "#5be3a6")}" points="${pad.left},${pad.top + innerH} ${points.join(" ")} ${xFor(s.values.length - 1)},${pad.top + innerH}"/>`;
+      paths += `<polygon class="chart-area" style="fill:${esc(s.color || accentColor())}" points="${pad.left},${pad.top + innerH} ${points.join(" ")} ${xFor(s.values.length - 1)},${pad.top + innerH}"/>`;
     }
-    paths += `<polyline class="chart-line" stroke="${esc(s.color || "#5be3a6")}" points="${points.join(" ")}"/>`;
+    paths += `<polyline class="chart-line" style="stroke:${esc(s.color || accentColor())}" points="${points.join(" ")}"/>`;
   }
   const step = Math.max(1, Math.ceil(labels.length / 8));
   let xLabels = "";
@@ -728,7 +981,7 @@ function donut({ segments = [], total, centerLabel = "", centerSub = "" }) {
   const circles = segments.map((seg) => {
     const frac = sum ? (Number(seg.value) || 0) / sum : 0;
     const dash = frac * circumference;
-    const circle = `<circle cx="60" cy="60" r="${radius}" fill="none" stroke="${esc(seg.color)}" stroke-width="13"
+    const circle = `<circle cx="60" cy="60" r="${radius}" fill="none" style="stroke:${esc(seg.color)}" stroke-width="13"
         stroke-dasharray="${dash} ${circumference - dash}" stroke-dashoffset="${-offset}" transform="rotate(-90 60 60)"
         stroke-linecap="butt"><title>${esc(seg.label)}: ${esc(String(seg.value))}</title></circle>`;
     offset += dash;
@@ -736,7 +989,7 @@ function donut({ segments = [], total, centerLabel = "", centerSub = "" }) {
   }).join("");
   return `<div class="donut-wrap">
     <svg width="120" height="120" viewBox="0 0 120 120" role="img">
-      <circle cx="60" cy="60" r="${radius}" fill="none" stroke="#1b2723" stroke-width="13"/>
+      <circle cx="60" cy="60" r="${radius}" fill="none" style="stroke:var(--chart-track, #1b2723)" stroke-width="13"/>
       ${circles}
       <text class="donut-center" x="60" y="59" text-anchor="middle">${esc(String(total ?? sum))}</text>
       <text class="donut-center-sub" x="60" y="74" text-anchor="middle">${esc(centerSub)}</text>
@@ -744,8 +997,13 @@ function donut({ segments = [], total, centerLabel = "", centerSub = "" }) {
     <div class="legend">${segments.map((s) => `<span><i style="background:${esc(s.color)}"></i>${esc(s.label)} <b class="num">${esc(String(s.value))}</b></span>`).join("")}</div>
   </div>`;
 }
-var CHART_COLORS = ["#5be3a6", "#7cc4ff", "#f6c177", "#ff8296", "#b79bff", "#7fe3e3", "#ffb86b", "#9ee37d"];
-function printDocument(title, bodyHtml, { landscape = false, schoolName = "TEC Station" } = {}) {
+var CHART_COLORS = ["var(--chart-1)", "var(--chart-2)", "var(--chart-3)", "var(--chart-4)", "var(--chart-5)", "var(--chart-6)", "var(--chart-7)", "var(--chart-8)"];
+function printDocument(title, bodyHtml, { landscape = false, schoolName = "", logoUrl = "" } = {}) {
+  const resolvedSchoolName = String(schoolName || "").trim() || currentSchoolName() || "TEC Station";
+  const resolvedLogoUrl = String(logoUrl || "").trim() || currentLogoUrl();
+  const printBrand = resolvedLogoUrl
+    ? `<div class="print-brand"><img src="${esc(resolvedLogoUrl)}" alt="Schullogo" /></div>`
+    : "";
   const html = `<!doctype html><html><head><meta charset="utf-8"><title>${esc(title)}</title>
   <style>
     @page { size: A4 ${landscape ? "landscape" : "portrait"}; margin: 14mm; }
@@ -775,11 +1033,13 @@ function printDocument(title, bodyHtml, { landscape = false, schoolName = "TEC S
     .label b { display: block; font-size: 10pt; }
     .label small { color: #444; font-size: 8pt; }
     .qr { width: 22mm; height: 22mm; }
+    .print-brand { display: flex; justify-content: flex-end; margin-bottom: 2mm; }
+    .print-brand img { max-height: 14mm; max-width: 56mm; width: auto; height: auto; object-fit: contain; display: block; }
     .footer { margin-top: 12mm; border-top: 1px solid #ccc; padding-top: 2mm; font-size: 8pt; color: #777; display: flex; justify-content: space-between; }
     ul { margin: 0 0 3mm 4mm; padding: 0; }
     li { margin-bottom: 1mm; }
-  </style></head><body>${bodyHtml}
-  <div class="footer"><span>${esc(schoolName)} · TEC Station</span><span>Gedruckt ${esc(fmtDateTime(Date.now()))}</span></div>
+  </style></head><body>${printBrand}${bodyHtml}
+  <div class="footer"><span>${esc(resolvedSchoolName)}</span><span>Gedruckt ${esc(fmtDateTime(Date.now()))}</span></div>
   </body></html>`;
   const frame = document.createElement("iframe");
   frame.style.position = "fixed";
@@ -804,18 +1064,25 @@ function emptyState({ iconName = "box", title = "Noch nichts vorhanden", text = 
   return `<div class="empty"><div class="empty-icon">${icon(iconName, 22)}</div><h4>${esc(title)}</h4>${text ? `<p>${esc(text)}</p>` : ""}${action}</div>`;
 }
 function skeletonPage(title = "Wird geladen") {
-  return `<div class="page"><div class="skeleton skeleton-line" style="width:240px;height:26px"></div>
-  <div class="widgets">${Array.from({ length: 4 }).map(() => `<div class="card w-3"><div class="card-body"><div class="skeleton skeleton-line" style="width:40%"></div><div class="skeleton skeleton-line" style="width:65%;height:26px"></div><div class="skeleton skeleton-line" style="width:30%"></div></div></div>`).join("")}</div>
-  <div class="card"><div class="card-body">${Array.from({ length: 5 }).map(() => `<div class="skeleton skeleton-line" style="height:16px"></div>`).join("")}</div></div></div>`;
+  return `<div class="page" role="status" aria-live="polite" aria-busy="true"><span class="sr-only">${esc(title)} …</span><div class="skeleton skeleton-line" aria-hidden="true" style="width:240px;height:26px"></div>
+  <div class="widgets" aria-hidden="true">${Array.from({ length: 4 }).map(() => `<div class="card w-3"><div class="card-body"><div class="skeleton skeleton-line" style="width:40%"></div><div class="skeleton skeleton-line" style="width:65%;height:26px"></div><div class="skeleton skeleton-line" style="width:30%"></div></div></div>`).join("")}</div>
+  <div class="card" aria-hidden="true"><div class="card-body">${Array.from({ length: 5 }).map(() => `<div class="skeleton skeleton-line" style="height:16px"></div>`).join("")}</div></div></div>`;
 }
 function errorPage(message, retryId = "retry") {
-  return `<div class="page"><div class="card"><div class="card-body empty">
-    <div class="empty-icon">${icon("alert", 22)}</div><h4>Diese Seite konnte nicht geladen werden</h4><p>${esc(message)}</p>
-    <button class="btn btn--primary" id="${retryId}">Erneut versuchen</button></div></div></div>`;
+  return `<div class="page" role="alert"><div class="card"><div class="card-body empty">
+    <div class="empty-icon">${icon("alert", 22)}</div><h2>Diese Seite konnte nicht geladen werden</h2><p>${esc(message)}</p>
+    <button class="btn btn--primary" id="${retryId}" type="button">Erneut versuchen</button></div></div></div>`;
 }
 
-function passwordPolicyHint(min = 10) {
-  return `Mindestens ${min} Zeichen, mit Buchstaben und mindestens einer Ziffer.`;
+const PASSWORD_MIN_LENGTH = 8;
+
+function clampPasswordMinLength(value) {
+  return Math.max(PASSWORD_MIN_LENGTH, Math.floor(Number(value) || PASSWORD_MIN_LENGTH));
 }
 
-export { CHART_COLORS, ICONS, ITEM_CONDITION, ITEM_STATUS, LOAN_STATUS, PRINT_STATUS, PRIORITY, REPAIR_SEVERITY, REPAIR_STATUS, TICKET_STATUS, avatar, badge, barList, beep, bytes, closeAllModals, confirmDialog, conflictDialog, donut, emptyState, errorPage, esc, fmtDate, fmtDateTime, fmtDur, fmtTime, handleFormError, icon, initSignaturePad, initials, itemStatusBadge, lineChart, loanStatusBadge, money, networkSourceLabel, openModal, parseMarkdown, passwordPolicyHint, printDocument, printStatusBadge, priorityBadge, scanFeedback, singleFlight, skeletonPage, ticketStatusBadge, timeAgo, toast, toastUndo, traffic, withBusy };
+function passwordPolicyHint(min = PASSWORD_MIN_LENGTH) {
+  const value = clampPasswordMinLength(min);
+  return `Mindestens ${value} Zeichen, mit Buchstaben und mindestens einer Ziffer.`;
+}
+
+export { CHART_COLORS, ICONS, ITEM_CONDITION, PASSWORD_MIN_LENGTH, accentColor, ITEM_STATUS, LOAN_STATUS, PRINT_STATUS, PRIORITY, REPAIR_SEVERITY, REPAIR_STATUS, TICKET_STATUS, avatar, avatarPhotoSrc, badge, barList, beep, bytes, clampPasswordMinLength, closeAllModals, comboboxData, comboboxHtml, confirmDialog, conflictDialog, donut, emptyState, errorPage, esc, fmtDate, fmtDateTime, fmtDur, fmtTime, fmtUptime, handleFormError, icon, initSignaturePad, initials, itemStatusBadge, lineChart, loanStatusBadge, money, networkSourceLabel, openDrawer, openModal, parseMarkdown, passwordPolicyHint, printDocument, printStatusBadge, priorityBadge, scanFeedback, setComboboxValue, singleFlight, skeletonPage, ticketStatusBadge, timeAgo, toast, toastUndo, traffic, validateCombobox, wireComboboxes, wirePasswordToggles, withBusy };

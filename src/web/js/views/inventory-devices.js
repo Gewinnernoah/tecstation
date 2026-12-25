@@ -80,27 +80,47 @@ export function openNewDevice(ctx, storages) {
   openFormModal({
     title: "Gerät hinzufügen",
     size: "wide",
-    body: `<form id="device-form" class="form-grid">
-      <div class="field span-2"><label>Name *</label><input class="input" name="name" required placeholder="z. B. Epson EB-FH52 Projektor" /></div>
+    body: `<form id="device-form" class="form-grid device-form">
+      <div class="span-all hint">Nur <b>Name</b> und <b>Kategorie</b> sind Pflicht. Alles andere können Sie später ergänzen.</div>
+      <div class="span-all section-title">1 · Gerät benennen</div>
+      <div class="field span-2"><label>Name *</label><input class="input" name="name" required placeholder="z. B. Epson EB-FH52 Projektor" autofocus /></div>
       <div class="field"><label>Kategorie *</label><input class="input" name="category" required list="category-list" placeholder="Beamer" />
         <datalist id="category-list">${["Laptop", "Tablet", "Beamer", "Lautsprecher", "Adapter", "Kabel", "Presenter", "Kamera", "Mikrofon", "Dokumentenkamera", "Ladetasche"].map((c) => `<option value="${c}">`).join("")}</datalist></div>
-      <div class="field"><label>Inventarnummer</label><input class="input" name="inv_no" placeholder="wird automatisch erzeugt" /></div>
-      <div class="field"><label>Hersteller</label><input class="input" name="manufacturer" /></div>
-      <div class="field"><label>Modell</label><input class="input" name="model" /></div>
-      <div class="field"><label>Seriennummer</label><input class="input" name="serial" /></div>
-      <div class="field"><label>Barcode</label><input class="input" name="barcode" placeholder="wird aus der Inventarnummer erzeugt" /></div>
-      <div class="field span-2"><label>NFC-Tag-UID <span class="faint tiny">(hochwertige Geräte)</span></label><input class="input mono" name="nfc_uid" placeholder="z. B. 04A2B3C4D5E6" /></div>
-      <div class="field"><label>Lagerort</label><select class="select" name="storage_id"><option value="">Nicht zugewiesen</option>${storages.map((s) => `<option value="${esc(s.id)}">${esc(s.label)}</option>`).join("")}</select></div>
-      <div class="field"><label>Wert (€)</label><input class="input" name="value" type="number" min="0" step="0.01" value="0" /></div>
-      <div class="field"><label>Kaufdatum</label><input class="input" name="purchase_date" type="date" /></div>
-      <div class="field"><label>Garantieende</label><input class="input" name="warranty_end" type="date" /></div>
-      <div class="field"><label>Nächste Wartung</label><input class="input" name="next_maintenance_at" type="date" /></div>
-      <div class="field"><label>Wartungsintervall (Tage)</label><input class="input" name="maintenance_interval_days" type="number" min="1" max="3650" placeholder="z. B. 180" /></div>
-      <div class="field"><label>Zustand</label><select class="select" name="condition">${Object.entries(ITEM_CONDITION).map(([value, [label]]) => `<option value="${value}" ${value === "new" ? "selected" : ""}>${label}</option>`).join("")}</select></div>
+      <div class="field"><label>Inventarnummer <span class="faint tiny">(optional)</span></label><input class="input" name="inv_no" placeholder="wird automatisch erzeugt" /></div>
+
+      <div class="span-all section-title">2 · Ausleihe & Nachweise</div>
       <div class="field"><label>Ausleihe durch</label><select class="select" name="audience"><option value="all">Alle</option><option value="teachers">Nur Lehrkräfte</option><option value="staff">Nur Verwaltung</option></select></div>
       <div class="field"><label>Status</label><select class="select" name="status"><option value="available">Verfügbar</option><option value="maintenance">Wartung</option><option value="defective">Defekt</option><option value="internal">Interner Gebrauch</option></select></div>
-      <div class="field span-all"><label class="check"><input type="checkbox" name="requires_charge" /><span><b>Nach jeder Rückgabe laden</b><small>Erstellt bei der Rückgabe eine Ladeerinnerung.</small></span></label></div>
-      <div class="field span-all"><label>Notizen</label><textarea class="textarea" name="notes" placeholder="Interne Notizen, mitgeliefertes Zubehör, bekannte Besonderheiten …"></textarea></div>
+      <div class="field span-all"><div class="col" style="gap:8px">
+        <label class="check"><input type="checkbox" name="requires_license" /><span><b>Geräteführerschein erforderlich</b><small>Beim Ausgeben wird gewarnt, wenn die Person keinen gültigen Schein für dieses Gerät hat.</small></span></label>
+        <label class="check"><input type="checkbox" name="requires_instruction" /><span><b>Einweisung erforderlich</b><small>Beim Ausgeben wird gewarnt, wenn keine gültige Einweisung dokumentiert ist.</small></span></label>
+        <label class="check"><input type="checkbox" name="requires_charge" /><span><b>Nach jeder Rückgabe laden</b><small>Erstellt bei der Rückgabe eine Ladeerinnerung.</small></span></label>
+      </div></div>
+
+      <div class="span-all section-title">3 · Lagerort & Bestand</div>
+      <div class="field"><label>Lagerort</label><select class="select" name="storage_id"><option value="">Nicht zugewiesen</option>${storages.map((s) => `<option value="${esc(s.id)}">${esc(s.label)}</option>`).join("")}</select></div>
+      <div class="field"><label>Wert (€)</label><input class="input" name="value" type="number" min="0" step="0.01" value="0" /></div>
+
+      <details class="span-all device-form-more"><summary>4 · Technische Details <span class="faint tiny">(optional)</span></summary>
+        <div class="form-grid mt-2">
+          <div class="field"><label>Hersteller</label><input class="input" name="manufacturer" /></div>
+          <div class="field"><label>Modell</label><input class="input" name="model" /></div>
+          <div class="field"><label>Seriennummer</label><input class="input" name="serial" /></div>
+          <div class="field"><label>Barcode</label><input class="input" name="barcode" placeholder="wird aus der Inventarnummer erzeugt" /></div>
+          <div class="field span-2"><label>NFC-Tag-UID</label><input class="input mono" name="nfc_uid" placeholder="z. B. 04A2B3C4D5E6" /></div>
+        </div>
+      </details>
+
+      <details class="span-all device-form-more"><summary>5 · Kauf, Wartung, Zustand & Notizen <span class="faint tiny">(optional)</span></summary>
+        <div class="form-grid mt-2">
+          <div class="field"><label>Kaufdatum</label><input class="input" name="purchase_date" type="date" /></div>
+          <div class="field"><label>Garantieende</label><input class="input" name="warranty_end" type="date" /></div>
+          <div class="field"><label>Nächste Wartung</label><input class="input" name="next_maintenance_at" type="date" /></div>
+          <div class="field"><label>Wartungsintervall (Tage)</label><input class="input" name="maintenance_interval_days" type="number" min="1" max="3650" placeholder="z. B. 180" /></div>
+          <div class="field"><label>Zustand</label><select class="select" name="condition">${Object.entries(ITEM_CONDITION).map(([value, [label]]) => `<option value="${value}" ${value === "new" ? "selected" : ""}>${label}</option>`).join("")}</select></div>
+          <div class="field span-all"><label>Notizen</label><textarea class="textarea" name="notes" placeholder="Interne Notizen, mitgeliefertes Zubehör, bekannte Besonderheiten …"></textarea></div>
+        </div>
+      </details>
     </form>`,
     footer: `<button class="btn" data-close>Abbrechen</button><button class="btn btn--primary" id="device-save">${icon("check", 16)} Gerät hinzufügen</button>`,
     submitId: "device-save",
@@ -125,6 +145,8 @@ export function openNewDevice(ctx, storages) {
         audience: form.audience.value,
         status: form.status.value,
         requires_charge: form.requires_charge.checked,
+        requires_license: form.requires_license.checked,
+        requires_instruction: form.requires_instruction.checked,
         notes: form.notes.value.trim()
       };
       return api.post("/api/inventory/items", body);

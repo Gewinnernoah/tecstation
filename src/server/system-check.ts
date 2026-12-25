@@ -8,6 +8,7 @@ import { getSchedulerStatus } from "./scheduler";
 import { getKeyringStatus } from "./secrets";
 import { getUpdateSettings, isServiceSupervised, readUpdateStatus, updateConfigurationIssues, updateKeyFingerprint } from "./update-format";
 import { pluginStatus } from "./plugins";
+import { pluginNotificationChannels } from "./plugin-notify";
 
 export type SystemCheckStatus = "ok" | "warn" | "crit" | "info";
 export type SystemCheckItem = {
@@ -65,7 +66,7 @@ export async function runSystemCheck(): Promise<SystemCheckResult> {
         ? passphraseFileIssue
         : passphrase
           ? `${config.backupPassphraseFile ? "TEC_BACKUP_PASSPHRASE_FILE" : "TEC_BACKUP_PASSPHRASE"} ist gesetzt. Schlüsseldateien in Sicherungen sind geschützt.`
-          : "TEC_BACKUP_PASSPHRASE oder TEC_BACKUP_PASSPHRASE_FILE fehlt. Sicherungen enthalten keinen geschützten Schlüssel und sind nicht vollständig wiederherstellbar.",
+          : "Keine Backup-Passphrase gesetzt (TEC_BACKUP_PASSPHRASE oder TEC_BACKUP_PASSPHRASE_FILE). Neue Sicherungen sind dadurch nicht vollständig wiederherstellbar.",
     link: "/admin/diagnostics",
   });
 
@@ -76,7 +77,7 @@ export async function runSystemCheck(): Promise<SystemCheckResult> {
       group: "Sicherung",
       title: "Letzte Sicherung",
       status: "crit",
-      detail: "Es wurde noch keine Sicherung erstellt.",
+      detail: "Noch keine Sicherung erstellt. Unter „Diagnose & Wartung“ mit „Jetzt sichern“ eine Sicherung anlegen.",
       link: "/admin/diagnostics",
     });
   } else {
@@ -97,14 +98,28 @@ export async function runSystemCheck(): Promise<SystemCheckResult> {
   } catch (error: any) {
     verification = { ok: false, error: String(error?.message || error), checked_at: ts };
   }
+  const vchecks = verification?.checks || {};
+  const missingKeyOnly = Boolean(
+    verification &&
+      !verification.ok &&
+      vchecks.backup_exists &&
+      vchecks.integrity &&
+      vchecks.foreign_keys &&
+      vchecks.key_exists === false &&
+      !passphrase &&
+      !passphraseError &&
+      !passphraseFileIssue,
+  );
   add({
     id: "backup-verification",
     group: "Sicherung",
     title: "Wiederherstellungsprüfung",
-    status: !verification?.backup && !latest ? "crit" : verification?.ok ? "ok" : "crit",
+    status: !verification?.backup && !latest ? "crit" : verification?.ok ? "ok" : missingKeyOnly ? "warn" : "crit",
     detail: verification?.ok
       ? `Erfolgreich geprüft${verification.checked_at ? ` · ${new Date(verification.checked_at).toLocaleString("de-DE")}` : ""}`
-      : verification?.error || "Die letzte Sicherung konnte nicht geprüft werden.",
+      : missingKeyOnly
+        ? "Die Sicherung enthält keine Schlüsseldatei, weil keine Backup-Passphrase gesetzt ist. Die Datenbank ist gesichert; für eine vollständige Wiederherstellung inklusive Passwort-Tresor eine Backup-Passphrase setzen."
+        : verification?.error || "Die letzte Sicherung konnte nicht geprüft werden.",
     link: "/admin/diagnostics",
   });
 
@@ -120,7 +135,7 @@ export async function runSystemCheck(): Promise<SystemCheckResult> {
   add({
     id: "vault-key",
     group: "Sicherheit",
-    title: "Vault-Schlüssel",
+    title: "Schlüssel für den Passwort-Tresor",
     status: keyringOk ? "ok" : "crit",
     detail: keyDetail,
     link: "/admin/diagnostics",
@@ -212,9 +227,9 @@ export async function runSystemCheck(): Promise<SystemCheckResult> {
       detail: pluginProblems.length
         ? `${plugins.active.length} aktiv, aber ${pluginProblems.length} Problem(e): ${pluginProblems.join(" · ").slice(0, 420)}`
         : plugins.active.length
-          ? `${plugins.active.length} Erweiterung(en) aktiv: ${plugins.active.map((plugin) => plugin.name).join(", ")}. Neue ZIP-Dateien im Plugin-Ordner werden automatisch übernommen.`
-          : "Keine Erweiterungen installiert. Neue Erweiterungen als .zip in den Plugin-Ordner legen oder unter Admin → Erweiterungen hochladen.",
-      link: "/admin/plugins",
+          ? `${plugins.active.length} Erweiterung(en) aktiv: ${plugins.active.map((plugin) => plugin.name).join(", ")}. Neue Erweiterungen unter Einstellungen → Erweiterungen hochladen.`
+          : "Keine Erweiterungen installiert. Neue Erweiterungen unter Einstellungen → Erweiterungen hochladen.",
+      link: "/admin/settings?tab=plugins",
     });
   } catch (error: any) {
     add({
@@ -223,7 +238,7 @@ export async function runSystemCheck(): Promise<SystemCheckResult> {
       title: "Erweiterungen",
       status: "warn",
       detail: `Plugin-Status konnte nicht gelesen werden: ${String(error?.message || error)}`,
-      link: "/admin/plugins",
+      link: "/admin/settings?tab=plugins",
     });
   }
 
@@ -249,7 +264,7 @@ export async function runSystemCheck(): Promise<SystemCheckResult> {
     id: "admin-2fa",
     group: "Sicherheit",
     title: "2FA-Pflicht und Administratorkonten",
-    status: policyIssues.length ? "warn" : "ok",
+    status: policyIssues.length ? "info" : "ok",
     detail: policyIssues.length
       ? `${policyIssues.join(" · ")}.`
       : `2FA-Pflicht aktiv für ${requiredRoles.join(", ")} · ${activeAdmins} aktive Administratorkonten · alle Admin-/Staff-Konten mit TOTP oder Passkey.`,
@@ -260,7 +275,7 @@ export async function runSystemCheck(): Promise<SystemCheckResult> {
   add({
     id: "migrations",
     group: "Datenbank",
-    title: "Schema-Migrationen",
+    title: "Datenbankschema & Migrationen",
     status: schema.pending > 0 ? "crit" : "ok",
     detail: schema.pending > 0 ? `${schema.pending} Migration(en) ausstehend (v${schema.current} / v${schema.latest}).` : `Schema v${schema.current} / v${schema.latest} ist aktuell.`,
     link: "/admin/diagnostics",
@@ -307,17 +322,19 @@ export async function runSystemCheck(): Promise<SystemCheckResult> {
   });
 
   try {
-    const stalePrinters = q<any>(
-      "SELECT name FROM printers WHERE last_seen_at IS NULL OR last_seen_at < ? ORDER BY name",
-    ).all(ts - 15 * 60000);
+    const printers = q<any>("SELECT name, last_seen_at FROM printers ORDER BY name").all();
+    const stalePrinters = printers.filter((p) => p.last_seen_at != null && p.last_seen_at < ts - 15 * 60000);
+    const unseenPrinters = printers.filter((p) => p.last_seen_at == null);
     add({
       id: "printers",
       group: "3D-Druck",
       title: "Drucker-Verbindungen",
-      status: stalePrinters.length ? "warn" : "ok",
+      status: stalePrinters.length ? "warn" : unseenPrinters.length ? "info" : "ok",
       detail: stalePrinters.length
         ? `${stalePrinters.length} Drucker ohne Lebenszeichen: ${stalePrinters.map((p) => p.name).join(", ")}`
-        : "Alle Drucker melden sich regelmäßig.",
+        : unseenPrinters.length
+          ? `${unseenPrinters.length} Drucker noch nicht verbunden: ${unseenPrinters.map((p) => p.name).join(", ")}`
+          : "Alle Drucker melden sich regelmäßig.",
       link: "/prints?tab=printers",
     });
   } catch (error: any) {
@@ -340,7 +357,7 @@ export async function runSystemCheck(): Promise<SystemCheckResult> {
     id: "stock",
     group: "Bestand",
     title: "Niedriger Bestand",
-    status: lowConsumables + lowFilaments > 0 ? "warn" : "ok",
+    status: lowConsumables + lowFilaments > 0 ? "info" : "ok",
     detail: `${lowConsumables} Verbrauchsmaterial(ien) und ${lowFilaments} Filamentrolle(n) unter Mindestbestand.`,
     link: "/inventory?tab=consumables",
   });
@@ -360,8 +377,7 @@ export async function runSystemCheck(): Promise<SystemCheckResult> {
       status: hasWebhook || hasEmail ? "ok" : "warn",
       detail: hasWebhook || hasEmail
         ? `Aktiv · ${[hasWebhook ? "Webhook" : "", hasEmail ? "E-Mail" : ""].filter(Boolean).join(" + ")}`
-        : "Externer Versand ist aktiviert, aber weder Webhook noch E-Mail sind vollständig konfiguriert.",
-      link: "/admin/settings?tab=notifications",
+        : "Externer Versand ist aktiviert, aber weder Webhook noch E-Mail sind vollständig konfiguriert. Konfiguration per CLI: bun run settings -- set notifications",
     });
     if (hasEmail) {
       const missingSmtpPassword = Boolean(notifications.smtp_user && !(process.env.TEC_SMTP_PASSWORD || process.env.TEC_SMTP_PASS));
@@ -373,9 +389,42 @@ export async function runSystemCheck(): Promise<SystemCheckResult> {
         detail: missingSmtpPassword
           ? "SMTP-Benutzer ist gesetzt, aber die Umgebungsvariable TEC_SMTP_PASSWORD fehlt."
           : "SMTP-Passwort wird über die Umgebungsvariable TEC_SMTP_PASSWORD bereitgestellt (oder SMTP benötigt keine Anmeldung).",
-        link: "/admin/settings?tab=notifications",
       });
     }
+  }
+
+  try {
+    const pluginChannels = pluginNotificationChannels();
+    if (pluginChannels.length) {
+      const activeLabels: string[] = [];
+      const warnings: string[] = [];
+      for (const channel of pluginChannels) {
+        try {
+          if (channel.isEnabled()) activeLabels.push(channel.label);
+        } catch {
+          /* ignore a failing channel status */
+        }
+        try {
+          const warning = channel.warning ? channel.warning() : null;
+          if (warning) warnings.push(`${channel.label}: ${warning}`);
+        } catch {
+          /* ignore a failing channel warning */
+        }
+      }
+      add({
+        id: "plugin-notification-channels",
+        group: "Benachrichtigungen",
+        title: "Erweiterungskanäle",
+        status: warnings.length ? "warn" : activeLabels.length ? "ok" : "info",
+        detail: warnings.length
+          ? `${warnings.join(" ")}${activeLabels.length ? ` Aktiv: ${activeLabels.join(", ")}.` : ""}`
+          : activeLabels.length
+            ? `Aktiv: ${activeLabels.join(", ")}.`
+            : "Keine Erweiterungskanäle aktiviert.",
+      });
+    }
+  } catch {
+    /* optional extension channels */
   }
 
   try {
@@ -387,8 +436,8 @@ export async function runSystemCheck(): Promise<SystemCheckResult> {
         group: "Benachrichtigungen",
         title: "Versandwarteschlange",
         status: failedExternal ? "warn" : "info",
-        detail: `${pendingExternal} ausstehend, ${failedExternal} fehlgeschlagen.`,
-        link: "/admin/settings?tab=notifications",
+        detail: `${pendingExternal} ausstehend, ${failedExternal} fehlgeschlagen. Fehlgeschlagene Nachrichten lassen sich in der Diagnose erneut senden.`,
+        link: "/admin/diagnostics",
       });
     }
   } catch {
@@ -401,8 +450,7 @@ export async function runSystemCheck(): Promise<SystemCheckResult> {
     group: "Datenschutz",
     title: "Aufbewahrungsregeln",
     status: "info",
-    detail: `Gelesene Hinweise ${Number(retention.read_notifications_days) || 60} Tage · verwaiste Dateien ${Number(retention.orphan_uploads_days) || 180} Tage · Importe ${Number(retention.import_files_days) || 365} Tage.`,
-    link: "/admin/settings?tab=retention",
+    detail: `Gelesene Hinweise ${Number(retention.read_notifications_days) || 60} Tage · verwaiste Dateien ${Number(retention.orphan_uploads_days) || 180} Tage · Importe ${Number(retention.import_files_days) || 365} Tage. Änderbar per CLI: bun run settings -- set retention`,
   });
 
   const counts = { ok: 0, warn: 0, crit: 0, info: 0 };

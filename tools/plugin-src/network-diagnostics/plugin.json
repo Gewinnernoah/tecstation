@@ -1,0 +1,12 @@
+{
+  "id": "network-diagnostics",
+  "name": "Netzwerkdiagnose",
+  "version": "1.0.0",
+  "description": "Netzwerküberwachung mit Raumqualität, Latenz, Durchsatz, Paketverlust, Ausfällen und Messverlauf.",
+  "author": "TEC Station",
+  "docs": "https://github.com/Gewinnernoah/tecstation-plugin-network-diagnostics#readme",
+  "permission": "monitoring.view",
+  "server": "server.js",
+  "client": "client.js",
+  "repository": "https://github.com/Gewinnernoah/tecstation-plugin-network-diagnostics"
+}

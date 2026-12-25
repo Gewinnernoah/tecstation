@@ -4,7 +4,9 @@
   "version": "1.0.0",
   "description": "Wochenplan und Vertretungen für den TEC-Dienst: Dienste eintragen, Vertretungen organisieren und auf einen Blick sehen, wer heute im Dienst ist.",
   "author": "TEC Station",
+  "docs": "https://github.com/Gewinnernoah/tecstation-plugin-duty-roster#readme",
   "permission": "authenticated",
   "server": "server.js",
-  "client": "client.js"
+  "client": "client.js",
+  "repository": "https://github.com/Gewinnernoah/tecstation-plugin-duty-roster"
 }

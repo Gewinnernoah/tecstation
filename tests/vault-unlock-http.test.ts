@@ -68,7 +68,7 @@ async function waitForServer() {
     await server.exited;
   }
   try {
-    diagnostics = (await new Response(server?.stderr).text()).slice(-600);
+    diagnostics = (await new Response(server?.stderr as any).text()).slice(-600);
   } catch {
     /* stderr already consumed */
   }

@@ -109,11 +109,16 @@ PATCH(
       row.id
     );
     if (status === "done") {
-      const itemRow = q<any>("SELECT maintenance_interval_days FROM items WHERE id = ?").get(row.item_id);
-      const interval = itemRow?.maintenance_interval_days;
-      q(
-        "UPDATE items SET status = 'available', condition = 'good', last_maintenance_at = ?, next_maintenance_at = CASE WHEN maintenance_interval_days IS NOT NULL THEN ? ELSE next_maintenance_at END, updated_at = ? WHERE id = ? AND status IN ('maintenance','defective')"
-      ).run(ts, interval ? ts + Number(interval) * 86400000 : null, ts, row.item_id);
+      const otherOpen = q<any>(
+        "SELECT count(*) AS c FROM repairs WHERE item_id = ? AND id != ? AND status IN ('open','in_repair')"
+      ).get(row.item_id, row.id)?.c || 0;
+      if (!otherOpen) {
+        const itemRow = q<any>("SELECT maintenance_interval_days FROM items WHERE id = ?").get(row.item_id);
+        const interval = itemRow?.maintenance_interval_days;
+        q(
+          "UPDATE items SET status = 'available', condition = 'good', last_maintenance_at = ?, next_maintenance_at = CASE WHEN maintenance_interval_days IS NOT NULL THEN ? ELSE next_maintenance_at END, updated_at = ? WHERE id = ? AND status IN ('maintenance','defective')"
+        ).run(ts, interval ? ts + Number(interval) * 86400000 : null, ts, row.item_id);
+      }
     }
     logItemEvent({
       itemId: row.item_id,

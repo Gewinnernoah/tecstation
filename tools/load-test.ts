@@ -124,7 +124,7 @@ try {
     stderr: "pipe",
   });
   for (let attempt = 0; attempt < 100; attempt++) {
-    if (server.exitCode !== null) throw new Error(`Server vorzeitig beendet: ${await new Response(server.stderr).text()}`);
+    if (server.exitCode !== null) throw new Error(`Server vorzeitig beendet: ${await new Response(server.stderr as any).text()}`);
     try {
       if ((await fetch(`${base}/healthz`)).ok) break;
     } catch {
@@ -181,7 +181,7 @@ try {
     return { status: response.status, data, headers: response.headers };
   }
 
-  async function expectStatus(label: string, promise: Promise<{ status: number; data: any }>, allowed = [200, 201]) {
+  async function expectStatus<T extends { status: number; data: any }>(label: string, promise: Promise<T>, allowed = [200, 201]): Promise<T> {
     const result = await promise;
     if (!allowed.includes(result.status)) {
       throw new Error(`${label} HTTP ${result.status}: ${JSON.stringify(result.data).slice(0, 300)}`);

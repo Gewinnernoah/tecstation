@@ -1,5 +1,8 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { Database } from "bun:sqlite";
+import { constants, createDecipheriv, generateKeyPairSync, publicEncrypt, randomBytes } from "node:crypto";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { createServer as createNetServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -15,13 +18,32 @@ const root = join(import.meta.dir, "..");
 const baseTemp = mkdtempSync(join(tmpdir(), "tec-builtin-plugins-"));
 const dataDir = join(baseTemp, "data");
 const pluginsDir = join(dataDir, "plugins");
-const port = 26000 + Math.floor(Math.random() * 2000);
-const base = `http://127.0.0.1:${port}`;
+let port = 0;
+let base = "";
 let server: ReturnType<typeof Bun.spawn> | null = null;
 let adminCookie = "";
 let staffCookie = "";
 let teacherCookie = "";
 let noInventoryCookie = "";
+let vaultViewCookie = "";
+let defaultCookie = "";
+const ALL_PLUGIN_PERMISSIONS = [
+  "3d-print",
+  "baukasten",
+  "checklists",
+  "consumable-orders",
+  "duty-roster",
+  "email-notify",
+  "equipment-licenses",
+  "erklaerung",
+  "events",
+  "maintenance-board",
+  "network-diagnostics",
+  "password-manager",
+  "shift-handover",
+  "stashcat",
+  "today-overview",
+].map((id) => `plugin.${id}.use`);
 
 type ApiResult = { status: number; data: any; headers: Headers };
 
@@ -90,9 +112,85 @@ async function loadClientModule(dir: string, pluginId: string, cookie: string) {
     registerPage: (view: any) => pages.push(view),
     registerNav: (item: any) => navs.push(item),
   };
+  await module.default(host);
+  expect(pages).toHaveLength(dir === "today-overview" ? 2 : 1);
+  return { page: pages[0], pages, nav: navs[0], navs, host, printed, module };
+}
+
+async function loadNetworkClient(cookie: string) {
+  const tempDir = mkdtempSync(join(baseTemp, "network-client-"));
+  const source = readFileSync(join(root, "tools", "plugin-src", "network-diagnostics", "client.js"), "utf8")
+    .replace('from "/js/views/shared.js"', 'from "./views-shared.js"')
+    .replace('from "/js/ui.js"', 'from "./ui.js"');
+  const uiStub = [
+    "export const esc = (value) => String(value ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\"/g, '&quot;').replace(/'/g, '&#39;');",
+    "export const badge = (label, tone) => '<span class=\"badge\">' + esc(label) + '</span>';",
+    "export const emptyState = ({ title, text }) => '<div class=\"empty\"><h4>' + esc(title) + '</h4><p>' + esc(text) + '</p></div>';",
+    "export const icon = (name) => '<svg data-icon=\"' + name + '\"></svg>';",
+    "export const lineChart = () => '<div class=\"chart-stub\"></div>';",
+    "export const fmtTime = (ts) => new Date(ts).toISOString().slice(11, 16);",
+    "export const fmtDateTime = (ts) => new Date(ts).toISOString();",
+    "export const timeAgo = () => 'vor kurzem';",
+    "export const traffic = (level, label) => '<span class=\"traffic traffic--' + level + '\"></span>' + (label ? esc(label) : '');",
+    "export const accentColor = () => '#5be3a6';",
+  ].join("\n");
+  const sharedStub = "export const pageHeader = ({ title = '', sub = '', actions = '' }) => '<div class=\"page-head\"><div class=\"page-title\">' + title + '</div><div class=\"page-sub\">' + sub + '</div><div class=\"page-actions\">' + actions + '</div></div>';";
+  writeFileSync(join(tempDir, "client.mjs"), source);
+  writeFileSync(join(tempDir, "ui.js"), uiStub);
+  writeFileSync(join(tempDir, "views-shared.js"), sharedStub);
+  const module: any = await import(pathToFileURL(join(tempDir, "client.mjs")).href);
+  const pages: any[] = [];
+  const navs: any[] = [];
+  const host = {
+    api: {
+      get: (path: string) => call("GET", `/api/plugins/network-diagnostics${path}`, undefined, cookie).then(unwrap),
+    },
+    registerPage: (view: any) => pages.push(view),
+    registerNav: (item: any) => navs.push(item),
+  };
   module.default(host);
   expect(pages).toHaveLength(1);
-  return { page: pages[0], nav: navs[0], host, printed };
+  return { page: pages[0], nav: navs[0] };
+}
+
+async function loadPasswordClient(cookie: string) {
+  const tempDir = mkdtempSync(join(baseTemp, "password-client-"));
+  const source = readFileSync(join(root, "tools", "plugin-src", "password-manager", "client.js"), "utf8")
+    .replace('from "/js/views/shared.js"', 'from "./views-shared.js"')
+    .replace('from "/js/ui.js"', 'from "./ui.js"');
+  const uiStub = [
+    "export const esc = (value) => String(value ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\\\"/g, '&quot;').replace(/'/g, '&#39;');",
+    "export const badge = (label, tone) => '<span class=\"badge\">' + esc(label) + '</span>';",
+    "export const emptyState = ({ title, text }) => '<div class=\"empty\"><h4>' + esc(title) + '</h4><p>' + esc(text) + '</p></div>';",
+    "export const icon = (name) => '<svg data-icon=\"' + name + '\"></svg>';",
+    "export const fmtDateTime = (ts) => new Date(ts).toISOString();",
+    "export const timeAgo = () => 'vor kurzem';",
+    "export const confirmDialog = async () => false;",
+    "export const handleFormError = async () => undefined;",
+    "export const openModal = () => undefined;",
+    "export const singleFlight = (fn) => fn;",
+    "export const toast = () => undefined;",
+    "export const withBusy = async (_target, fn) => fn();",
+  ].join("\n");
+  const sharedStub = "export const pageHeader = ({ title = '', sub = '', actions = '' }) => '<div class=\"page-head\"><div class=\"page-title\">' + title + '</div><div class=\"page-sub\">' + sub + '</div><div class=\"page-actions\">' + actions + '</div></div>';";
+  writeFileSync(join(tempDir, "client.mjs"), source);
+  writeFileSync(join(tempDir, "ui.js"), uiStub);
+  writeFileSync(join(tempDir, "views-shared.js"), sharedStub);
+  const module: any = await import(pathToFileURL(join(tempDir, "client.mjs")).href);
+  const pages: any[] = [];
+  const navs: any[] = [];
+  const host = {
+    plugin: { id: "password-manager", name: "Passwortmanager", version: "1.0.0", description: "", author: "TEC Station", permission: "passwords.view" },
+    api: {
+      get: (path: string) => call("GET", `/api/plugins/password-manager${path}`, undefined, cookie).then(unwrap),
+    },
+    assetUrl: (path: string) => `/api/plugins/password-manager/assets/${path}`,
+    registerPage: (view: any) => pages.push(view),
+    registerNav: (item: any) => navs.push(item),
+  };
+  module.default(host);
+  expect(pages).toHaveLength(1);
+  return { page: pages[0], nav: navs[0] };
 }
 
 function unwrap(result: ApiResult) {
@@ -116,15 +214,27 @@ const localWeekStart = (key: string) => {
 };
 
 beforeAll(async () => {
+  const probe = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("ok") });
+  port = Number(probe.port);
+  probe.stop(true);
+  base = `http://127.0.0.1:${port}`;
   mkdirSync(dataDir, { recursive: true });
   const built = buildPlugins(join(root, "tools", "plugin-src"), pluginsDir);
   expect(built.map((entry) => entry.id).sort()).toEqual([
+    "3d-print",
+    "baukasten",
     "checklists",
     "consumable-orders",
     "duty-roster",
+    "email-notify",
     "equipment-licenses",
+    "erklaerung",
+    "events",
     "maintenance-board",
+    "network-diagnostics",
+    "password-manager",
     "shift-handover",
+    "stashcat",
     "today-overview",
   ]);
 
@@ -141,6 +251,9 @@ beforeAll(async () => {
       TEC_VAULT_KEY: "",
       TEC_BACKUP_PASSPHRASE: "",
       TEC_PLUGIN_SCAN_SECONDS: "1",
+      TEC_STASHCAT_PASSWORD: "stashcat-test-password",
+      TEC_STASHCAT_ENCRYPTION_PASSWORD: "PluginStashcatKey2026!",
+      TEC_SMTP_PASSWORD: "email-test-password",
     },
     stdout: "pipe",
     stderr: "pipe",
@@ -159,7 +272,7 @@ beforeAll(async () => {
     await Bun.sleep(150);
   }
   if (!ready) {
-    const stderr = server?.stderr ? await new Response(server.stderr).text().catch(() => "") : "";
+    const stderr = server?.stderr ? await new Response(server.stderr as any).text().catch(() => "") : "";
     throw new Error(`Testserver nicht erreichbar: ${stderr.slice(-1000)}`);
   }
 
@@ -179,13 +292,17 @@ beforeAll(async () => {
   expect(setup.status).toBe(200);
   adminCookie = setup.headers.get("set-cookie")?.split(";", 1)[0] || "";
 
-  await createUser("plugin2.staff", { role: "staff", display_name: "TEC Team" });
+  await createUser("plugin2.staff", { role: "staff", display_name: "TEC Team", permissions: ALL_PLUGIN_PERMISSIONS });
   staffCookie = await login("plugin2.staff", "PluginUser2026!");
-  await createUser("plugin2.teacher");
+  await createUser("plugin2.teacher", { permissions: ALL_PLUGIN_PERMISSIONS });
   teacherCookie = await login("plugin2.teacher", "PluginUser2026!");
-  await createUser("plugin2.noinventory", { denied_permissions: ["inventory.view"] });
+  await createUser("plugin2.noinventory", { denied_permissions: ["inventory.view"], permissions: ALL_PLUGIN_PERMISSIONS });
   noInventoryCookie = await login("plugin2.noinventory", "PluginUser2026!");
-});
+  await createUser("plugin2.vaultview", { role: "staff", denied_permissions: ["passwords.manage"], permissions: ALL_PLUGIN_PERMISSIONS });
+  vaultViewCookie = await login("plugin2.vaultview", "PluginUser2026!");
+  await createUser("plugin2.default");
+  defaultCookie = await login("plugin2.default", "PluginUser2026!");
+}, 60_000);
 
 afterAll(async () => {
   try {
@@ -199,26 +316,42 @@ afterAll(async () => {
   } catch {
     /* Windows can briefly lock files */
   }
-});
+}, 30_000);
 
 describe("bundled TEC Station plugins", () => {
-  test("all seven packages install from the plugin folder without errors", async () => {
+  test("all bundled packages install from the plugin folder without errors", async () => {
     const status = await call("GET", "/api/plugins");
     expect(status.status).toBe(200);
     expect(status.data.failed_packages).toEqual([]);
     expect(status.data.load_errors).toEqual([]);
     const active = status.data.active as any[];
     expect(active.map((entry) => entry.id).sort()).toEqual([
+      "3d-print",
+      "baukasten",
       "checklists",
       "consumable-orders",
       "duty-roster",
+      "email-notify",
       "equipment-licenses",
+      "erklaerung",
+      "events",
       "maintenance-board",
+      "network-diagnostics",
+      "password-manager",
       "shift-handover",
+      "stashcat",
       "today-overview",
     ]);
+    expect(active.every((entry) => entry.access_permission === `plugin.${entry.id}.use`)).toBe(true);
     const handover = active.find((entry) => entry.id === "shift-handover");
-    expect(handover).toMatchObject({ version: "1.0.0", permission: "authenticated", server_loaded: true, has_client: true });
+    expect(handover).toMatchObject({
+      version: "1.0.0",
+      permission: "authenticated",
+      access_permission: "plugin.shift-handover.use",
+      access_permission_label: "Erweiterung „Schichtübergabe“ nutzen",
+      server_loaded: true,
+      has_client: true,
+    });
     const checklists = active.find((entry) => entry.id === "checklists");
     expect(checklists).toMatchObject({ version: "1.0.0", permission: "authenticated", server_loaded: true, has_client: true });
     const maintenance = active.find((entry) => entry.id === "maintenance-board");
@@ -244,6 +377,27 @@ describe("bundled TEC Station plugins", () => {
       server_loaded: true,
       has_client: true,
     });
+    const events = active.find((entry) => entry.id === "events");
+    expect(events).toMatchObject({
+      version: "1.0.0",
+      permission: "events.view",
+      server_loaded: true,
+      has_client: true,
+    });
+    const networkDiagnostics = active.find((entry) => entry.id === "network-diagnostics");
+    expect(networkDiagnostics).toMatchObject({
+      version: "1.0.0",
+      permission: "monitoring.view",
+      server_loaded: true,
+      has_client: true,
+    });
+    const guide = active.find((entry) => entry.id === "erklaerung");
+    expect(guide).toMatchObject({
+      version: "1.0.0",
+      permission: "authenticated",
+      server_loaded: false,
+      has_client: true,
+    });
     const todayOverview = active.find((entry) => entry.id === "today-overview");
     expect(todayOverview).toMatchObject({
       version: "1.0.0",
@@ -251,17 +405,123 @@ describe("bundled TEC Station plugins", () => {
       server_loaded: true,
       has_client: true,
     });
+    const passwordManager = active.find((entry) => entry.id === "password-manager");
+    expect(passwordManager).toMatchObject({
+      version: "1.0.0",
+      permission: "passwords.view",
+      server_loaded: true,
+      has_client: true,
+    });
     expect(readdirSync(pluginsDir).filter((name) => name.endsWith(".zip"))).toEqual([]);
+    expect(existsSync(join(pluginsDir, "erklaerung", "plugin.json"))).toBe(true);
+    expect(existsSync(join(pluginsDir, "installed"))).toBe(false);
+  });
+
+  test("explanation extension embeds the standalone HTML page", async () => {
+    const loaded = await loadClientModule("erklaerung", "erklaerung", adminCookie);
+    const html = loaded.page.render({});
+    expect(html).toContain('id="erklaerung-frame"');
+    expect(html).toContain('src="/api/plugins/erklaerung/assets/erklaerung.html"');
+    expect(html).toContain("In neuem Tab öffnen");
+    expect(html).toContain('id="erklaerung-print"');
+    expect(loaded.nav).toMatchObject({ label: "Erklärung" });
+    const doc = readFileSync(join(root, "tools", "plugin-src", "erklaerung", "erklaerung.html"), "utf8");
+    expect(doc).toContain("<!doctype html>");
+    expect(doc).not.toMatch(/<script|<link\b|\bsrc="https?:/i);
+    const ids = new Set([...doc.matchAll(/\bid="([^"]+)"/g)].map((match) => match[1]));
+    const anchors = [...doc.matchAll(/href="#([^"]+)"/g)].map((match) => match[1]);
+    expect(anchors.length).toBeGreaterThan(5);
+    for (const anchor of anchors) expect(ids.has(anchor), `Anker #${anchor} fehlt`).toBe(true);
+  });
+
+  test("extensions are admin-only by default and grantable through their own permission", async () => {
+    const defaultUi = await call("GET", "/api/plugins/ui", undefined, defaultCookie);
+    expect(defaultUi.status).toBe(200);
+    expect(defaultUi.data.plugins).toEqual([]);
+    expect((await call("GET", "/api/plugins/erklaerung/client.js", undefined, defaultCookie)).status).toBe(403);
+    expect((await call("GET", "/api/plugins/erklaerung/assets/erklaerung.html", undefined, defaultCookie)).status).toBe(403);
+    expect((await call("GET", "/api/auth/me", undefined, defaultCookie)).data.user.permissions).not.toContain("plugin.checklists.use");
+    expect((await call("GET", "/api/plugins/checklists/client.js", undefined, defaultCookie)).status).toBe(403);
+    expect((await call("GET", "/api/plugins/checklists/lists", undefined, defaultCookie)).status).toBe(403);
+
+    const adminMe = await call("GET", "/api/auth/me");
+    expect(adminMe.data.user.permissions).toContain("plugin.checklists.use");
+    expect(adminMe.data.user.permissions).toContain("plugin.events.use");
+
+    const adminUi = await call("GET", "/api/plugins/ui");
+    expect(adminUi.data.plugins.map((entry: any) => entry.id).sort()).toEqual(
+      ["3d-print", "baukasten", "checklists", "consumable-orders", "duty-roster", "email-notify", "equipment-licenses", "erklaerung", "events", "maintenance-board", "network-diagnostics", "password-manager", "shift-handover", "stashcat", "today-overview"]
+    );
+    expect(adminUi.data.plugins.find((entry: any) => entry.id === "checklists")).toMatchObject({
+      access_permission: "plugin.checklists.use",
+      access_permission_label: "Erweiterung „Checklisten“ nutzen",
+    });
+
+    const meta = await call("GET", "/api/admin/meta");
+    expect(meta.status).toBe(200);
+    expect(meta.data.permissions).toContain("plugin.checklists.use");
+    expect(meta.data.permission_labels["plugin.checklists.use"]).toBe("Erweiterung „Checklisten“ nutzen");
+    const extensionGroup = meta.data.permission_groups.find((group: any) => group.label === "Erweiterungen");
+    expect(extensionGroup?.permissions.slice().sort()).toEqual(ALL_PLUGIN_PERMISSIONS.slice().sort());
+
+    const users = await call("GET", "/api/admin/users");
+    const defaultUser = users.data.users.find((entry: any) => entry.username === "plugin2.default");
+    expect(defaultUser).toBeTruthy();
+    const patched = await call("PATCH", `/api/admin/users/${defaultUser.id}`, { permissions: ["plugin.checklists.use"] });
+    expect(patched.status, JSON.stringify(patched.data)).toBe(200);
+    expect((await call("GET", "/api/auth/me", undefined, defaultCookie)).data.user.permissions).toContain("plugin.checklists.use");
+
+    const grantedUi = await call("GET", "/api/plugins/ui", undefined, defaultCookie);
+    expect(grantedUi.data.plugins.map((entry: any) => entry.id)).toEqual(["checklists"]);
+    expect((await call("GET", "/api/plugins/checklists/client.js", undefined, defaultCookie)).status).toBe(200);
+    expect((await call("GET", "/api/plugins/checklists/lists", undefined, defaultCookie)).status).toBe(200);
+    expect((await call("GET", "/api/plugins/shift-handover/client.js", undefined, defaultCookie)).status).toBe(403);
+    expect((await call("GET", "/api/plugins/shift-handover/notes", undefined, defaultCookie)).status).toBe(403);
+
+    // The own permission alone is not enough when the manifest requires a core permission.
+    const manifestLimited = await call("PATCH", `/api/admin/users/${defaultUser.id}`, {
+      permissions: ["plugin.checklists.use", "plugin.password-manager.use"],
+    });
+    expect(manifestLimited.status, JSON.stringify(manifestLimited.data)).toBe(200);
+    expect((await call("GET", "/api/plugins/ui", undefined, defaultCookie)).data.plugins.map((entry: any) => entry.id)).toEqual(["checklists"]);
+    expect((await call("GET", "/api/plugins/password-manager/client.js", undefined, defaultCookie)).status).toBe(403);
+
+    // Denied permissions win, and permission presets grant extension permissions live.
+    const denied = await call("PATCH", `/api/admin/users/${defaultUser.id}`, {
+      permissions: ["plugin.checklists.use"],
+      denied_permissions: ["plugin.checklists.use"],
+    });
+    expect(denied.status, JSON.stringify(denied.data)).toBe(200);
+    expect((await call("GET", "/api/plugins/ui", undefined, defaultCookie)).data.plugins).toEqual([]);
+    expect((await call("GET", "/api/plugins/checklists/client.js", undefined, defaultCookie)).status).toBe(403);
+    const preset = await call("POST", "/api/admin/permission-presets", {
+      name: "Erweiterungstest",
+      permissions: ["plugin.checklists.use"],
+    });
+    expect(preset.status, JSON.stringify(preset.data)).toBe(201);
+    expect(preset.data.preset.permissions).toEqual(["plugin.checklists.use"]);
+    const assigned = await call("PATCH", `/api/admin/users/${defaultUser.id}`, {
+      permissions: [],
+      denied_permissions: [],
+      permission_preset_id: preset.data.preset.id,
+    });
+    expect(assigned.status, JSON.stringify(assigned.data)).toBe(200);
+    expect((await call("GET", "/api/auth/me", undefined, defaultCookie)).data.user.permissions).toContain("plugin.checklists.use");
+    expect((await call("GET", "/api/plugins/ui", undefined, defaultCookie)).data.plugins.map((entry: any) => entry.id)).toEqual(["checklists"]);
   });
 
   test("UI listing, client delivery and permission boundaries work", async () => {
     const teacherUi = await call("GET", "/api/plugins/ui", undefined, teacherCookie);
     expect(teacherUi.status).toBe(200);
     expect(teacherUi.data.plugins.map((entry: any) => entry.id).sort()).toEqual([
+      "3d-print",
+      "baukasten",
       "checklists",
       "consumable-orders",
       "duty-roster",
       "equipment-licenses",
+      "erklaerung",
+      "events",
       "maintenance-board",
       "shift-handover",
       "today-overview",
@@ -270,11 +530,17 @@ describe("bundled TEC Station plugins", () => {
     const staffUi = await call("GET", "/api/plugins/ui", undefined, staffCookie);
     expect(staffUi.status).toBe(200);
     expect(staffUi.data.plugins.map((entry: any) => entry.id).sort()).toEqual([
+      "3d-print",
+      "baukasten",
       "checklists",
       "consumable-orders",
       "duty-roster",
       "equipment-licenses",
+      "erklaerung",
+      "events",
       "maintenance-board",
+      "network-diagnostics",
+      "password-manager",
       "shift-handover",
       "today-overview",
     ]);
@@ -282,8 +548,12 @@ describe("bundled TEC Station plugins", () => {
     const restrictedUi = await call("GET", "/api/plugins/ui", undefined, noInventoryCookie);
     expect(restrictedUi.status).toBe(200);
     expect(restrictedUi.data.plugins.map((entry: any) => entry.id).sort()).toEqual([
+      "3d-print",
+      "baukasten",
       "checklists",
       "duty-roster",
+      "erklaerung",
+      "events",
       "shift-handover",
       "today-overview",
     ]);
@@ -292,14 +562,60 @@ describe("bundled TEC Station plugins", () => {
     expect((await call("GET", "/api/plugins/today-overview/client.js", undefined, noInventoryCookie)).status).toBe(200);
     expect((await call("GET", "/api/plugins/equipment-licenses/client.js", undefined, noInventoryCookie)).status).toBe(403);
 
-    for (const id of ["shift-handover", "checklists", "maintenance-board", "duty-roster", "equipment-licenses", "today-overview"]) {
+    for (const id of ["shift-handover", "checklists", "maintenance-board", "duty-roster", "equipment-licenses", "erklaerung", "events", "today-overview", "baukasten"]) {
       const client = await call("GET", `/api/plugins/${id}/client.js`, undefined, teacherCookie);
       expect(client.status).toBe(200);
       expect(String(client.headers.get("content-type"))).toContain("javascript");
       expect(String(client.data)).toContain("registerPage");
     }
+    expect((await call("GET", "/api/plugins/events/client.js", undefined, noInventoryCookie)).status).toBe(200);
+    expect((await call("GET", "/api/plugins/events/proxy/events", undefined, teacherCookie)).status).toBe(200);
+    expect((await call("GET", "/api/plugins/events/proxy/events", undefined, noInventoryCookie)).status).toBe(200);
+    expect((await call("GET", "/api/plugins/network-diagnostics/client.js", undefined, teacherCookie)).status).toBe(403);
+    expect((await call("GET", "/api/plugins/network-diagnostics/proxy/monitor", undefined, teacherCookie)).status).toBe(403);
+    expect((await call("GET", "/api/plugins/network-diagnostics/client.js", undefined, noInventoryCookie)).status).toBe(403);
+    const networkClient = await call("GET", "/api/plugins/network-diagnostics/client.js", undefined, staffCookie);
+    expect(networkClient.status).toBe(200);
+    expect(String(networkClient.headers.get("content-type"))).toContain("javascript");
+    expect(String(networkClient.data)).toContain("registerPage");
+    const networkProxy = await call("GET", "/api/plugins/network-diagnostics/proxy/monitor", undefined, staffCookie);
+    expect(networkProxy.status).toBe(200);
+    expect(networkProxy.data.summary).toBeDefined();
+    expect(Array.isArray(networkProxy.data.rooms)).toBe(true);
+    expect((await call("GET", "/api/plugins/network-diagnostics/proxy/settings", undefined, staffCookie)).status).toBe(404);
+    expect((await call("GET", "/api/plugins/password-manager/client.js", undefined, teacherCookie)).status).toBe(403);
+    expect((await call("GET", "/api/plugins/password-manager/proxy/vault", undefined, teacherCookie)).status).toBe(403);
+    expect((await call("GET", "/api/plugins/password-manager/assets/vault.css", undefined, teacherCookie)).status).toBe(403);
+    expect((await call("GET", "/api/plugins/password-manager/client.js", undefined, noInventoryCookie)).status).toBe(403);
+    const passwordClient = await call("GET", "/api/plugins/password-manager/client.js", undefined, staffCookie);
+    expect(passwordClient.status).toBe(200);
+    expect(String(passwordClient.headers.get("content-type"))).toContain("javascript");
+    expect(String(passwordClient.data)).toContain("registerPage");
+    const passwordCss = await call("GET", "/api/plugins/password-manager/assets/vault.css", undefined, staffCookie);
+    expect(passwordCss.status).toBe(200);
+    expect(String(passwordCss.headers.get("content-type"))).toContain("css");
+    expect(String(passwordCss.data)).toContain(".vault-entry");
+    const passwordProxy = await call("GET", "/api/plugins/password-manager/proxy/vault", undefined, staffCookie);
+    expect(passwordProxy.status).toBe(200);
+    expect(Array.isArray(passwordProxy.data.entries)).toBe(true);
+    expect((await call("GET", "/api/plugins/password-manager/proxy/admin/users", undefined, staffCookie)).status).toBe(404);
+    expect((await call("GET", "/api/plugins/password-manager/proxy/vault/%2e%2e/admin/users", undefined, staffCookie)).status).toBe(404);
+    expect((await call("GET", "/api/plugins/password-manager/proxy/vault%2f..%2fadmin%2fusers", undefined, staffCookie)).status).toBe(404);
+    expect([404, 405]).toContain((await call("PUT", "/api/plugins/password-manager/proxy/vault", {}, staffCookie)).status);
+    const viewClient = await call("GET", "/api/plugins/password-manager/client.js", undefined, vaultViewCookie);
+    expect(viewClient.status).toBe(200);
+    const viewList = await call("GET", "/api/plugins/password-manager/proxy/vault", undefined, vaultViewCookie);
+    expect(viewList.status).toBe(200);
+    expect(Array.isArray(viewList.data.entries)).toBe(true);
+    expect((await call("POST", "/api/plugins/password-manager/proxy/vault", { name: "Nur Lesen", password: "x" }, vaultViewCookie)).status).toBe(403);
 
     for (const cookie of [staffCookie, teacherCookie]) {
+      const guidePage = await call("GET", "/api/plugins/erklaerung/assets/erklaerung.html", undefined, cookie);
+      expect(guidePage.status).toBe(200);
+      expect(String(guidePage.headers.get("content-type"))).toContain("text/html");
+      expect(String(guidePage.data)).toContain("Alle Tools und Funktionen verständlich erklärt");
+      expect(String(guidePage.data)).toContain('id="einbinden"');
+      expect(String(guidePage.data)).not.toContain("<script");
       const ordersClient = await call("GET", "/api/plugins/consumable-orders/client.js", undefined, cookie);
       expect(ordersClient.status).toBe(200);
       expect(String(ordersClient.headers.get("content-type"))).toContain("javascript");
@@ -309,6 +625,267 @@ describe("bundled TEC Station plugins", () => {
     expect((await call("GET", "/api/plugins/consumable-orders/orders", undefined, noInventoryCookie)).status).toBe(403);
     expect((await call("GET", "/api/plugins/equipment-licenses/client.js", undefined, noInventoryCookie)).status).toBe(403);
     expect((await call("GET", "/api/plugins/equipment-licenses/records", undefined, noInventoryCookie)).status).toBe(403);
+
+    const printClient = await call("GET", "/api/plugins/3d-print/client.js", undefined, teacherCookie);
+    expect(printClient.status).toBe(200);
+    expect(String(printClient.headers.get("content-type"))).toContain("javascript");
+    expect(String(printClient.data)).toContain('const PLUGIN_PAGE = "/plugins/3d-print"');
+    expect(String(printClient.data)).toContain("registerPage");
+    expect(String(printClient.data)).toContain('assetUrl("print.css")');
+    const printCss = await call("GET", "/api/plugins/3d-print/assets/print.css", undefined, teacherCookie);
+    expect(printCss.status).toBe(200);
+    expect(String(printCss.headers.get("content-type"))).toContain("css");
+    expect(String(printCss.data)).toContain(".model-wrap");
+    expect((await call("GET", "/api/plugins/erklaerung/assets/erklaerung.html", undefined, "")).status).toBe(401);
+    expect((await call("GET", "/api/plugins/3d-print/assets/print.css", undefined, "")).status).toBe(401);
+    expect((await call("GET", "/api/plugins/3d-print/proxy/prints", undefined, "")).status).toBe(401);
+    const printProxy = await call("GET", "/api/plugins/3d-print/proxy/prints", undefined, teacherCookie);
+    expect(printProxy.status).toBe(200);
+    expect(Array.isArray(printProxy.data.jobs)).toBe(true);
+    expect((await call("GET", "/api/plugins/3d-print/proxy/filaments", undefined, teacherCookie)).status).toBe(200);
+    expect((await call("GET", "/api/plugins/3d-print/proxy/vault", undefined, teacherCookie)).status).toBe(404);
+    expect((await call("GET", "/api/plugins/3d-print/proxy/prints/%2e%2e/admin/users", undefined, teacherCookie)).status).toBe(404);
+
+    const stl = `solid cube\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 10 0 0\nvertex 0 10 0\nendloop\nendfacet\nendsolid cube\n`;
+    const printForm = new FormData();
+    printForm.append("title", "Proxy-Würfel");
+    printForm.append("file", new File([stl], "cube.stl", { type: "model/stl" }));
+    const uploadedPrint = await call("POST", "/api/plugins/3d-print/proxy/prints", printForm, teacherCookie);
+    expect(uploadedPrint.status, JSON.stringify(uploadedPrint.data)).toBe(201);
+    const printJobId = uploadedPrint.data.id;
+    expect(uploadedPrint.data.job.file_url).toBe(`/api/prints/${printJobId}/file`);
+    const printFile = await call("GET", `/api/plugins/3d-print/proxy/prints/${printJobId}/file`, undefined, teacherCookie);
+    expect(printFile.status).toBe(200);
+    expect(String(printFile.data)).toContain("solid cube");
+    expect(String(printFile.headers.get("content-disposition") || "")).toContain("cube.stl");
+    expect((await call("GET", `/api/plugins/3d-print/proxy/prints/${printJobId}/file`, undefined, "")).status).toBe(401);
+    const printProxyAfter = await call("GET", "/api/plugins/3d-print/proxy/prints", undefined, teacherCookie);
+    expect(printProxyAfter.data.jobs.some((job: any) => job.id === printJobId && job.file_url === `/api/prints/${printJobId}/file`)).toBe(true);
+  });
+
+  test("network-diagnostics client renders escaped monitoring data", async () => {
+    const client = await loadNetworkClient(staffCookie);
+    expect(client.nav).toEqual({ label: "Netzwerk", icon: "activity", path: "/plugins/network-diagnostics" });
+    expect(client.page).toMatchObject({
+      path: "/plugins/network-diagnostics",
+      title: "Netzwerk",
+      refreshOn: ["network", "rooms", "tickets"],
+    });
+    const loaded = await client.page.load();
+    expect(loaded.summary).toBeDefined();
+    const html = client.page.render({
+      ...loaded,
+      updated_at: "2026-12-20T10:00:00.000Z",
+      latest_probe: { ts: "2026-12-20T10:00:00.000Z", latency_ms: 12, down_mbps: 100, loss_pct: 0 },
+      rooms: [
+        {
+          room_id: "r<1>",
+          name: 'Raum <img src=x onerror="alert(1)">',
+          building: "EG & <b>",
+          score: 42,
+          level: "crit",
+          sample: { latency_ms: 150, down_mbps: 5, loss_pct: 2, ts: Date.now() },
+        },
+      ],
+      poor_rooms: [
+        {
+          room_id: "r<1>",
+          name: 'Raum <img src=x onerror="alert(1)">',
+          score: 42,
+          level: "crit",
+          reasons: ["Latenz <script>alert(1)</script>"],
+        },
+      ],
+      tickets_by_room: [{ room_id: "r<1>", c: 2 }],
+      outages: [
+        {
+          room_id: "r<1>",
+          room_name: 'Raum <img src=x onerror="alert(1)">',
+          open: true,
+          severity: "major",
+          started_at: "2026-12-20T09:00:00.000Z",
+          cause: "Switch <svg onload=alert(1)>",
+        },
+      ],
+      probes: [{ ts: Date.now(), latency_ms: 20, down_mbps: 50 }],
+    });
+    expect(html).toContain("Raumqualität");
+    expect(html).toContain("Handlungsbedarf");
+    expect(html).toContain("Messverlauf");
+    expect(html).toContain("Ausfälle");
+    expect(html).toContain("42/100");
+    expect(html).toContain("data-room=\"r&lt;1&gt;\"");
+    expect(html).toContain("Erheblich");
+    expect(html).toContain("&lt;img src=x onerror=&quot;alert(1)&quot;&gt;");
+    expect(html).not.toContain("<img src=x");
+    expect(html).not.toContain("<script>alert(1)</script>");
+    expect(html).not.toContain("<svg onload");
+  });
+
+  test("events plugin proxy forwards reads, mutations and uploads", async () => {
+    const startsAt = Date.now() + 86400000;
+    const created = await call("POST", "/api/plugins/events/proxy/events", {
+      title: "Proxy Testkonzert",
+      starts_at: startsAt,
+      ends_at: startsAt + 3600000,
+    });
+    expect(created.status).toBe(201);
+    const eventId = created.data.id as string;
+    const updated = await call("PATCH", `/api/plugins/events/proxy/events/${eventId}`, {
+      title: "Proxy Testkonzert geändert",
+      updated_at: created.data.event.updated_at,
+    });
+    expect(updated.status).toBe(200);
+    expect(updated.data.event.title).toBe("Proxy Testkonzert geändert");
+
+    const form = new FormData();
+    form.append("kind", "document");
+    form.append("file", new File(["Hallo Erweiterung"], "notiz.txt", { type: "text/plain" }));
+    const uploaded = await call("POST", `/api/plugins/events/proxy/events/${eventId}/attachments`, form);
+    expect(uploaded.status).toBe(200);
+    const attachment = uploaded.data.event.attachments.find((entry: any) => entry.name === "notiz.txt");
+    expect(attachment).toBeTruthy();
+    expect(
+      (await call("DELETE", `/api/plugins/events/proxy/events/${eventId}/attachments/${attachment.id}`)).status,
+    ).toBe(200);
+
+    expect(
+      (
+        await call(
+          "POST",
+          "/api/plugins/events/proxy/events",
+          { title: "Lehrkraft verboten", starts_at: startsAt, ends_at: startsAt + 3600000 },
+          teacherCookie,
+        )
+      ).status,
+    ).toBe(403);
+    expect((await call("GET", "/api/plugins/events/proxy/admin/users")).status).toBe(404);
+    expect((await call("DELETE", `/api/plugins/events/proxy/events/${eventId}`)).status).toBe(200);
+  });
+
+  test("password-manager client renders escaped vault data through the proxy", async () => {
+    const created = await call(
+      "POST",
+      "/api/plugins/password-manager/proxy/vault",
+      {
+        name: 'Schulverwaltung <img src=x onerror="alert(1)">',
+        category: "external",
+        username: "admin<script>",
+        password: "client-geheim-99",
+        url: "https://example.invalid/login",
+        notes: "Notiz <b>fett</b>",
+      },
+      staffCookie,
+    );
+    expect(created.status).toBe(201);
+    const id = created.data.id as string;
+    try {
+      const client = await loadPasswordClient(staffCookie);
+      expect(client.nav).toEqual({ label: "Passwörter", icon: "key", path: "/plugins/password-manager" });
+      expect(client.page).toMatchObject({
+        path: "/plugins/password-manager",
+        title: "Passwortmanager",
+        refreshOn: ["vault"],
+      });
+      const data = await client.page.load({});
+      const entry = data.entries.find((item: any) => item.id === id);
+      expect(entry).toBeTruthy();
+      expect(entry.password).toBeUndefined();
+      const html = client.page.render(data, {
+        has: (permission: string) => permission === "passwords.manage",
+        userName: () => "TEC Team",
+      });
+      expect(html).toContain("Passwortmanager");
+      expect(html).toContain("Eintrag anlegen");
+      expect(html).toContain("Zugangsdaten");
+      expect(html).toContain("&lt;img src=x onerror=&quot;alert(1)&quot;&gt;");
+      expect(html).not.toContain("<img src=x");
+      expect(html).not.toContain("<script>");
+      expect(html).not.toContain("client-geheim-99");
+      const readOnly = client.page.render(data, { has: () => false, userName: () => "TEC Team" });
+      expect(readOnly).not.toContain("id=\"new-vault\"");
+    } finally {
+      expect((await call("DELETE", `/api/plugins/password-manager/proxy/vault/${id}`, undefined, staffCookie)).status).toBe(200);
+    }
+  });
+
+  test("password-manager plugin proxy forwards vault reads, reveal and mutations", async () => {
+    const created = await call(
+      "POST",
+      "/api/plugins/password-manager/proxy/vault",
+      {
+        name: "Proxy Eintrag <script>alert(1)</script>",
+        category: "service",
+        username: "svc-user",
+        password: "geheim-1234",
+        url: "https://example.invalid/app",
+        notes: "Proxy Notiz",
+      },
+      staffCookie,
+    );
+    expect(created.status).toBe(201);
+    expect(typeof created.data.id).toBe("string");
+    const id = created.data.id as string;
+
+    const list = await call("GET", "/api/plugins/password-manager/proxy/vault", undefined, staffCookie);
+    expect(list.status).toBe(200);
+    const entry = list.data.entries.find((item: any) => item.id === id);
+    expect(entry).toBeTruthy();
+    expect(entry.has_password).toBe(true);
+    expect(entry.password).toBeUndefined();
+    const filtered = await call(
+      "GET",
+      "/api/plugins/password-manager/proxy/vault?q=" + encodeURIComponent("Proxy Eintrag"),
+      undefined,
+      staffCookie,
+    );
+    expect(filtered.status).toBe(200);
+    expect(filtered.data.entries.some((item: any) => item.id === id)).toBe(true);
+    expect(filtered.data.entries.every((item: any) => /proxy eintrag/i.test(item.name))).toBe(true);
+    expect((await call("GET", "/api/plugins/password-manager/proxy/vault?q=kein-treffer-xyz", undefined, staffCookie)).data.entries).toEqual([]);
+    expect(
+      (
+        await call(
+          "PATCH",
+          `/api/plugins/password-manager/proxy/vault/${id}`,
+          { name: "Nur Lesen verboten", updated_at: entry.updated_at },
+          vaultViewCookie,
+        )
+      ).status,
+    ).toBe(403);
+    expect((await call("DELETE", `/api/plugins/password-manager/proxy/vault/${id}`, undefined, vaultViewCookie)).status).toBe(403);
+
+    const patched = await call(
+      "PATCH",
+      `/api/plugins/password-manager/proxy/vault/${id}`,
+      {
+        name: "Proxy Eintrag geändert",
+        category: "service",
+        username: "svc-user",
+        url: "https://example.invalid/app",
+        updated_at: entry.updated_at,
+      },
+      staffCookie,
+    );
+    expect(patched.status).toBe(200);
+
+    const reveal = await call(
+      "POST",
+      `/api/plugins/password-manager/proxy/vault/${id}/reveal`,
+      { password: "PluginUser2026!" },
+      staffCookie,
+    );
+    expect(reveal.status).toBe(200);
+    expect(reveal.data.password).toBe("geheim-1234");
+    expect(String(reveal.headers.get("cache-control"))).toContain("no-store");
+    expect(String(reveal.headers.get("pragma"))).toContain("no-cache");
+
+    expect(
+      (await call("POST", "/api/plugins/password-manager/proxy/vault/unlock", { password: "PluginUser2026!" }, teacherCookie)).status,
+    ).toBe(403);
+    expect((await call("DELETE", `/api/plugins/password-manager/proxy/vault/${id}`, undefined, teacherCookie)).status).toBe(403);
+    expect((await call("DELETE", `/api/plugins/password-manager/proxy/vault/${id}`, undefined, staffCookie)).status).toBe(200);
+    expect((await call("GET", `/api/plugins/password-manager/proxy/vault/${id}`, undefined, staffCookie)).status).toBe(404);
   });
 
   test("shift handover notes support lifecycle, moderation and output escaping", async () => {
@@ -482,7 +1059,7 @@ describe("bundled TEC Station plugins", () => {
     const root = { querySelector: (selector: string) => (selector === "#shift-handover-page" ? pageEl : null) };
     const cleanup = handover.page.mount(root, {}, { refresh: () => (handoverRefreshes += 1) });
     expect(typeof cleanup).toBe("function");
-    expect(root.listenerCount?.("change") || 0).toBe(0);
+    expect((root as any).listenerCount?.("change") || 0).toBe(0);
     expect(pageEl.listenerCount("change")).toBe(1);
     form.emit("submit", { preventDefault() {}, target: form });
     await tick();
@@ -1587,7 +2164,8 @@ describe("bundled TEC Station plugins", () => {
     expect(html).toContain("Ben Vertretung");
     expect(html).toContain("Vertretung für Anna Dienst");
     expect(html).toContain("Krankheit");
-    expect(html).toContain("Anna Dienst · Lehrkraft");
+    expect(html).not.toContain("Anna Dienst · Lehrkraft");
+    expect(html).toContain("TEC Team · Ausleihteam / AG");
     expect(html).toContain('id="duty-today-card"');
     expect(html).toContain('id="duty-week-card"');
     expect(html).toContain('id="duty-week-range"');
@@ -1863,7 +2441,7 @@ describe("bundled TEC Station plugins", () => {
       return { ok: true };
     };
     const toasts: any[] = [];
-    client.host.toast = (message: string, type?: string) => toasts.push({ message, type });
+    (client.host as any).toast = (message: string, type?: string) => toasts.push({ message, type });
     const cleanup = client.page.mount(
       { querySelector: (selector: string) => (selector === "#duty-roster-page" ? pageEl : null) },
       data,
@@ -2481,7 +3059,7 @@ describe("bundled TEC Station plugins", () => {
       }
     };
     const client = await loadClientModule("equipment-licenses", "equipment-licenses", staffCookie);
-    expect(client.nav).toMatchObject({ label: "Geräteführerscheine & Einweisungen", icon: "shield" });
+    expect(client.nav).toMatchObject({ label: "Nachweise", icon: "shield" });
     expect(client.page.refreshOn).toEqual(["plugin:equipment-licenses", "users", "inventory"]);
     expect(client.page.mount({ querySelector: () => null }, { viewer: { can_manage: false }, users: [], items: [], records: [] }, { refresh: () => undefined })).toBeUndefined();
     const clientData = await loadLicensesData(client.page, staffCookie);
@@ -2495,7 +3073,7 @@ describe("bundled TEC Station plugins", () => {
     expect(clientData.records.map((record: any) => record.id)).toEqual(expect.arrayContaining([licenseRecord.id, benInstruction.id]));
 
     const html = client.page.render(clientData);
-    expect(html).toContain("Geräteführerscheine &amp; Einweisungen");
+    expect(html).toContain("Nachweise");
     expect(html).toContain("Schnellprüfung: Person und Gerät");
     expect(html).toContain('data-license-view="list"');
     expect(html).toContain('data-license-view="people"');
@@ -2621,7 +3199,7 @@ describe("bundled TEC Station plugins", () => {
       calls.push(["del", path]);
       return { ok: true };
     };
-    client.host.toast = (message: string, type?: string) => toasts.push({ message, type });
+    (client.host as any).toast = (message: string, type?: string) => toasts.push({ message, type });
 
     const baseHtml = client.page.render(data);
     const rowIndex = (id: string) => baseHtml.indexOf(`data-license-row="${id}"`);
@@ -2793,8 +3371,8 @@ describe("bundled TEC Station plugins", () => {
     expect(editingHtml).toContain('id="license-cancel-edit"');
     expect(editingHtml).toContain('value="Herr Müller"');
     expect(editingHtml).toContain('value="2030-06-01"');
-    expect(editingHtml).toContain('value="printer" selected');
-    expect(editingHtml).toContain('value="anna" selected');
+    expect(editingHtml).toContain('id="license-item" value="printer"');
+    expect(editingHtml).toContain('id="license-user" value="anna"');
 
     const { pageEl: page2 } = createPage({
       "#license-issued": { value: "2030-01-01" },
@@ -2835,8 +3413,8 @@ describe("bundled TEC Station plugins", () => {
     const missingEditHtml = client.page.render(data);
     expect(missingEditHtml).toContain("Altgerät &lt;img src=x onerror=&quot;alert(1)&quot;&gt; (nicht im Inventar)");
     expect(missingEditHtml).toContain("Gast &lt;img src=x onerror=&quot;alert(1)&quot;&gt; (nicht in der Benutzerliste)");
-    expect(missingEditHtml).toContain('value="gone-item" selected');
-    expect(missingEditHtml).toContain('value="gone-user" selected');
+    expect(missingEditHtml).toContain('id="license-item" value="gone-item"');
+    expect(missingEditHtml).toContain('id="license-user" value="gone-user"');
     page3.emit("click", { target: clickTarget("#license-cancel-edit") });
     expect(refreshes).toBe(5);
     expect(client.page.render(data)).toContain("Neuer Nachweis");
@@ -3624,7 +4202,8 @@ describe("bundled TEC Station plugins", () => {
       }
     };
     const client = await loadClientModule("today-overview", "today-overview", staffCookie);
-    expect(client.nav).toMatchObject({ label: "Heute im TEC", icon: "activity" });
+    expect(client.nav).toMatchObject({ label: "Tagesübersicht", icon: "activity" });
+    expect(client.pages.map((entry: any) => entry.path)).toEqual(expect.arrayContaining(["/plugins/today-overview/display"]));
     expect(client.page.refreshOn).toEqual(
       expect.arrayContaining([
         "plugin:duty-roster",
@@ -3641,7 +4220,8 @@ describe("bundled TEC Station plugins", () => {
     expect(clientData.schedule).toMatchObject({ timezone: "Europe/Berlin" });
     expect(clientData.schedule.local_date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
     const html = client.page.render(clientData);
-    expect(html).toContain("Heute im TEC");
+    expect(html).toContain("Tagesübersicht");
+    expect(html).toContain("Auf eigenem Display öffnen");
     expect(html).toContain('id="today-duty-card"');
     expect(html).toContain("Ganztagsdienst");
     expect(html).toContain("Vertretungsdienst");
@@ -3763,7 +4343,7 @@ describe("bundled TEC Station plugins", () => {
       schedule: { timezone: "Europe/Berlin", local_date: "2030-02-15", local_time: "08:30", received_at: Date.now() },
     };
     const html = client.page.render(base);
-    expect(html).toContain("Heute im TEC");
+    expect(html).toContain("Tagesübersicht");
     expect(html).toContain("Frühdienst");
     expect(html).toContain("Anna Live");
     expect(html).not.toContain("Anna Alt");
@@ -3982,5 +4562,766 @@ describe("bundled TEC Station plugins", () => {
     expect(html).toContain(`#/inventory/${item.data.item.id}`);
     const fakeRoot = { querySelector: () => null };
     client.page.mount(fakeRoot, data, { refresh: () => undefined });
+  });
+
+  test("baukasten stores and applies customization and restricts editing", async () => {
+    const client = await loadClientModule("baukasten", "baukasten", adminCookie);
+    expect(client.nav).toMatchObject({ label: "Baukasten", section: "Anpassung" });
+    const adminData = await client.page.load({});
+    expect(adminData.can_manage).toBe(true);
+    expect(adminData.config.theme.accent).toBe("");
+    const html = client.page.render(adminData);
+    expect(html).toContain("Baukasten");
+    expect(html).toContain("Hoher Kontrast");
+    expect(html).toContain('data-k="theme.accent"');
+    expect(html).toContain("Speichern");
+
+    const teacherClient = await loadClientModule("baukasten", "baukasten", teacherCookie);
+    expect(teacherClient.navs).toHaveLength(0);
+    const teacherData = await teacherClient.page.load({});
+    expect(teacherData.can_manage).toBe(false);
+    expect(teacherClient.navs).toHaveLength(0);
+    expect(teacherClient.page.render(teacherData)).toContain("Kein Zugriff");
+
+    const payload = {
+      ...adminData.config,
+      theme: { ...adminData.config.theme, accent: "#ff0066", radius: "sharp", density: "compact", font_size: "compact" },
+      brand: { title: "Medienzentrum", sidebar_note: "Öffnungszeiten beachten" },
+      banner: { enabled: true, tone: "warn", text: "Heute früher geschlossen", link_label: "Infos", link_href: "/tickets", dismissible: true },
+      navigation: { hidden: ["/inventory"], links: [{ label: "Tickets", href: "/tickets" }, { label: "Extern", href: "https://example.org" }] },
+      custom_css: ".card { outline: 1px solid red; }",
+    };
+    const denied = await call("POST", "/api/plugins/baukasten/config", { config: payload }, teacherCookie);
+    expect(denied.status).toBe(403);
+    const invalid = await call("POST", "/api/plugins/baukasten/config", { config: { ...payload, theme: { ...payload.theme, accent: "rot" } } });
+    expect(invalid.status).toBe(400);
+    const notObject = await call("POST", "/api/plugins/baukasten/config", { config: [] });
+    expect(notObject.status).toBe(400);
+    const unknownField = await call("POST", "/api/plugins/baukasten/config", { config: { ...payload, unbekannt: true } });
+    expect(unknownField.status).toBe(400);
+    const badLink = await call("POST", "/api/plugins/baukasten/config", { config: { ...payload, navigation: { hidden: [], links: [{ label: "Skript", href: "javascript:alert(1)" }] } } });
+    expect(badLink.status).toBe(400);
+
+    const saved = await call("POST", "/api/plugins/baukasten/config", { config: payload });
+    expect(saved.status).toBe(200);
+    expect(saved.data.config.theme.radius).toBe("sharp");
+    expect(saved.data.config.navigation.links).toHaveLength(2);
+    const fresh = await call("GET", "/api/plugins/baukasten/config", undefined, teacherCookie);
+    expect(fresh.data.config.brand.title).toBe("Medienzentrum");
+    expect(fresh.data.config.navigation.hidden).toEqual(["/inventory"]);
+    expect(fresh.data.config.banner.text).toBe("Heute früher geschlossen");
+    expect(fresh.data.can_manage).toBe(false);
+
+    const themeCss = client.module.buildThemeCss(saved.data.config);
+    expect(themeCss).toContain("--accent: #ff0066 !important");
+    expect(themeCss).toContain("--accent-btn-top:");
+    expect(themeCss).toContain("--accent-btn-hover:");
+    expect(themeCss).toContain("--accent-btn-border:");
+    expect(themeCss).toContain("--radius: 4px !important");
+    expect(themeCss).toContain("font-size");
+    expect(client.module.buildThemeCss({ ...saved.data.config, enabled: false })).toBe("");
+    expect(client.module.normalizeConfig({ navigation: { links: [{ label: "Skript", href: "javascript:alert(1)" }] } }).navigation.links).toHaveLength(0);
+
+    const reset = await call("POST", "/api/plugins/baukasten/reset", {});
+    expect(reset.status).toBe(200);
+    expect(reset.data.config.brand.title).toBe("");
+    expect(reset.data.config.navigation.links).toHaveLength(0);
+    expect(reset.data.config.custom_css).toBe("");
+  });
+
+  test("stashcat sends encrypted and plain test and notification messages", async () => {
+    const keyPassphrase = "PluginStashcatKey2026!";
+    const { publicKey, privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+    const privatePem = privateKey
+      .export({ type: "pkcs8", format: "pem", cipher: "aes-256-cbc", passphrase: keyPassphrase })
+      .toString();
+    const channelKey = randomBytes(32);
+    const requests: { path: string; fields: Record<string, string> }[] = [];
+    const sent: string[] = [];
+    const errorResponse = (message: string) => Response.json({ status: { value: "ERROR", message } });
+    const okResponse = (payload: any) => Response.json({ status: { value: "OK", message: "ok" }, payload });
+    const mock = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(req) {
+        const url = new URL(req.url);
+        const fields = Object.fromEntries(new URLSearchParams(await req.text())) as Record<string, string>;
+        requests.push({ path: url.pathname, fields });
+        if (url.pathname === "/auth/login") {
+          if (fields.password !== "stashcat-test-password" || fields.device_id !== "tecstation") return errorResponse("invalid credentials");
+          return okResponse({ client_key: "mock-client-key", userinfo: { id: "user-1" } });
+        }
+        if (url.pathname === "/security/get_private_key") {
+          if (fields.client_key !== "mock-client-key" || fields.device_id !== "tecstation") return errorResponse("bad auth");
+          return okResponse({ keys: { private_key: JSON.stringify({ private: privatePem }) } });
+        }
+        if (url.pathname === "/channels/info") {
+          if (fields.client_key !== "mock-client-key" || fields.channel_id !== "channel-abc" || fields.without_members !== "true") {
+            return errorResponse("bad channel request");
+          }
+          const wrapped = publicEncrypt(
+            { key: publicKey, padding: constants.RSA_PKCS1_OAEP_PADDING, oaepHash: "sha1" },
+            channelKey
+          ).toString("base64");
+          return okResponse({ channels: { key: wrapped } });
+        }
+        if (url.pathname === "/message/send") {
+          if (
+            fields.client_key !== "mock-client-key" ||
+            fields.target !== "channel" ||
+            fields.channel_id !== "channel-abc" ||
+            fields.type !== "text" ||
+            fields.files !== "[]" ||
+            fields.url !== "[]" ||
+            fields.is_forwarded !== "false"
+          ) {
+            return errorResponse("bad message request");
+          }
+          let plain = fields.text || "";
+          if (fields.encrypted === "true") {
+            if (!/^[0-9a-f]{32}$/.test(fields.iv || "")) return errorResponse("bad iv");
+            const decipher = createDecipheriv("aes-256-cbc", channelKey, Buffer.from(fields.iv, "hex"));
+            plain = Buffer.concat([decipher.update(Buffer.from(fields.text, "hex")), decipher.final()]).toString("utf8");
+          }
+          sent.push(plain);
+          return okResponse({ message: { id: sent.length } });
+        }
+        return errorResponse("not found");
+      },
+    });
+    const readOutbox = () => {
+      const database = new Database(join(dataDir, "tecstation.sqlite"), { readonly: true });
+      try {
+        return database
+          .query("SELECT channel, target, payload, status, error FROM external_notifications WHERE channel = 'plugin:stashcat' ORDER BY created_at")
+          .all() as any[];
+      } finally {
+        database.close();
+      }
+    };
+    try {
+      const baseUrl = `http://127.0.0.1:${mock.port}`;
+      const initial = await call("GET", "/api/plugins/stashcat/config");
+      expect(initial.status, JSON.stringify(initial.data)).toBe(200);
+      expect(initial.data.config).toMatchObject({
+        enabled: false,
+        min_level: "warn",
+        base_url: "https://api.stashcat.com",
+        device_id: "tecstation",
+        encrypted: true,
+      });
+      expect(initial.data.env).toEqual({ password_set: true, encryption_password_set: true, encryption_required: true });
+      expect(JSON.stringify(initial.data)).not.toContain("stashcat-test-password");
+      expect(JSON.stringify(initial.data)).not.toContain(keyPassphrase);
+
+      expect((await call("GET", "/api/plugins/stashcat/config", undefined, teacherCookie)).status).toBe(403);
+      expect((await call("POST", "/api/plugins/stashcat/config", { config: {} }, teacherCookie)).status).toBe(403);
+      expect((await call("POST", "/api/plugins/stashcat/test", {}, teacherCookie)).status).toBe(403);
+      expect((await call("GET", "/api/plugins/stashcat/client.js", undefined, teacherCookie)).status).toBe(403);
+      const ui = await call("GET", "/api/plugins/ui");
+      expect(ui.data.plugins.map((entry: any) => entry.id)).toContain("stashcat");
+
+      const payload = {
+        enabled: true,
+        min_level: "info",
+        base_url: baseUrl,
+        email: "tec@example.org",
+        channel_id: "channel-abc",
+        device_id: "tecstation",
+        encrypted: true,
+      };
+      expect((await call("POST", "/api/plugins/stashcat/config", { config: [] })).status).toBe(400);
+      expect((await call("POST", "/api/plugins/stashcat/config", { config: { ...payload, base_url: "http://example.org" } })).status).toBe(400);
+      expect((await call("POST", "/api/plugins/stashcat/config", { config: { ...payload, email: "kein-mail" } })).status).toBe(400);
+      expect((await call("POST", "/api/plugins/stashcat/config", { config: { ...payload, min_level: "debug" } })).status).toBe(400);
+      expect((await call("POST", "/api/plugins/stashcat/config", { config: { ...payload, channel_id: "bad channel" } })).status).toBe(400);
+      expect((await call("POST", "/api/plugins/stashcat/config", { config: { ...payload, unbekannt: true } })).status).toBe(400);
+      expect((await call("POST", "/api/plugins/stashcat/config", { config: { ...payload, email: "" } })).status).toBe(400);
+
+      const draft = await call("POST", "/api/plugins/stashcat/config", { config: { ...payload, enabled: false } });
+      expect(draft.status, JSON.stringify(draft.data)).toBe(200);
+      expect(JSON.stringify(draft.data)).not.toContain("stashcat-test-password");
+      const draftTest = await call("POST", "/api/plugins/stashcat/test", {});
+      expect(draftTest.status, JSON.stringify(draftTest.data)).toBe(200);
+      expect(draftTest.data.ok).toBe(true);
+      expect(sent).toHaveLength(1);
+      expect(sent[0]).toContain("Testbenachrichtigung von TEC Station");
+      expect(requests.some((entry) => entry.path === "/security/get_private_key")).toBe(true);
+      expect(requests.some((entry) => entry.path === "/channels/info")).toBe(true);
+      const encryptedLogin = requests.find((entry) => entry.path === "/auth/login");
+      expect(encryptedLogin?.fields).toMatchObject({ email: "tec@example.org", encrypted: "true", callable: "true", app_name: "TEC Station" });
+      expect(encryptedLogin?.fields.password).toBe("stashcat-test-password");
+
+      const disabledEvent = await call("POST", "/api/events", {
+        title: "Stashcat Deaktiviert",
+        starts_at: Date.now() + 3600000,
+        ends_at: Date.now() + 7200000,
+      });
+      expect(disabledEvent.status, JSON.stringify(disabledEvent.data)).toBe(201);
+      expect(readOutbox()).toHaveLength(0);
+
+      const saved = await call("POST", "/api/plugins/stashcat/config", { config: payload });
+      expect(saved.status, JSON.stringify(saved.data)).toBe(200);
+      expect(saved.data.config).toMatchObject({ enabled: true, min_level: "info", base_url: baseUrl, channel_id: "channel-abc" });
+      expect(JSON.stringify(saved.data.config)).not.toContain("password");
+
+      const beforeEvent = readOutbox().length;
+      const event = await call("POST", "/api/events", {
+        title: "Stashcat Testevent",
+        starts_at: Date.now() + 3600000,
+        ends_at: Date.now() + 7200000,
+      });
+      expect(event.status, JSON.stringify(event.data)).toBe(201);
+      const queued = readOutbox().slice(beforeEvent);
+      expect(queued).toHaveLength(1);
+      expect(queued[0].target).toBe("tec@example.org:channel-abc");
+      expect(String(queued[0].payload)).toContain("Veranstaltung geplant: Stashcat Testevent");
+      expect(String(queued[0].payload)).toContain('"level":"info"');
+
+      const testMessagesBefore = sent.filter((message) => message.includes("Testbenachrichtigung von TEC Station")).length;
+      const adminTest = await call("POST", "/api/admin/notifications/test", {});
+      expect(adminTest.status, JSON.stringify(adminTest.data)).toBe(200);
+      expect(adminTest.data.channels).toContain("plugin:stashcat");
+      expect(adminTest.data.ok).toBe(true);
+      expect(adminTest.data.failed).toBe(0);
+      expect(sent.filter((message) => message.includes("Testbenachrichtigung von TEC Station")).length).toBeGreaterThan(testMessagesBefore);
+      expect(sent.some((message) => message.includes("Veranstaltung geplant: Stashcat Testevent"))).toBe(true);
+      const delivered = readOutbox();
+      expect(delivered.length).toBeGreaterThan(0);
+      expect(delivered.every((row) => row.status === "sent" && !row.error)).toBe(true);
+
+      const crit = await call("POST", "/api/plugins/stashcat/config", { config: { ...payload, min_level: "crit" } });
+      expect(crit.status, JSON.stringify(crit.data)).toBe(200);
+      const beforeFiltered = readOutbox().length;
+      const filteredEvent = await call("POST", "/api/events", {
+        title: "Stashcat Info Filter",
+        starts_at: Date.now() + 3600000,
+        ends_at: Date.now() + 7200000,
+      });
+      expect(filteredEvent.status, JSON.stringify(filteredEvent.data)).toBe(201);
+      expect(readOutbox().length).toBe(beforeFiltered);
+
+      const plain = await call("POST", "/api/plugins/stashcat/config", { config: { ...payload, encrypted: false } });
+      expect(plain.status, JSON.stringify(plain.data)).toBe(200);
+      expect(plain.data.env).toEqual({ password_set: true, encryption_password_set: true, encryption_required: false });
+      const keyRequestsBefore = requests.filter((entry) => entry.path === "/security/get_private_key").length;
+      const channelRequestsBefore = requests.filter((entry) => entry.path === "/channels/info").length;
+      sent.length = 0;
+      const plainTest = await call("POST", "/api/plugins/stashcat/test", {});
+      expect(plainTest.status, JSON.stringify(plainTest.data)).toBe(200);
+      expect(sent[0]).toContain("Testbenachrichtigung von TEC Station");
+      expect(requests.filter((entry) => entry.path === "/security/get_private_key").length).toBe(keyRequestsBefore);
+      expect(requests.filter((entry) => entry.path === "/channels/info").length).toBe(channelRequestsBefore);
+      const lastLogin = requests.filter((entry) => entry.path === "/auth/login").at(-1);
+      expect(lastLogin?.fields.encrypted).toBe("true");
+      const lastMessage = requests.filter((entry) => entry.path === "/message/send").at(-1);
+      expect(lastMessage?.fields.encrypted).toBe("false");
+      expect(lastMessage?.fields.iv).toBeUndefined();
+
+      const client = await loadClientModule("stashcat", "stashcat", adminCookie);
+      expect(client.nav).toMatchObject({ label: "schul.cloud (Stashcat)", section: "Benachrichtigungen" });
+      const clientData = await client.page.load({});
+      expect(clientData.can_manage).toBe(true);
+      expect(clientData.config.channel_id).toBe("channel-abc");
+      const html = client.page.render(clientData);
+      expect(html).toContain("schul.cloud (Stashcat)");
+      expect(html).toContain('name="channel_id"');
+      expect(html).toContain('name="encrypted"');
+      expect(html).toContain("TEC_STASHCAT_PASSWORD: gesetzt");
+      expect(html).toContain("TEC_STASHCAT_ENCRYPTION_PASSWORD: gesetzt");
+      expect(html).toContain("Die Testnachricht verwendet die gespeicherte Konfiguration");
+      expect(html).not.toContain("stashcat-test-password");
+      const encryptionOffHtml = client.page.render({
+        ...clientData,
+        config: { ...clientData.config, encrypted: false },
+        env: { password_set: true, encryption_password_set: false },
+      });
+      expect(encryptionOffHtml).toContain("TEC_STASHCAT_ENCRYPTION_PASSWORD: nicht erforderlich");
+      const encryptionOnHtml = client.page.render({
+        ...clientData,
+        config: { ...clientData.config, encrypted: true },
+        env: { password_set: true, encryption_password_set: false },
+      });
+      expect(encryptionOnHtml).toContain("TEC_STASHCAT_ENCRYPTION_PASSWORD: fehlt");
+      expect(client.page.mount({ querySelector: () => null }, clientData, { refresh: () => undefined })).toBeUndefined();
+    } finally {
+      mock.stop(true);
+    }
+  });
+
+  test("email-notify sends test and notification mails through SMTP", async () => {
+    const stash = await call("GET", "/api/plugins/stashcat/config");
+    if (stash.status === 200) {
+      expect((await call("POST", "/api/plugins/stashcat/config", { config: { ...stash.data.config, enabled: false } })).status).toBe(200);
+    }
+
+    const mailboxes: { from: string; to: string[]; raw: string; auth: string }[] = [];
+    let authFailures = 0;
+    const sockets = new Set<any>();
+    const smtpServer = createNetServer((socket) => {
+      sockets.add(socket);
+      socket.on("close", () => sockets.delete(socket));
+      socket.setEncoding("utf8");
+      let buffer = "";
+      let mode: "command" | "data" | "auth-user" | "auth-pass" = "command";
+      let from = "";
+      let to: string[] = [];
+      let auth = "";
+      let authUser = "";
+      let dataLines: string[] = [];
+      const write = (line: string) => socket.write(line + "\r\n");
+      write("220 mock.local ESMTP");
+      const handleLine = (line: string) => {
+        if (mode === "data") {
+          if (line === ".") {
+            mailboxes.push({ from, to, raw: dataLines.join("\r\n"), auth });
+            mode = "command";
+            dataLines = [];
+            write("250 2.0.0 OK");
+            return;
+          }
+          dataLines.push(line.startsWith("..") ? line.slice(1) : line);
+          return;
+        }
+        if (mode === "auth-user") {
+          authUser = Buffer.from(line, "base64").toString("utf8");
+          mode = "auth-pass";
+          write("334 UGFzc3dvcmQ6");
+          return;
+        }
+        if (mode === "auth-pass") {
+          const password = Buffer.from(line, "base64").toString("utf8");
+          if (authUser !== "mailuser" || password !== "email-test-password") {
+            authFailures += 1;
+            mode = "command";
+            write("535 5.7.8 Authentication failed");
+            return;
+          }
+          auth = authUser;
+          mode = "command";
+          write("235 2.7.0 Authentication successful");
+          return;
+        }
+        const upper = line.toUpperCase();
+        if (upper.startsWith("EHLO")) {
+          write("250-mock.local");
+          write("250 AUTH LOGIN");
+          return;
+        }
+        if (upper === "STARTTLS") {
+          write("454 TLS not available");
+          return;
+        }
+        if (upper === "AUTH LOGIN") {
+          mode = "auth-user";
+          write("334 VXNlcm5hbWU6");
+          return;
+        }
+        if (upper.startsWith("MAIL FROM:")) {
+          from = line.slice(line.indexOf(":") + 1).replace(/[<>]/g, "").trim();
+          to = [];
+          write("250 OK");
+          return;
+        }
+        if (upper.startsWith("RCPT TO:")) {
+          to.push(line.slice(line.indexOf(":") + 1).replace(/[<>]/g, "").trim());
+          write("250 OK");
+          return;
+        }
+        if (upper === "DATA") {
+          mode = "data";
+          dataLines = [];
+          write("354 End data with <CR><LF>.<CR><LF>");
+          return;
+        }
+        if (upper === "QUIT") {
+          write("221 Bye");
+          socket.end();
+          return;
+        }
+        write("250 OK");
+      };
+      socket.on("data", (chunk: string) => {
+        buffer += chunk;
+        let index: number;
+        while ((index = buffer.indexOf("\n")) >= 0) {
+          const line = buffer.slice(0, index).replace(/\r$/, "");
+          buffer = buffer.slice(index + 1);
+          handleLine(line);
+        }
+      });
+      socket.on("error", () => undefined);
+    });
+    await new Promise<void>((resolve, reject) => {
+      smtpServer.once("error", reject);
+      smtpServer.listen(0, "127.0.0.1", () => resolve());
+    });
+    const smtpPort = Number((smtpServer.address() as any).port);
+    const decodeMail = (raw: string) => {
+      const split = raw.indexOf("\r\n\r\n");
+      const body = split >= 0 ? raw.slice(split + 4) : raw;
+      return Buffer.from(body.replace(/\s+/g, ""), "base64").toString("utf8");
+    };
+    const readOutbox = () => {
+      const database = new Database(join(dataDir, "tecstation.sqlite"), { readonly: true });
+      try {
+        return database
+          .query("SELECT channel, target, payload, status, error FROM external_notifications WHERE channel = 'plugin:email-notify' ORDER BY created_at")
+          .all() as any[];
+      } finally {
+        database.close();
+      }
+    };
+    const createEvent = (title: string) =>
+      call("POST", "/api/events", {
+        title,
+        starts_at: Date.now() + 3600000,
+        ends_at: Date.now() + 7200000,
+      });
+    try {
+      const initial = await call("GET", "/api/plugins/email-notify/config");
+      expect(initial.status, JSON.stringify(initial.data)).toBe(200);
+      expect(initial.data.config).toMatchObject({
+        enabled: false,
+        min_level: "warn",
+        smtp_host: "",
+        smtp_port: 587,
+        smtp_secure: false,
+        smtp_user: "",
+        smtp_from: "",
+        email_to: "",
+      });
+      expect(initial.data.env).toEqual({ password_set: true });
+      expect(JSON.stringify(initial.data)).not.toContain("email-test-password");
+
+      expect((await call("GET", "/api/plugins/email-notify/config", undefined, teacherCookie)).status).toBe(403);
+      expect((await call("POST", "/api/plugins/email-notify/config", { config: {} }, teacherCookie)).status).toBe(403);
+      expect((await call("POST", "/api/plugins/email-notify/test", {}, teacherCookie)).status).toBe(403);
+      expect((await call("GET", "/api/plugins/email-notify/client.js", undefined, teacherCookie)).status).toBe(403);
+      const ui = await call("GET", "/api/plugins/ui");
+      expect(ui.data.plugins.map((entry: any) => entry.id)).toContain("email-notify");
+
+      const payload = {
+        enabled: true,
+        min_level: "info",
+        smtp_host: "127.0.0.1",
+        smtp_port: smtpPort,
+        smtp_secure: false,
+        smtp_user: "mailuser",
+        smtp_from: "versand@example.org",
+        email_to: "empfang@example.org; technik@example.org",
+      };
+      expect((await call("POST", "/api/plugins/email-notify/config", { config: [] })).status).toBe(400);
+      expect((await call("POST", "/api/plugins/email-notify/config", { config: { ...payload, smtp_host: "smtp://example.org" } })).status).toBe(400);
+      expect((await call("POST", "/api/plugins/email-notify/config", { config: { ...payload, smtp_port: 70000 } })).status).toBe(400);
+      expect((await call("POST", "/api/plugins/email-notify/config", { config: { ...payload, smtp_from: "kein-mail" } })).status).toBe(400);
+      expect((await call("POST", "/api/plugins/email-notify/config", { config: { ...payload, email_to: "kein-mail" } })).status).toBe(400);
+      expect(
+        (
+          await call("POST", "/api/plugins/email-notify/config", {
+            config: { ...payload, email_to: Array.from({ length: 11 }, (_, index) => `user${index}@example.org`).join(",") },
+          })
+        ).status
+      ).toBe(400);
+      expect((await call("POST", "/api/plugins/email-notify/config", { config: { ...payload, min_level: "debug" } })).status).toBe(400);
+      expect((await call("POST", "/api/plugins/email-notify/config", { config: { ...payload, unbekannt: true } })).status).toBe(400);
+      expect((await call("POST", "/api/plugins/email-notify/config", { config: { ...payload, smtp_host: "" } })).status).toBe(400);
+      expect((await call("POST", "/api/plugins/email-notify/config", { config: { ...payload, email_to: "" } })).status).toBe(400);
+
+      const draft = await call("POST", "/api/plugins/email-notify/config", { config: { ...payload, enabled: false } });
+      expect(draft.status, JSON.stringify(draft.data)).toBe(200);
+      expect(draft.data.config).toMatchObject({
+        enabled: false,
+        smtp_host: "127.0.0.1",
+        smtp_port: smtpPort,
+        email_to: "empfang@example.org, technik@example.org",
+      });
+      expect(draft.data.env).toEqual({ password_set: true });
+      expect(JSON.stringify(draft.data)).not.toContain("email-test-password");
+
+      const draftTest = await call("POST", "/api/plugins/email-notify/test", {});
+      expect(draftTest.status, JSON.stringify(draftTest.data)).toBe(200);
+      expect(draftTest.data.ok).toBe(true);
+      expect(mailboxes).toHaveLength(1);
+      expect(mailboxes[0].from).toBe("versand@example.org");
+      expect(mailboxes[0].to).toEqual(["empfang@example.org", "technik@example.org"]);
+      expect(mailboxes[0].auth).toBe("mailuser");
+      expect(authFailures).toBe(0);
+      expect(mailboxes[0].raw).toContain("Subject:");
+      expect(decodeMail(mailboxes[0].raw)).toContain("Testbenachrichtigung von TEC Station");
+      expect(decodeMail(mailboxes[0].raw)).toContain("E-Mail-Versand");
+
+      const disabledEvent = await createEvent("E-Mail Deaktiviert");
+      expect(disabledEvent.status, JSON.stringify(disabledEvent.data)).toBe(201);
+      expect(readOutbox()).toHaveLength(0);
+
+      const saved = await call("POST", "/api/plugins/email-notify/config", { config: payload });
+      expect(saved.status, JSON.stringify(saved.data)).toBe(200);
+      expect(saved.data.config).toMatchObject({ enabled: true, min_level: "info", email_to: "empfang@example.org, technik@example.org" });
+
+      const beforeEvent = readOutbox().length;
+      const event = await createEvent("E-Mail Testevent");
+      expect(event.status, JSON.stringify(event.data)).toBe(201);
+      const queued = readOutbox().slice(beforeEvent);
+      expect(queued).toHaveLength(1);
+      expect(queued[0].target).toBe("empfang@example.org, technik@example.org");
+      expect(String(queued[0].payload)).toContain("Veranstaltung geplant: E-Mail Testevent");
+      expect(String(queued[0].payload)).toContain('"level":"info"');
+
+      const testMailsBefore = mailboxes.filter((mail) => decodeMail(mail.raw).includes("Testbenachrichtigung von TEC Station")).length;
+      const adminTest = await call("POST", "/api/admin/notifications/test", {});
+      expect(adminTest.status, JSON.stringify(adminTest.data)).toBe(200);
+      expect(adminTest.data.channels).toContain("plugin:email-notify");
+      expect(adminTest.data.ok).toBe(true);
+      expect(adminTest.data.failed).toBe(0);
+      expect(mailboxes.filter((mail) => decodeMail(mail.raw).includes("Testbenachrichtigung von TEC Station")).length).toBeGreaterThan(testMailsBefore);
+      expect(mailboxes.some((mail) => decodeMail(mail.raw).includes("Veranstaltung geplant: E-Mail Testevent"))).toBe(true);
+      expect(authFailures).toBe(0);
+      const delivered = readOutbox();
+      expect(delivered.length).toBeGreaterThan(0);
+      expect(delivered.every((row) => row.status === "sent" && !row.error)).toBe(true);
+
+      const crit = await call("POST", "/api/plugins/email-notify/config", { config: { ...payload, min_level: "crit" } });
+      expect(crit.status, JSON.stringify(crit.data)).toBe(200);
+      const beforeFiltered = readOutbox().length;
+      const filteredEvent = await createEvent("E-Mail Info Filter");
+      expect(filteredEvent.status, JSON.stringify(filteredEvent.data)).toBe(201);
+      expect(readOutbox().length).toBe(beforeFiltered);
+
+      const fragmentAttempts: string[] = [];
+      const fragmentSockets = new Set<any>();
+      const fragmentServer = createNetServer((socket) => {
+        fragmentSockets.add(socket);
+        socket.on("close", () => fragmentSockets.delete(socket));
+        socket.setEncoding("utf8");
+        let buffer = "";
+        socket.write("220 split.local ESMTP\r\n");
+        socket.on("data", (chunk: string) => {
+          buffer += chunk;
+          let index: number;
+          while ((index = buffer.indexOf("\n")) >= 0) {
+            const line = buffer.slice(0, index).replace(/\r$/, "");
+            buffer = buffer.slice(index + 1);
+            const upper = line.toUpperCase();
+            if (upper.startsWith("EHLO")) {
+              // Split the multiline EHLO response so STARTTLS is in an earlier TCP chunk.
+              socket.write("250-split.local\r\n250-STARTTLS\r\n");
+              setTimeout(() => socket.write("250 AUTH LOGIN\r\n"), 25);
+            } else if (upper === "STARTTLS") {
+              fragmentAttempts.push("STARTTLS");
+              socket.write("454 4.7.0 TLS not available\r\n");
+            } else if (upper === "AUTH LOGIN") {
+              fragmentAttempts.push("AUTH_PLAINTEXT");
+              socket.write("535 5.7.8 Authentication failed\r\n");
+            } else if (upper === "QUIT") {
+              socket.write("221 Bye\r\n");
+              socket.end();
+            } else {
+              socket.write("250 OK\r\n");
+            }
+          }
+        });
+        socket.on("error", () => undefined);
+      });
+      await new Promise<void>((resolve, reject) => {
+        fragmentServer.once("error", reject);
+        fragmentServer.listen(0, "127.0.0.1", () => resolve());
+      });
+      try {
+        const splitPort = Number((fragmentServer.address() as any).port);
+        const splitSave = await call("POST", "/api/plugins/email-notify/config", {
+          config: { ...payload, enabled: false, smtp_port: splitPort },
+        });
+        expect(splitSave.status, JSON.stringify(splitSave.data)).toBe(200);
+        const failedTest = await call("POST", "/api/plugins/email-notify/test", {});
+        expect(failedTest.status, JSON.stringify(failedTest.data)).toBe(502);
+        expect(fragmentAttempts).toContain("STARTTLS");
+        expect(fragmentAttempts).not.toContain("AUTH_PLAINTEXT");
+        expect(authFailures).toBe(0);
+      } finally {
+        for (const socket of fragmentSockets) socket.destroy();
+        await new Promise<void>((resolve) => fragmentServer.close(() => resolve()));
+      }
+
+      const restored = await call("POST", "/api/plugins/email-notify/config", { config: payload });
+      expect(restored.status, JSON.stringify(restored.data)).toBe(200);
+      const systemCheck = await call("GET", "/api/system-check");
+      expect(systemCheck.status).toBe(200);
+      const channelCheck = systemCheck.data.checks.find((entry: any) => entry.id === "plugin-notification-channels");
+      expect(channelCheck?.status).toBe("ok");
+      expect(channelCheck?.detail).toContain("Aktiv: E-Mail");
+
+      const client = await loadClientModule("email-notify", "email-notify", adminCookie);
+      expect(client.nav).toMatchObject({ label: "E-Mail", section: "Benachrichtigungen" });
+      const clientData = await client.page.load({});
+      expect(clientData.can_manage).toBe(true);
+      expect(clientData.config.smtp_host).toBe("127.0.0.1");
+      const html = client.page.render(clientData);
+      expect(html).toContain("E-Mail-Benachrichtigungen");
+      expect(html).toContain('name="smtp_host"');
+      expect(html).toContain('name="email_to"');
+      expect(html).toContain("TEC_SMTP_PASSWORD: gesetzt");
+      expect(html).toContain("Die Testnachricht verwendet die gespeicherte Konfiguration");
+      expect(html).not.toContain("email-test-password");
+      const noAuthHtml = client.page.render({
+        ...clientData,
+        config: { ...clientData.config, smtp_user: "" },
+        env: { password_set: false },
+      });
+      expect(noAuthHtml).toContain("TEC_SMTP_PASSWORD: nicht erforderlich");
+      const missingPasswordHtml = client.page.render({
+        ...clientData,
+        config: { ...clientData.config, smtp_user: "mailuser" },
+        env: { password_set: false },
+      });
+      expect(missingPasswordHtml).toContain("TEC_SMTP_PASSWORD: fehlt");
+
+      const makeNode = (value = "", checked = false) => {
+        const listeners = new Map<string, Function[]>();
+        return {
+          value,
+          checked,
+          disabled: false,
+          textContent: "",
+          addEventListener(type: string, handler: Function) {
+            const list = listeners.get(type) || [];
+            list.push(handler);
+            listeners.set(type, list);
+          },
+          async emit(type: string, event: any = {}) {
+            for (const handler of [...(listeners.get(type) || [])]) await handler(event);
+          },
+        };
+      };
+      const nodes: Record<string, any> = {
+        "[data-email-form]": makeNode(),
+        "[data-email-status]": makeNode(),
+        "[data-save]": makeNode(),
+        "[data-test]": makeNode(),
+      };
+      const fieldValues: Record<string, string> = {
+        min_level: "info",
+        smtp_host: "127.0.0.1",
+        smtp_port: String(smtpPort),
+        smtp_user: "mailuser",
+        smtp_from: "versand@example.org",
+        email_to: "empfang@example.org; technik@example.org",
+      };
+      for (const [name, value] of Object.entries(fieldValues)) {
+        const node = makeNode(value);
+        nodes[`[name="${name}"]`] = node;
+      }
+      nodes['[name="enabled"]'] = makeNode("", true);
+      nodes['[name="smtp_secure"]'] = makeNode("", false);
+      const fakeRoot = {
+        querySelector: (selector: string) => nodes[selector] ?? null,
+        querySelectorAll: (selector: string) =>
+          selector === "[data-save]" ? [nodes["[data-save]"]] : selector === "[data-test]" ? [nodes["[data-test]"]] : [],
+      };
+      let refreshes = 0;
+      expect(client.page.mount(fakeRoot, clientData, { refresh: async () => { refreshes += 1; } })).toBeUndefined();
+      let prevented = false;
+      await nodes["[data-email-form]"].emit("submit", { preventDefault: () => { prevented = true; } });
+      expect(prevented).toBe(true);
+      const mailsBeforeClick = mailboxes.length;
+      await nodes["[data-test]"].emit("click");
+      expect(mailboxes.length).toBeGreaterThan(mailsBeforeClick);
+      expect(nodes["[data-email-status]"].textContent).toContain("Testnachricht");
+      expect(nodes["[data-test]"].disabled).toBe(false);
+      await nodes["[data-save]"].emit("click");
+      expect(nodes["[data-email-status]"].textContent).toBe("Gespeichert.");
+      expect(refreshes).toBe(1);
+      expect(nodes["[data-save]"].disabled).toBe(false);
+    } finally {
+      for (const socket of sockets) socket.destroy();
+      await new Promise<void>((resolve) => smtpServer.close(() => resolve()));
+    }
+  });
+
+  test("email-notify requires SMTP password only when a user is set", async () => {
+    const routes = new Map<string, Function>();
+    const store = new Map<string, any>();
+    let channel: any = null;
+    const apiStub = {
+      registerNotificationChannel(entry: any) {
+        channel = entry;
+      },
+      get(path: string, handler: Function) {
+        routes.set(`GET ${path}`, handler);
+      },
+      post(path: string, handler: Function) {
+        routes.set(`POST ${path}`, handler);
+      },
+      store: {
+        get: (key: string, fallback?: any) => (store.has(key) ? store.get(key) : fallback),
+        set: (key: string, value: any) => store.set(key, value),
+        delete: (key: string) => store.delete(key),
+        getFrom: () => undefined,
+      },
+      can: () => true,
+      changed: () => undefined,
+      log: () => undefined,
+    };
+    const pluginModule: any = await import(pathToFileURL(join(root, "tools", "plugin-src", "email-notify", "server.js")).href);
+    pluginModule.default(apiStub);
+    const invoke = async (method: string, path: string, body?: any) => {
+      const handler = routes.get(`${method} ${path}`);
+      expect(typeof handler).toBe("function");
+      let status = 200;
+      const data = await (handler as any)({
+        user: { username: "admin" },
+        body: async () => body,
+        json: (payload: any, code = 200) => {
+          status = code;
+          return payload;
+        },
+      });
+      return { status, data };
+    };
+    const savedPassword = process.env.TEC_SMTP_PASSWORD;
+    const savedFallback = process.env.TEC_SMTP_PASS;
+    delete process.env.TEC_SMTP_PASSWORD;
+    delete process.env.TEC_SMTP_PASS;
+    try {
+      const base = {
+        enabled: true,
+        min_level: "info",
+        smtp_host: "127.0.0.1",
+        smtp_port: 587,
+        smtp_secure: false,
+        smtp_user: "mailuser",
+        smtp_from: "versand@example.org",
+        email_to: "empfang@example.org",
+      };
+      const rejected = await invoke("POST", "/config", { config: base });
+      expect(rejected.status).toBe(400);
+      expect(String(rejected.data.error)).toContain("TEC_SMTP_PASSWORD");
+      const draft = await invoke("POST", "/config", { config: { ...base, enabled: false } });
+      expect(draft.status, JSON.stringify(draft.data)).toBe(200);
+      expect(draft.data.env).toEqual({ password_set: false });
+      expect(channel.isEnabled()).toBe(false);
+      expect(channel.warning?.()).toBeNull();
+      store.set("config", { ...draft.data.config, enabled: true, smtp_user: "mailuser" });
+      expect(channel.isEnabled()).toBe(false);
+      expect(channel.warning?.()).toContain("TEC_SMTP_PASSWORD");
+      const testDenied = await invoke("POST", "/test", {});
+      expect(testDenied.status).toBe(400);
+      expect(String(testDenied.data.error)).toContain("TEC_SMTP_PASSWORD");
+      const noAuth = await invoke("POST", "/config", { config: { ...base, smtp_user: "" } });
+      expect(noAuth.status, JSON.stringify(noAuth.data)).toBe(200);
+      expect(channel.isEnabled()).toBe(true);
+      expect(channel.warning?.()).toBeNull();
+      expect(noAuth.data.env).toEqual({ password_set: false });
+      process.env.TEC_SMTP_PASS = "fallback-secret";
+      const fallback = await invoke("GET", "/config");
+      expect(fallback.status).toBe(200);
+      expect(fallback.data.env).toEqual({ password_set: true });
+      expect(JSON.stringify(fallback.data)).not.toContain("fallback-secret");
+    } finally {
+      if (savedPassword === undefined) delete process.env.TEC_SMTP_PASSWORD;
+      else process.env.TEC_SMTP_PASSWORD = savedPassword;
+      if (savedFallback === undefined) delete process.env.TEC_SMTP_PASS;
+      else process.env.TEC_SMTP_PASS = savedFallback;
+    }
   });
 });

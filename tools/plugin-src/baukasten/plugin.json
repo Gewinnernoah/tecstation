@@ -1,0 +1,12 @@
+{
+  "id": "baukasten",
+  "name": "Baukasten",
+  "version": "1.0.0",
+  "description": "Anpassung und Personalisierung im Baukasten-Stil: Farben, Schrift, Dichte, Hinweisleiste, eigene Links, Navigation und CSS.",
+  "author": "TEC Station",
+  "docs": "https://github.com/Gewinnernoah/tecstation-plugin-baukasten#readme",
+  "permission": "authenticated",
+  "server": "server.js",
+  "client": "client.js",
+  "repository": "https://github.com/Gewinnernoah/tecstation-plugin-baukasten"
+}

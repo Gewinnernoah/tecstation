@@ -9,6 +9,7 @@ import { ticketAutomation } from "./ticket-automation";
 import { taskReminders } from "./task-reminders";
 import { stockAndMaintenance } from "./maintenance";
 import { backupVerificationOnlyMissingKey, backupWarnings, dailyBackup } from "./backups";
+import { externalDrillDue, runExternalRestoreDrill } from "../backup-external";
 import { housekeeping } from "./housekeeping";
 
 async function tick() {
@@ -58,6 +59,30 @@ async function tick() {
           throw new Error(verification.error || "Sicherung konnte nicht verifiziert werden.");
         }
         return { backup: verification.backup, checked_at: verification.checked_at };
+      });
+    }
+    if (externalDrillDue()) {
+      await runTask("backup-external", async () => {
+        const result = await runExternalRestoreDrill();
+        if (!result.ok) {
+          notify({
+            role: "admin",
+            kind: "backup.external",
+            title: "Externe Sicherung nicht wiederherstellbar",
+            body: result.error || "Der Wiederherstellungs-Probelauf der verschlüsselten externen Sicherung ist fehlgeschlagen.",
+            level: "crit",
+            link: "/admin/diagnostics",
+            dedupeKey: "backup-external-drill-failed",
+            dedupeHours: 24,
+          });
+          throw new Error(result.error || "Externe Wiederherstellungsprüfung fehlgeschlagen.");
+        }
+        return {
+          archive: result.archive,
+          backup: result.backup,
+          checked_at: result.checked_at,
+          files: result.file_count,
+        };
       });
     }
   } finally {

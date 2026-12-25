@@ -1,18 +1,19 @@
 import { can, q } from "./db";
 import { canSeeTicket } from "./ticket-scope";
+import { logoPath } from "../shared/branding.js";
 
 /**
  * Uploads are addressed through stable `/files/uploads/...` URLs. A valid
  * session alone is not enough: the referenced record decides who may read it.
- * Only the two public file areas are served at all; the database, backups,
- * logs and vault key stay outside the file route.
+ * Only uploads are served at all; legacy signature files, the database,
+ * backups, logs and vault key stay outside the file route.
  */
 export function normalizeStoredFile(rel: string): string | null {
   const cleaned = String(rel || "").replace(/\\/g, "/").replace(/^\/+/, "");
   if (!cleaned || cleaned.includes("\0")) return null;
   const parts = cleaned.split("/");
   if (parts.some((part) => part === ".." || part === ".")) return null;
-  if (!cleaned.startsWith("uploads/") && !cleaned.startsWith("signatures/")) return null;
+  if (!cleaned.startsWith("uploads/")) return null;
   return cleaned;
 }
 
@@ -23,6 +24,7 @@ function attachmentAccess(file: string, user: any): boolean {
   const id = String(attachment.entity_id || "");
 
   if (type === "ticket") {
+    if (!can(user, "tickets.view")) return false;
     const ticket = q<any>("SELECT created_by, assigned_to FROM tickets WHERE id = ?").get(id);
     return canSeeTicket(user, ticket, can(user, "tickets.view_all"));
   }
@@ -53,7 +55,7 @@ function attachmentAccess(file: string, user: any): boolean {
     return Boolean(member) || project.visibility === "public";
   }
   if (type === "item") return can(user, "inventory.view");
-  if (type === "room") return can(user, "monitoring.view");
+  if (type === "room") return can(user, "members.view");
   return false;
 }
 
@@ -62,24 +64,26 @@ export function canAccessStoredFile(user: any, rel: string): boolean {
   const file = normalizeStoredFile(rel);
   if (!file) return false;
 
-  if (file.startsWith("signatures/")) {
-    const loan = q<any>(
-      "SELECT teacher_id FROM loans WHERE signature_issue = ? OR signature_return = ? LIMIT 1"
-    ).get(file, file);
-    if (!loan) return false;
-    return (
-      loan.teacher_id === user.id ||
-      can(user, "lending.process") ||
-      can(user, "lending.return") ||
-      can(user, "lending.view_all")
-    );
-  }
-
   if (file.startsWith("uploads/plan/") || file.startsWith("uploads/rooms/")) {
-    return can(user, "monitoring.view");
+    return can(user, "members.view");
+  }
+  if (file.startsWith("uploads/branding/")) return logoPath(file) === file;
+  if (file.startsWith("uploads/avatars/")) {
+    return Boolean(q<any>("SELECT 1 AS ok FROM users WHERE avatar_file = ? LIMIT 1").get(file));
   }
   if (file.startsWith("uploads/items/")) {
     return can(user, "inventory.view");
+  }
+  if (file.startsWith("uploads/maintenance/")) {
+    return can(user, "inventory.manage");
+  }
+  if (file.startsWith("uploads/loans/")) {
+    const item = q<any>(
+      "SELECT loan_id FROM loan_items WHERE condition_photos_out LIKE ? OR condition_photos_in LIKE ? LIMIT 1"
+    ).get(`%${file}%`, `%${file}%`);
+    if (!item) return false;
+    const loan = q<any>("SELECT teacher_id FROM loans WHERE id = ?").get(item.loan_id);
+    return Boolean(loan) && (loan.teacher_id === user.id || can(user, "lending.view_all") || can(user, "lending.process"));
   }
   if (file.startsWith("uploads/prints/")) {
     const job = q<any>("SELECT teacher_id FROM print_jobs WHERE file = ? LIMIT 1").get(file);

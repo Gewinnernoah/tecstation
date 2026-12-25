@@ -1,0 +1,12 @@
+{
+  "id": "stashcat",
+  "name": "schul.cloud (Stashcat)",
+  "version": "1.0.0",
+  "description": "Versendet Benachrichtigungen aus TEC Station als schul.cloud-Nachrichten über einen Stashcat-Kanal.",
+  "author": "TEC Station",
+  "docs": "https://github.com/Gewinnernoah/tecstation-plugin-stashcat#readme",
+  "permission": "settings.manage",
+  "server": "server.js",
+  "client": "client.js",
+  "repository": "https://github.com/Gewinnernoah/tecstation-plugin-stashcat"
+}

@@ -12,8 +12,10 @@
     "start": "bun run src/server/index.ts",
     "dev": "bun --watch src/server/index.ts",
     "desktop": "bun run tools/desktop.ts",
-    "build": "bun build src/server/index.ts --target=bun --outdir .build/server && bun build src/web/js/app.js --target=browser --outdir .build/web --splitting",
+    "build": "bun run tools/build.ts",
     "test": "bun test",
+    "typecheck": "tsc --noEmit",
+    "lint": "oxlint src/server src/shared src/web/js tools tests",
     "test:e2e": "bun run tools/e2e.ts",
     "load-test": "bun run tools/load-test.ts",
     "service": "bun run tools/service.ts",
@@ -22,13 +24,22 @@
     "setup": "bun run tools/install.ts",
     "restore-key": "bun run tools/restore-vault-key.ts",
     "restore": "bun run tools/restore-backup.ts",
+    "import": "bun run tools/import.ts",
+    "schedule": "bun run tools/schedule.ts",
+    "settings": "bun run tools/settings.ts",
+    "plugins": "bun run tools/plugin.ts",
     "rotate-key": "bun run tools/rotate-key.ts",
-    "check": "bun run build && bun test"
+    "check": "bun run build && bun run typecheck && bun run lint && bun test"
   },
   "dependencies": {
     "qrcode": "^1.5.4"
   },
   "engines": {
     "bun": ">=1.2.0"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.5.0",
+    "oxlint": "^1.99.0",
+    "typescript": "^7.1.2"
   }
 }

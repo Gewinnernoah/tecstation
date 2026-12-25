@@ -1,0 +1,706 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="TEC Station verständlich erklärt: alle Tools, Funktionen, Rollen, Erweiterungen und Abläufe im Überblick.">
+<meta name="color-scheme" content="light dark">
+<title>TEC Station – Erklärung aller Tools und Funktionen</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f5f7f4;
+    --surface: #ffffff;
+    --surface-2: #eef3ee;
+    --ink: #13201b;
+    --ink-dim: #45564e;
+    --ink-faint: #6b7c74;
+    --line: #d8e2da;
+    --accent: #147a54;
+    --accent-soft: #e2f3ea;
+    --blue: #1b5f8c;
+    --blue-soft: #e4f1fb;
+    --radius: 14px;
+    --shadow: 0 10px 30px rgba(16, 40, 30, 0.07);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0b1210;
+      --surface: #121c18;
+      --surface-2: #182620;
+      --ink: #e8f1ec;
+      --ink-dim: #b5c6bd;
+      --ink-faint: #8ba095;
+      --line: #24352d;
+      --accent: #5be3a6;
+      --accent-soft: #173126;
+      --blue: #8cc7f2;
+      --blue-soft: #122838;
+      --shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+    }
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
+    font-size: 16px;
+    line-height: 1.65;
+  }
+  a { color: var(--accent); }
+  code, kbd {
+    font-family: ui-monospace, "Cascadia Mono", Consolas, "Liberation Mono", monospace;
+    font-size: 0.88em;
+    background: var(--surface-2);
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    padding: 1px 5px;
+    overflow-wrap: anywhere;
+  }
+  .skip-link {
+    position: absolute;
+    left: 12px;
+    top: -48px;
+    z-index: 20;
+    background: var(--surface);
+    color: var(--ink);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 8px 12px;
+  }
+  .skip-link:focus { top: 12px; }
+  .wrap { max-width: 1220px; margin: 0 auto; padding: 0 24px; }
+  .hero {
+    background:
+      radial-gradient(900px 420px at 88% -10%, rgba(91, 227, 166, 0.2), transparent 65%),
+      linear-gradient(180deg, var(--surface), var(--bg));
+    border-bottom: 1px solid var(--line);
+    padding: 46px 0 38px;
+  }
+  .eyebrow {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    margin: 0 0 12px;
+    padding: 5px 11px;
+    border-radius: 999px;
+    border: 1px solid var(--line);
+    background: var(--surface);
+    color: var(--ink-dim);
+    font-size: 12.5px;
+    font-weight: 650;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+  }
+  .eyebrow::before {
+    content: "";
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    background: var(--accent);
+  }
+  h1 {
+    margin: 0;
+    max-width: 820px;
+    font-size: clamp(30px, 5vw, 46px);
+    line-height: 1.12;
+    letter-spacing: -0.025em;
+  }
+  .lead {
+    max-width: 780px;
+    margin: 16px 0 0;
+    color: var(--ink-dim);
+    font-size: 18px;
+  }
+  .hero-note {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 14px;
+    margin: 18px 0 0;
+    padding: 0;
+    list-style: none;
+    color: var(--ink-faint);
+    font-size: 13.5px;
+  }
+  .hero-note li { display: inline-flex; align-items: center; gap: 7px; }
+  .hero-note li::before { content: "✓"; color: var(--accent); font-weight: 700; }
+  .layout {
+    display: grid;
+    grid-template-columns: 262px minmax(0, 1fr);
+    gap: 34px;
+    align-items: start;
+    padding-top: 30px;
+    padding-bottom: 70px;
+  }
+  .toc {
+    position: sticky;
+    top: 16px;
+    max-height: calc(100vh - 32px);
+    overflow: auto;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow);
+    padding: 16px 14px;
+    font-size: 14px;
+  }
+  .toc h2 {
+    margin: 0 0 8px;
+    padding: 0 8px;
+    font-size: 12px;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--ink-faint);
+  }
+  .toc ol { margin: 0; padding: 0; list-style: none; }
+  .toc li + li { margin-top: 2px; }
+  .toc a {
+    display: block;
+    padding: 6px 8px;
+    border-radius: 8px;
+    color: var(--ink-dim);
+    text-decoration: none;
+  }
+  .toc a:hover, .toc a:focus-visible {
+    background: var(--surface-2);
+    color: var(--ink);
+  }
+  main { min-width: 0; }
+  section {
+    scroll-margin-top: 16px;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow);
+    padding: 26px 28px;
+    margin-bottom: 22px;
+  }
+  section > h2 {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin: 0 0 6px;
+    font-size: 25px;
+    line-height: 1.2;
+    letter-spacing: -0.02em;
+  }
+  .section-num {
+    display: inline-grid;
+    place-items: center;
+    flex: none;
+    width: 34px;
+    height: 34px;
+    border-radius: 10px;
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-size: 16px;
+    font-weight: 750;
+  }
+  .section-lead { margin: 0 0 18px; color: var(--ink-dim); }
+  h3 {
+    margin: 22px 0 8px;
+    font-size: 18px;
+    line-height: 1.3;
+    letter-spacing: -0.01em;
+  }
+  h4 { margin: 16px 0 6px; font-size: 15.5px; }
+  p { margin: 0 0 10px; }
+  ul, ol { margin: 0 0 12px; padding-left: 22px; }
+  li { margin: 4px 0; }
+  .cards {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+    gap: 12px;
+    margin: 14px 0 18px;
+  }
+  .card {
+    background: var(--surface-2);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    padding: 14px 16px;
+  }
+  .card h4 { margin: 0 0 5px; font-size: 15.5px; }
+  .card p { margin: 0; color: var(--ink-dim); font-size: 14.5px; }
+  .card ul { margin: 6px 0 0; padding-left: 18px; color: var(--ink-dim); font-size: 14.2px; }
+  .card li { margin: 3px 0; }
+  .tag {
+    display: inline-block;
+    margin-left: 6px;
+    padding: 1px 7px;
+    border-radius: 999px;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    color: var(--ink-faint);
+    font-size: 11.5px;
+    font-weight: 650;
+    white-space: nowrap;
+  }
+  .callout {
+    display: flex;
+    gap: 10px;
+    margin: 14px 0;
+    padding: 12px 14px;
+    border-radius: 12px;
+    border: 1px solid var(--line);
+    background: var(--surface-2);
+    color: var(--ink-dim);
+    font-size: 14.5px;
+  }
+  .callout strong { color: var(--ink); }
+  .callout::before { content: "i"; flex: none; display: grid; place-items: center; width: 21px; height: 21px; border-radius: 50%; background: var(--blue-soft); color: var(--blue); font-weight: 800; font-size: 13px; margin-top: 2px; }
+  .table-wrap { overflow-x: auto; margin: 12px 0 16px; }
+  table { width: 100%; border-collapse: collapse; font-size: 14.5px; }
+  th, td { text-align: left; vertical-align: top; padding: 9px 11px; border-bottom: 1px solid var(--line); }
+  th { background: var(--surface-2); color: var(--ink-dim); font-size: 12.5px; letter-spacing: 0.04em; text-transform: uppercase; }
+  tr:last-child td { border-bottom: 0; }
+  .steps { counter-reset: step; list-style: none; padding: 0; margin: 10px 0 16px; }
+  .steps li { position: relative; padding: 0 0 12px 40px; margin: 0; }
+  .steps li::before {
+    counter-increment: step;
+    content: counter(step);
+    position: absolute;
+    left: 0;
+    top: 0;
+    display: grid;
+    place-items: center;
+    width: 26px;
+    height: 26px;
+    border-radius: 50%;
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-weight: 750;
+    font-size: 13px;
+  }
+  .steps li b { display: block; }
+  .steps li span { color: var(--ink-dim); font-size: 14.5px; }
+  pre {
+    margin: 10px 0 16px;
+    padding: 13px 15px;
+    overflow-x: auto;
+    border-radius: 12px;
+    border: 1px solid var(--line);
+    background: var(--surface-2);
+    font-size: 13px;
+    line-height: 1.55;
+  }
+  pre code { border: 0; background: none; padding: 0; }
+  .footer {
+    border-top: 1px solid var(--line);
+    padding: 22px 0 34px;
+    color: var(--ink-faint);
+    font-size: 13px;
+    text-align: center;
+  }
+  @media (max-width: 960px) {
+    .layout { display: block; padding-top: 20px; }
+    .toc { position: static; max-height: none; margin-bottom: 20px; }
+    .toc ol { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 2px; }
+  }
+  @media (max-width: 620px) {
+    body { font-size: 15.5px; }
+    .wrap { padding: 0 14px; }
+    .hero { padding: 30px 0 26px; }
+    section { padding: 20px 16px; }
+    section > h2 { font-size: 21px; }
+  }
+  @media print {
+    :root { --bg: #fff; --surface: #fff; --surface-2: #f4f4f4; --ink: #000; --ink-dim: #222; --ink-faint: #444; --line: #bbb; --accent: #0b5c3d; --accent-soft: #eef7f1; --shadow: none; }
+    body { background: #fff; color: #000; font-size: 11pt; }
+    .hero { padding: 0 0 14px; border-bottom: 2px solid #000; background: none; }
+    .layout { display: block; padding: 14px 0 0; }
+    .toc { position: static; max-height: none; box-shadow: none; border: 0; padding: 0; margin-bottom: 14px; }
+    .toc a { padding: 2px 0; color: #000; }
+    .toc ol { columns: 2; }
+    section { border: 0; box-shadow: none; padding: 0; margin: 0 0 16px; break-inside: auto; }
+    h2, h3, h4 { break-after: avoid; }
+    .card, .callout, table, pre, .steps li { break-inside: avoid; }
+    .skip-link, .hero-note { display: none; }
+    a { color: #000; text-decoration: none; }
+  }
+</style>
+</head>
+<body>
+<a class="skip-link" href="#inhalt">Zum Inhalt springen</a>
+
+<header class="hero">
+  <div class="wrap">
+    <p class="eyebrow">TEC Station · Erklärung</p>
+    <h1>Alle Tools und Funktionen verständlich erklärt</h1>
+    <p class="lead">TEC Station ist die lokale Anwendung für Inventar, Ausleihe, 3D-Druck, Support und Schultechnik. Diese Seite führt durch alle Bereiche und erklärt, was sie tun, für wen sie gedacht sind und wie sie zusammenspielen.</p>
+    <ul class="hero-note">
+      <li>Eigenständige HTML-Seite ohne JavaScript</li>
+      <li>Als Erweiterung in TEC Station nutzbar</li>
+      <li>Auch extern hostbar oder direkt im Browser</li>
+    </ul>
+  </div>
+</header>
+
+<div class="layout wrap">
+  <nav class="toc" aria-label="Inhalt">
+    <h2>Inhalt</h2>
+    <ol>
+      <li><a href="#grundlagen">Grundlagen, Anmeldung &amp; Rechte</a></li>
+      <li><a href="#arbeitsbereich">Arbeitsbereich</a></li>
+      <li><a href="#ausstattung">Ausstattung &amp; Ausleihe</a></li>
+      <li><a href="#support">Support &amp; Hilfe</a></li>
+      <li><a href="#gebaeude">Gebäude, Netzwerk &amp; Auswertungen</a></li>
+      <li><a href="#erweiterungen">Erweiterungen im Überblick</a></li>
+      <li><a href="#verwaltung">Verwaltung &amp; Betrieb</a></li>
+      <li><a href="#ablaeufe">Typische Abläufe</a></li>
+      <li><a href="#einbinden">Einbinden &amp; extern hosten</a></li>
+    </ol>
+  </nav>
+
+  <main id="inhalt">
+
+    <section id="grundlagen">
+      <h2><span class="section-num">1</span> Grundlagen, Anmeldung &amp; Rechte</h2>
+      <p class="section-lead">Was TEC Station ist, wie man sich anmeldet und warum nicht alle Menschen dasselbe sehen.</p>
+
+      <h3>Was TEC Station ist</h3>
+      <p>TEC Station ist eine webbasierte Anwendung, die auf einem Computer im Schulnetz läuft. Die Daten liegen in einer lokalen SQLite-Datenbank auf diesem Rechner. Es gibt kein Cloud-Konto, keinen externen KI-Dienst und keine Telemetrie. Der Browser ist die Oberfläche; weitere Geräte im Schulnetz öffnen dieselbe Adresse. Typische Bereiche sind das Arbeitsverzeichnis der Ausstattung, die Ausleihe im TEC-Bereich, Support-Tickets, 3D-Druck, Raum- und Netzwerkübersicht sowie die Verwaltung von Konten und Rechten.</p>
+
+      <h3>Anmeldung und Konto</h3>
+      <div class="cards">
+        <div class="card">
+          <h4>Passwortanmeldung</h4>
+          <p>Anmeldung mit Benutzername und Passwort. Von der Administration neu angelegte Konten und Konten nach einem Passwort-Reset erhalten ein Einmalpasswort; beim ersten Anmelden wird es durch ein neues Passwort ersetzt – dabei wird nur das neue Passwort zweimal eingegeben, nicht das Einmalpasswort erneut.</p>
+        </div>
+        <div class="card">
+          <h4>Fingerabdruck / Passkey</h4>
+          <p>Für Konten der Administration und des Ausleihteams kann – wo das Gerät es unterstützt – die Anmeldung per Fingerabdruck, Windows Hello oder Touch ID eingerichtet werden. Das ersetzt die Passworteingabe auf diesem Gerät und verbindet Besitz und Bestätigung in einem Schritt.</p>
+        </div>
+        <div class="card">
+          <h4>Zwei-Faktor-Authentifizierung</h4>
+          <p>Mit einer Authenticator-App wird ein zeitbasierter Code zusätzlich zum Passwort verlangt. Beim Einrichten entstehen einmalige Wiederherstellungscodes; sie ersetzen den App-Code, wenn das Gerät fehlt. Falsche Codes werden begrenzt, damit niemand Codes durchprobieren kann.</p>
+        </div>
+        <div class="card">
+          <h4>Konto &amp; Sicherheit</h4>
+          <p>Über das Profilbild oben rechts öffnet sich das Kontomenü. Dort lassen sich Profil, Profilbild, Passwort, Zwei-Faktor-Authentifizierung, Fingerabdruck, aktive Sitzungen und die automatische Abmeldung verwalten. Das eigene Profilbild lässt sich direkt per Klick auf das Profilbild ändern.</p>
+        </div>
+      </div>
+      <p>Die Ersteinrichtung fragt Schulname, Zeitzone und das erste Administratorkonto ab. Optional kann ein realistischer Demo-Datensatz mit Geräten, Räumen, Ausleihen, Tickets, Druckaufträgen und Netzwerkmessungen geladen werden. Die 66 Räume des Schulzentrums Lintorf sind Grunddaten und bleiben auch beim Entfernen der Demodaten erhalten.</p>
+
+      <h3>Rollen</h3>
+      <p>Jedes Konto hat eine Rolle. Rollen sind echte Berechtigungsrollen: Ihre Rechte werden zentral gespeichert und Änderungen gelten sofort für alle Personen der Rolle.</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Rolle</th><th>Typische Aufgaben</th></tr></thead>
+          <tbody>
+            <tr><td><b>Administration</b></td><td>Alle Rechte, Benutzerverwaltung, Einstellungen, Erweiterungen, Diagnose, Systemcheck, Auswertungen, Datensicherung und Updates.</td></tr>
+            <tr><td><b>Ausleihteam / AG</b></td><td>Inventar pflegen, Reservierungen bearbeiten, Ausleihe an der Theke und im Kiosk abwickeln, Tickets bearbeiten, Druckaufträge betreuen, Räume und Netzwerkmonitoring pflegen, Dienstplan, Nachweise und Bestellungen verwalten.</td></tr>
+            <tr><td><b>Lehrkraft</b></td><td>Übersicht mit persönlicher Tagesübersicht, eigene Ausleihen, Kalender, Hilfe-Center und Räume &amp; Plan. Veranstaltungen und 3D-Druck sind Erweiterungen und erst nach Freigabe des jeweiligen Erweiterungsrechts sichtbar; Aufgaben nur, wenn zusätzlich <code>tasks.view</code> vergeben ist. Die Ausstattungsseiten (Inventar, Reservieren, Ausleihtheke, Scan, Reparaturen) sind für Lehrkräfte ausgeblendet.</td></tr>
+            <tr><td><b>Schüler/in</b></td><td>Grundrechte zum Ansehen des Inventars, eigene Ausleihen, 3D-Druck, Veranstaltungen, eigene Tickets und Aufgaben. Erweiterungen wie 3D-Druck und Veranstaltungen erscheinen zusätzlich erst nach Freigabe ihres Erweiterungsrechts; weitere Seiten folgen den vergebenen Rechten.</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>Rechte, Gruppen und Verbote</h3>
+      <ul>
+        <li><b>Rollenrechte:</b> Grundausstattung einer Rolle, zentral unter <b>Rollenrechte</b> bearbeitbar. Passende Erweiterungsrechte werden als Vorschlag angezeigt und können für die ganze Rolle übernommen werden.</li>
+        <li><b>Berechtigungsgruppen (Vorlagen):</b> Mehrere Rechte gebündelt, z. B. für eine Arbeitsgruppe. Eine Person kann mehreren Gruppen gleichzeitig angehören. Die Rechte aller Gruppen werden live zusammengeführt; eine Änderung an der Gruppe wirkt sofort für alle Mitglieder.</li>
+        <li><b>Eigene Rechte:</b> Zusätzlich zur Rolle und zu den Gruppen können einzelne Rechte pro Person extra gesetzt werden.</li>
+        <li><b>Ausdrückliche Verbote:</b> Ein Recht kann für eine Person gezielt verweigert werden – auch wenn Rolle oder Gruppe es gewähren. Verbote haben Vorrang.</li>
+        <li><b>Erweiterungsrechte:</b> Jede Erweiterung besitzt ein eigenes Recht <code>plugin.&lt;id&gt;.use</code>. Es ist standardmäßig nur für die Administration aktiv und wird in der Gruppe <b>Erweiterungen</b> für weitere Konten freigegeben. Zusätzlich gilt die im Manifest genannte Kernberechtigung, sofern sie nicht <code>authenticated</code> ist.</li>
+      </ul>
+      <div class="callout"><div>Welche Menüpunkte und Schaltflächen sichtbar sind, hängt von Rolle und Rechten ab. Fehlt ein Bereich, liegt das meist an einer fehlenden Berechtigung – die Administration kann sie unter <b>Benutzer &amp; Berechtigungen</b> vergeben. Wird ein Konto deaktiviert oder seine Rolle geändert, enden alle seine Sitzungen sofort.</div></div>
+
+      <h3>Navigation, Suche und Benachrichtigungen</h3>
+      <div class="cards">
+        <div class="card">
+          <h4>Seitenleiste</h4>
+          <p>Die Navigation ist in Gruppen gegliedert: Arbeitsbereich, Ausstattung, Support, Gebäude, Erweiterungen und Administration. Einträge erscheinen nur, wenn Rolle und Rechte sie erlauben. Die Seitenleiste lässt sich einklappen; auf schmalen Bildschirmen öffnet ein Menüknopf die Navigation.</p>
+        </div>
+        <div class="card">
+          <h4>Globale Suche</h4>
+          <p>Der Suchknopf oben oder <kbd>Ctrl</kbd> + <kbd>K</kbd> durchsucht Geräte, Tickets, Räume (mit <code>members.view</code>), Hilfeartikel, Veranstaltungen und Aufgaben.</p>
+        </div>
+        <div class="card">
+          <h4>Benachrichtigungen</h4>
+          <p>Die Klingel oben rechts öffnet eine Leiste mit neuen Hinweisen. Beim Öffnen gelten alle als gelesen; einzelne Einträge lassen sich auch einzeln als erledigt markieren. Hinweise können direkt zum zugehörigen Vorgang führen.</p>
+        </div>
+        <div class="card">
+          <h4>Verbindungsanzeige</h4>
+          <p>Ein Punkt oben zeigt die Serververbindung. Fällt der Server kurz aus, erscheint ein Hinweis mit <b>Erneut versuchen</b>; die Anwendung verbindet sich automatisch wieder.</p>
+        </div>
+      </div>
+
+      <h3>Kalender und Kalender-Abo</h3>
+      <p>Der Verfügbarkeitskalender zeigt Reservierungen, Ausleihen, Veranstaltungen und den Stundenplan in Tag-, Wochen- oder Monatsansicht. Das TEC-Team sieht alle Vorgänge, Lehrkräfte die eigenen sowie Schulveranstaltungen. Eigene Termine (z. B. Ausleihen und Dienste) lassen sich über <b>Abonnieren</b> als Kalender-Abo einrichten oder als ICS-Datei herunterladen.</p>
+    </section>
+
+    <section id="arbeitsbereich">
+      <h2><span class="section-num">2</span> Arbeitsbereich</h2>
+      <p class="section-lead">Die persönlichen Startseiten: Übersicht, Mein Tag, eigene Ausleihen, Kalender und Aufgaben.</p>
+
+      <h3>Übersicht (Dashboard)</h3>
+      <p>Die Übersicht ist die Startseite nach der Anmeldung. Sie zeigt eine kompakte Schnellstart-Reihe (z. B. reservieren, Problem melden, 3D-Druck starten, Hilfe-Center), wichtige Kennzahlen, Karten zu Ausleihen und zum laufenden Zeitraum sowie einklappbare Übersichten zu Betrieb und Support. Eine kurze Einführung lässt sich direkt öffnen. Inhalte passen sich der Rolle an: Lehrkräfte sehen hier auch ihre persönliche Tagesübersicht, das TEC-Team sieht zusätzlich Systemstatus, überfällige Ausleihen und offene Reparaturen.</p>
+
+      <h3>Mein Tag</h3>
+      <p>Mein Tag bündelt die persönlichen Aufgaben des Tages: fällige und überfällige Aufgaben (mit <code>tasks.view</code>), eigene Ausleihen mit Abhol- und Rückgabestatus, Veranstaltungen mit offenen Aufgaben, 3D-Druckaufträge und Benachrichtigungen. Für Lehrkräfte ist dieser Bereich in die Übersicht integriert und erscheint nicht als eigener Menüpunkt.</p>
+
+      <h3>Meine Ausleihen</h3>
+      <p>Zeigt die eigenen Anfragen und Ausleihen mit Status (angefragt, genehmigt, ausgeliehen, überfällig) und Details wie Code, Geräte, Zeitraum, Raum und Zweck. Über den Kalender lässt sich prüfen, wann Geräte frei sind.</p>
+
+      <h3>Aufgaben und Projekte</h3>
+      <p>Aufgaben lassen sich in Projekten organisieren. Die Aufgabenseite bietet mehrere Ansichten: <b>Board</b> (Kanban mit Spalten und WIP-Limit), <b>Backlog</b>, <b>Sprints</b>, <b>Kalender</b> und <b>Statistik</b>. Aufgaben haben Titel, Beschreibung, Status, Priorität, Fälligkeit, Zuständigkeit, Labels, Projekt und optional eine Zeiterfassung. Projekte können öffentlich oder nur für Mitglieder sichtbar sein; Fortschritt und überfällige Aufgaben werden angezeigt. Filter und gespeicherte Ansichten helfen, den Überblick zu behalten. Aufgaben aus Veranstaltungen erscheinen zusätzlich in der Veranstaltung. Der Zugriff hängt an <code>tasks.view</code>; Bearbeiten braucht <code>tasks.manage</code>.</p>
+    </section>
+
+    <section id="ausstattung">
+      <h2><span class="section-num">3</span> Ausstattung &amp; Ausleihe</h2>
+      <p class="section-lead">Inventar, Standorte, Verbrauchsmaterial, Inventuren, Reparaturen, Reservierungen, Ausleihtheke und Kiosk. Diese Bereiche sehen TEC-Team und Administration; für Lehrkräfte sind sie ausgeblendet.</p>
+
+      <h3>Inventar</h3>
+      <p>Das Inventar verwaltet Geräte, Sets (Kits), Verbrauchsmaterial, Inventuren und Reparaturen in Reitern:</p>
+      <div class="cards">
+        <div class="card">
+          <h4>Geräte</h4>
+          <p>Jedes Gerät hat Inventarnummer, Name, Kategorie, Status und Zustand sowie einen Lagerort aus Gebäude, Raum, Schrank und Regal. Barcodes, QR-Codes und NFC-Kennungen verbinden Gerät und Scan. Geräte lassen sich mit Zubehör und Sets bündeln, über Pflichtfelder in klaren Abschnitten anlegen und mit Etiketten versehen.</p>
+        </div>
+        <div class="card">
+          <h4>Lagerortkarte</h4>
+          <p>Visuelle Übersicht der Schränke und Regale. Sie zeigt, wo Geräte stehen, und unterstützt beim Ein- und Ausräumen.</p>
+        </div>
+        <div class="card">
+          <h4>Verbrauchsmaterial</h4>
+          <p>Bestände mit Einheit, Mindestbestand, Lieferant und Lagerort. Bestandsänderungen werden mit Grund gebucht; unterschreitet ein Artikel den Mindestbestand, erscheint er als Nachbestellvorschlag.</p>
+        </div>
+        <div class="card">
+          <h4>Inventuren</h4>
+          <p>Inventur starten, erwartete und gefundene Geräte vergleichen und fehlende oder zusätzliche Geräte erkennen. Der mobile Scan unterstützt das Erfassen direkt im Raum.</p>
+        </div>
+        <div class="card">
+          <h4>Reparaturen</h4>
+          <p>Schadensmeldung mit Fotos, Aufnahmeformular, Reparaturverlauf und Zustandsdokumentation. Reparaturen lassen sich am Gerät und in einer eigenen Liste verfolgen.</p>
+        </div>
+        <div class="card">
+          <h4>Nachweispflichten am Gerät</h4>
+          <p>Für Geräte kann festgelegt werden, ob ein Geräteführerschein oder eine Einweisung nötig ist. Beim Ausgeben zeigt die Anwendung einen Hinweis, wenn der Nachweis fehlt – das blockiert die Ausgabe nicht.</p>
+        </div>
+      </div>
+      <p>Personen- und Geräteauswahlen sind suchbare Eingabefelder: Namen oder Nummern eintippen, passende Treffer anklicken. Räume sind ebenfalls als Combobox mit freier Eingabe und Treffervorschlägen umgesetzt, z. B. in Reservierung, Tickets, Ausleihtheke, Kiosk und Veranstaltungen.</p>
+
+      <h3>Mobiler Scan</h3>
+      <p>Optimiert für Tablet und Handy. Mit Handscanner, Tastatur oder Kamera werden Inventarnummer, Barcode oder NFC-Tag erfasst. Der Modus <b>Inventur</b> bucht Funde in eine laufende Inventur, <b>Ausleihe</b> zeigt sofort, ob ein Gerät verfügbar, ausgeliehen oder reserviert ist, und <b>Gerät suchen</b> öffnet das gefundene Gerät. Rückgaben und Ausgaben werden an der Ausleihtheke abgeschlossen.</p>
+
+      <h3>Reservieren (Medien buchen)</h3>
+      <p>Im Katalog werden Geräte und Sets für einen Zeitraum gesucht und angefragt. Zeitraum und Raum werden zuerst gewählt: Datum, Schulstunde (direkt auswählbar) oder freie Zeit- und Dauerwahl, dazu eine Raum-Combobox. Freie Geräte, Konflikte mit bestehenden Reservierungen und passende Empfehlungen erscheinen sofort. Sets (Kits) lassen sich auswählen und wieder entfernen. Eine Anfrage geht an das TEC-Team und erscheint unter <b>Meine Ausleihen</b>.</p>
+
+      <h3>Ausleihtheke</h3>
+      <p>Die zentrale Arbeitsseite des TEC-Teams mit den Reitern <b>Anfragen</b>, <b>Abholungen</b>, <b>Rückgaben</b>, <b>Überfällig</b>, <b>Alle offen</b> und <b>Verlauf</b>:</p>
+      <ul>
+        <li><b>Genehmigen und Ablehnen:</b> Anfragen werden geprüft und freigegeben oder abgelehnt.</li>
+        <li><b>Ausgeben:</b> Geräte per Scan bestätigen, Zustand prüfen und die Übergabe von der Lehrkraft unterschreiben lassen. Die Unterschrift bestätigt nur den Vorgang und wird nicht gespeichert; leere Unterschriften werden abgelehnt. Die Ausgabe ist auf die konfigurierten Pausenfenster begrenzt; mit dem Recht <code>lending.override_break</code> kann das Team mit Begründung außerhalb der Pausen ausgeben. Die Ausnahme wird protokolliert.</li>
+        <li><b>Rückgabe:</b> Nur das TEC-Team nimmt zurück. Zustand dokumentieren; bei Schäden direkt eine Meldung mit Fotos anlegen.</li>
+        <li><b>Überfällige Ausleihen:</b> Arbeitsliste gruppiert nach Lehrkraft mit Fälligkeit und Tagen Verzug; Erinnerungen und Eskalation laufen automatisch.</li>
+        <li><b>Beleg und Details:</b> Bei Abholung, Ausgabe und Rückgabe kann ein Beleg gedruckt werden. Nach der Bestätigung öffnet <b>Details öffnen</b> in der Benachrichtigung oben rechts alle Angaben erneut.</li>
+      </ul>
+
+      <h3>Ausleihkiosk</h3>
+      <p>Der Kiosk läuft im Vollbild auf einem festen Gerät im TEC-Bereich. Das TEC-Team sperrt ihn mit dem eigenen Passwort; der Sperrbildschirm zeigt immer das angemeldete Konto, damit niemand das falsche Passwort eingibt. Er bietet nur <b>Entsperren</b> und <b>Abmelden</b>. Offene Anfragen lassen sich direkt im Kiosk mit Details öffnen, genehmigen oder ablehnen. Abholung, Ausgabe und Rückgabe funktionieren wie an der Theke inklusive Belegdruck. Ein Bereich <b>Letzter Vorgang</b> hält die letzte Ausgabe oder Rückgabe je Konto erreichbar – auch nach einem Neuladen oder erneutem Öffnen des Kioskfensters.</p>
+    </section>
+
+    <section id="support">
+      <h2><span class="section-num">4</span> Support &amp; Hilfe</h2>
+      <p class="section-lead">Probleme melden, Bearbeitung verfolgen und Antworten in der Wissensbasis finden.</p>
+
+      <h3>Support-Tickets</h3>
+      <p>Ein Ticket beschreibt ein Problem oder eine Frage an das TEC-Team. Kategorien werden von der Administration aktiviert und können festlegen, ob ein Raum Pflicht ist oder ob automatisch ein Netzwerktest läuft. Tickets haben Priorität, Status, Zuständigkeit, Fristen (SLA) und eine Eskalation, wenn Fristen zu laufen drohen. Dazu kommen Kommentare, Anhänge und Fotos, eine Druckansicht sowie bei Netzwerk-Kategorien Messwerte zu WLAN-Geschwindigkeit und Ping. Das Team sieht eine Arbeitslast-Ansicht nach Person mit überfälligen Tickets zuerst. Der Zugriff auf eigene Tickets hängt an <code>tickets.view</code>, der Zugriff auf alle an <code>tickets.view_all</code>, Bearbeiten an <code>tickets.manage</code>. Vorlagen erleichtern das Ausfüllen wiederkehrender Meldungen.</p>
+
+      <h3>Hilfe-Center (Wissensbasis)</h3>
+      <p>Veröffentlichte Hilfeartikel lassen sich durchsuchen und nach Kategorien, Schlagwörtern und Gerätekategorie filtern. Artikel können Markdown-Formatierung, Tabellen, Links und eingebettete Videos (YouTube oder Vimeo) enthalten. Mit <code>kb.manage</code> lassen sich Artikel anlegen, bearbeiten, veröffentlichen oder ausblenden und löschen. Die Wissensbasis ist unabhängig von der Erklärungsseite: Hier stehen schulspezifische Anleitungen, dort ein allgemeiner Überblick über alle Funktionen.</p>
+    </section>
+
+    <section id="gebaeude">
+      <h2><span class="section-num">5</span> Gebäude, Netzwerk &amp; Auswertungen</h2>
+      <p class="section-lead">Räume und Etagenpläne, WLAN-Qualität, Hinweise des Systems, Verwaltungsauswertungen und die Wandanzeige.</p>
+
+      <h3>Räume &amp; Plan</h3>
+      <p>Die Raumsuche berücksichtigt Name, Raumnummer, Gebäude und Etage. Räume enthalten Raumnummer, Gebäude, Etage, Ausstattung, Anschlüsse, Notizen und Verknüpfungen zu Geräten, Tickets, Reparaturen und Ausleihen. Ein Raum-QR-Code öffnet den Raum direkt; aus der Raumseite lässt sich ein Ticket mit Raumbezug anlegen. Die WLAN-Qualität wird als Punktwert mit Ursachen und Messverlauf angezeigt.</p>
+      <p>Der Gebäudeplan zeigt die Etagen EG, 1. OG, 2. OG und 3. OG mit Raumnummern, Markierungen, WLAN-Wertung und Ausfallanzeigen. Zoom, Vollbild und Druck sind integriert. Positionsmarkierungen und Planbilder dürfen nur von der Administration bearbeitet oder ersetzt werden; das TEC-Team pflegt die Raumdaten. Räume lassen sich archivieren und wiederherstellen; Grundschulräume werden beim Löschen archiviert statt entfernt.</p>
+
+      <h3>Netzwerk (Erweiterung <code>network-diagnostics</code>)</h3>
+      <p>Die Seite zeigt aktive Ausfälle, Raumqualität, Handlungsbedarf, den Messverlauf und die letzte Messung. Der Scheduler führt in konfigurierten Abständen Proben aus, Messwerte lassen sich auch manuell in einem Raum starten. Schwellen und Ziele werden in den Überwachungseinstellungen gepflegt. Erforderlich ist <code>monitoring.view</code>.</p>
+
+      <h3>Auswertungen (nur Administration)</h3>
+      <p>Die Auswertungsseite fasst Kennzahlen in Diagrammen und Listen zusammen: Ausleihaktivität im Zeitverlauf, Ausleihen nach Kategorie, meistausgeliehene Geräte, Raumnutzung, aktivste Lehrkräfte, Supportvolumen, Ticketkategorien und Ticket-Räume, Netzwerkqualität nach Raum, Druckaufträge im Zeitverlauf und Materialverteilung beim 3D-Druck.</p>
+
+      <h3>Hinweise (Automatisierung &amp; Hinweise)</h3>
+      <p>Das System prüft Inventar, Ausleihe, Support und Netzwerk mit festen Regeln und schlägt konkrete nächste Schritte vor. Die Hinweise sind in <b>Kritisch</b>, <b>Warnung</b>, <b>Vorschlag</b> und <b>Gesund</b> eingeteilt, nennen Kennwerte und verlinken direkt zur passenden Aktion. Es werden keine Daten an externe Dienste gesendet. Erforderlich ist <code>insights.view</code>.</p>
+
+      <h3>Wandanzeige</h3>
+      <p>Unter <code>#/wall</code> läuft eine Vollbild-Anzeige für einen Bildschirm im TEC-Bereich. Sie zeigt Uhrzeit, aktuelle Schulstunde, Netzwerkbewertung, aktive Ausleihen, Tickets und Druckaufträge sowie fällige Rückgaben, aktuelle Druckaufträge und kritische Hinweise. Sie aktualisiert sich live und braucht <code>monitoring.view</code>.</p>
+    </section>
+
+    <section id="erweiterungen">
+      <h2><span class="section-num">6</span> Erweiterungen im Überblick</h2>
+      <p class="section-lead">Erweiterungen sind Zusatzseiten und Zusatzfunktionen. Einige sind mitgeliefert, weitere lassen sich über GitHub installieren. Jede Erweiterung hat ein eigenes Recht und wird standardmäßig nur der Administration angezeigt.</p>
+
+      <div class="callout"><div><strong>Erweiterungen verwalten:</strong> Unter <b>Administration → Einstellungen → Erweiterungen</b> lassen sich Erweiterungen per GitHub-Link installieren, aktualisieren und entfernen. Jede aktive Erweiterung zeigt Quelle, Version, letzten Prüfstand und einen Link zur Dokumentation. Neue Releases werden automatisch gesucht und eingespielt; schlägt ein Update fehl, bleibt die bisherige Version aktiv. Die Kerndaten bleiben beim Entfernen einer Erweiterung erhalten.</div></div>
+
+      <div class="cards">
+        <div class="card">
+          <h4>3D-Druck <code>3d-print</code><span class="tag">prints.request</span></h4>
+          <p>Lehrkräfte laden STL-, OBJ-, 3MF- oder G-Code-Dateien hoch und sehen eine lokale Modellvorschau im Browser. Das Druckteam sortiert die Warteschlange, genehmigt, startet, pausiert, schließt ab, meldet Fehler und bucht die Abholung mit Abholcode. Filamentrollen, Verbrauch, Drucker, Wartungs- und Reinigungsintervalle sowie Heartbeat-Tokens für Drucker sind enthalten; Auswertungen und FAQ-Artikel ergänzen die Seite. Rechte: <code>prints.request</code>, <code>prints.manage</code>, <code>prints.configure</code>.</p>
+        </div>
+        <div class="card">
+          <h4>Veranstaltungen <code>events</code><span class="tag">events.view</span></h4>
+          <p>Planung von Schulveranstaltungen mit Aufgaben, Technik, Zeitplan, Personal, Material, Budget, Dokumenten, Protokoll und Nachbereitung. Vorlagen erleichtern wiederkehrende Formate. Veranstaltungen erscheinen im Kalender und im Dashboard; Bearbeiten und Verwalten braucht <code>events.manage</code>.</p>
+        </div>
+        <div class="card">
+          <h4>Passwörter <code>password-manager</code><span class="tag">passwords.view</span></h4>
+          <p>Verschlüsselte Zugangsdaten für Programme, Dienste und Netzwerkgeräte mit Kategorien und Suche. Passwörter und Notizen sind mit AES-256-GCM geschützt. Notizen werden erst nach Bestätigung des Kontopassworts und bei aktiver 2FA mit zweitem Faktor entsperrt. Jede Anzeige eines Passworts wird protokolliert und ist begrenzt; Listen und Benachrichtigungen enthalten niemals Passwörter. Zugriff auf fremde Einträge wird je Kategorie oder über Vollzugriffsrechte vergeben.</p>
+        </div>
+        <div class="card">
+          <h4>Nachweise <code>equipment-licenses</code><span class="tag">inventory.view</span></h4>
+          <p>Geräteführerscheine und Einweisungen je Person und Gerät: Ausstellungsdatum, optionales Ablaufdatum, Status (gültig, läuft bald ab, abgelaufen, widerrufen), Widerruf und Aufhebung, Schnellprüfung, Personenansicht, Statusfilter und Druckblätter. Beim Ausgeben warnt die Anwendung, wenn ein Nachweis fehlt. Bearbeiten braucht <code>inventory.manage</code>.</p>
+        </div>
+        <div class="card">
+          <h4>TEC-Dienstplan <code>duty-roster</code></h4>
+          <p>Wochenplan von Montag bis Sonntag mit „Heute im Dienst“, Eintragen von Diensten und Vertretungen. Vertretungen erhalten eine Benachrichtigung; eigene Dienste und Vertretungen erscheinen im Kalender-Abo. Sehen dürfen alle Angemeldeten, eintragen und ändern dürfen TEC-Team und Administration.</p>
+        </div>
+        <div class="card">
+          <h4>Schichtübergabe <code>shift-handover</code></h4>
+          <p>Gemeinsames Notizbuch für Hinweise an die nächste Schicht. Notizen können als <b>Wichtig</b> markiert, erledigt und wieder geöffnet werden. Eigene Notizen darf jede Person löschen, fremde nur das TEC-Team und die Administration. Sie ist klar von den Checklisten getrennt: Übergabe = Nachrichten, Checkliste = Aufgabenlisten.</p>
+        </div>
+        <div class="card">
+          <h4>Checklisten <code>checklists</code></h4>
+          <p>Wiederkehrende Abläufe zum Abhaken, z. B. Aufbau, Abbau, Ausleihe und Technik. Listen enthalten Punkte mit Fortschrittsbalken; Haken wirken sofort für alle. Listen lassen sich zurücksetzen und von der erstellenden Person oder dem TEC-Team gelöscht werden.</p>
+        </div>
+        <div class="card">
+          <h4>Nachbestellungen <code>consumable-orders</code><span class="tag">inventory.view</span></h4>
+          <p>Artikel unter Mindestbestand mit Liefervorschlag werden angezeigt. Bestellungen lassen sich anlegen, verfolgen und stornieren. <b>Geliefert buchen</b> erhöht den Bestand über die Inventar-Buchung und schließt die Bestellung ab. Zum Bestellen und Buchen braucht es <code>inventory.manage</code>.</p>
+        </div>
+        <div class="card">
+          <h4>Wartung &amp; Garantie <code>maintenance-board</code><span class="tag">inventory.view</span></h4>
+          <p>Kompakte Übersicht über fällige Wartungen, auslaufende Garantien, Ladebedarf und offene Reparaturen aus dem Inventar.</p>
+        </div>
+        <div class="card">
+          <h4>Tagesübersicht <code>today-overview</code></h4>
+          <p>Bündelt den heutigen Dienst, offene Übergaben, Nachweise mit Frist, offene Bestellungen und offene Checklisten mit direkten Links. Die Bereiche Nachweise und Bestellungen erscheinen nur mit <code>inventory.view</code>. Eine eigene, dauerhaft öffnbare Display-Seite unter <code>/plugins/today-overview/display</code> stellt die Übersicht als separate Seite bereit.</p>
+        </div>
+        <div class="card">
+          <h4>Baukasten <code>baukasten</code></h4>
+          <p>Oberfläche im Baukasten-Stil personalisieren: Akzentfarben, Hintergrund, Oberfläche, Textfarbe, Eckenradius, Schriftart, Schriftgröße, Dichte, Breite der Seitenleiste, Seitentitel, Hinweisleiste, Ausblenden von Navigationspunkten, bis zu acht eigene Links und eigenes CSS. Die Einstellungen gelten für alle Angemeldeten; bearbeiten dürfen sie nur Konten mit <code>settings.manage</code>. Export, Import und Zurücksetzen sind enthalten.</p>
+        </div>
+        <div class="card">
+          <h4>E-Mail &amp; schul.cloud <code>email-notify</code>, <code>stashcat</code></h4>
+          <p>Zusätzliche Benachrichtigungskanäle ab einer wählbaren Mindeststufe (Info, Erfolg, Warnung, kritisch). E-Mail versendet per SMTP mit StartTLS oder implizitem TLS an bis zu zehn Empfänger. schul.cloud (Stashcat) sendet in einen Kanal, optional verschlüsselt. Zugangsdaten stehen nur in Umgebungsvariablen des Servers; die Einstellungsseiten liegen unter <b>Benachrichtigungen</b> und bieten einen Testversand. Fehlgeschlagene Zustellungen wiederholt die Warteschlange bis zu dreimal.</p>
+        </div>
+        <div class="card">
+          <h4>Erklärung <code>erklaerung</code></h4>
+          <p>Diese Seite. Sie erklärt alle Bereiche in verständlicher Sprache und lässt sich sowohl als Erweiterung unter <b>Erweiterungen → Erklärung</b> öffnen als auch unabhängig von TEC Station auf einem Webserver betreiben.</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="verwaltung">
+      <h2><span class="section-num">7</span> Verwaltung &amp; Betrieb</h2>
+      <p class="section-lead">Konten, Rechte, Einstellungen, Protokoll, Diagnose, Sicherungen, Import, Updates und Datenschutz.</p>
+
+      <h3>Benutzer &amp; Berechtigungen</h3>
+      <ul>
+        <li><b>Konten:</b> Anlegen, bearbeiten, deaktivieren und in einer vollständigen Verwaltungsansicht öffnen. Dazu gehören Anzeigename, Benutzername, Rolle, Profilbild, Passwort-Reset mit Einmalpasswort, 2FA-Reset, Entsperren nach Fehlversuchen und das Beenden von Sitzungen. Mindestens eine aktive Administration muss erhalten bleiben.</li>
+        <li><b>Rechte pro Person:</b> Alle Rechte werden mit Rollenvorauswahl angezeigt. Rechte aus Rolle und Gruppen sind vorausgewählt; einzelne Rechte lassen sich zusätzlich erlauben oder ausdrücklich verweigern. Die Rechte-Vorschau im Formular zeigt die aktuelle Auswahl.</li>
+        <li><b>Gruppen &amp; Vorlagen:</b> Eigene Berechtigungsgruppen anlegen, bearbeiten, kopieren und löschen; Standardvorlagen sind schreibgeschützt. Mehrere Gruppen pro Person sind möglich. Löschen entfernt nur deren Zuordnungen; Rollen- und eigene Rechte bleiben erhalten.</li>
+        <li><b>Rollenrechte:</b> Rechte der vier Rollen zentral ändern, passende Erweiterungsrechte als Vorschlag übernehmen. Änderungen gelten sofort.</li>
+      </ul>
+
+      <h3>Einstellungen</h3>
+      <p>In der Oberfläche unter <b>Administration → Einstellungen</b> stehen vier Gruppen bereit: <b>Schule &amp; Kontakt</b>, <b>Erscheinungsbild</b> (Akzentfarben, Wandtitel, Logo), <b>Anmeldeseite</b> (Badge, Texte, bis zu sechs Feature-Karten, Layout) und <b>Sicherheit</b> (Passwortrichtlinie, Fingerabdruck, Sitzungs- und Kiosk-Zeitlimits, Sperre nach Fehlversuchen, 2FA-Pflicht für Rollen). Der Reiter <b>Erweiterungen</b> verwaltet die Erweiterungen.</p>
+      <p>Weitere Einstellungsgruppen werden bewusst nur auf dem Server per CLI geändert: Stundenplan, Ausleihe, Überwachung, 3D-Druck, Inventar, Aufbewahrung, Benachrichtigungen, Tickets und Räume. Dafür gibt es <code>bun run settings</code> (mit <code>list</code>, <code>show</code>, <code>export</code>, <code>set</code>, <code>reset</code>, <code>template</code>, <code>--dry-run</code>, <code>--yes</code>) und <code>bun run schedule</code> für den Stundenplan. Vor Änderungen an der Datenbank den Server stoppen.</p>
+      <pre><code>bun run settings -- --help
+bun run settings -- show notifications
+bun run settings -- set tickets --set first_response_minutes.high=90 --yes</code></pre>
+
+      <h3>Audit-Protokoll</h3>
+      <p>Das Protokoll zeichnet sicherheits- und betriebsrelevante Vorgänge auf: An- und Abmeldungen, fehlgeschlagene Anmeldungen, Benutzer- und Rechteänderungen, Ausleihen, Geräteänderungen, Ticket- und Druckereignisse, Einstellungen, Erweiterungsinstallationen, Importe und die Anzeige von Passwörtern. Einträge lassen sich filtern und mit dem Recht <code>export.data</code> als CSV exportieren.</p>
+
+      <h3>Diagnose &amp; Wartung (nur Administration)</h3>
+      <p>Technische Details für die Fehlersuche: Laufzeit, Datenbankgröße und -integrität, Journalmodus, WAL-Checkpoint, Vakuum und Optimierung, Aufräumen verwaister Uploads, Backup erstellen und prüfen, Scheduler-Zustand, Protokolle, Schema-Migrationen mit den letzten Pre-Migration-Schnappschüssen sowie das Laden und Entfernen von Demodaten. Ein Schnellüberblick oben verweist auf offene Punkte des Systemchecks.</p>
+
+      <h3>Systemcheck (nur Administration)</h3>
+      <p>Prüft Konfiguration und Betrieb in verständlichen Punkten mit Gesamtbewertung und Handlungsbedarf: z. B. Datenbank, Schlüssel, Backup-Passphrase, Aktualisierungen, Dienstbetrieb, Sicherheitseinstellungen und Speicher. Jeder Punkt nennt Status und eine kurze Erklärung.</p>
+
+      <h3>Datensicherung und Wiederherstellung</h3>
+      <p>Eine vollständige Sicherung besteht aus vier Teilen: Datenbank, passphrasegeschützte Schlüsseldatei, Manifest mit Prüfsummen und der Dateisammlung für Uploads (alte Sicherungen können noch Unterschriftsdateien enthalten). Neue Sicherungen werden automatisch rotiert. Die Wiederherstellung prüft Manifest, Datenbank, Schlüssel und Dateien und legt vorher eine Sicherheitskopie an. Der Schlüssel für Passwort-Einträge und 2FA-Geheimnisse liegt in <code>data/vault.key</code>; ohne passende Schlüsseldatei und Passphrase sind diese Daten nicht wiederherstellbar. Eine Schlüsselrotation mit <code>bun run rotate-key</code> verschlüsselt alle Werte neu. Vor Schema-Migrationen legt TEC Station geprüfte Schnappschüsse ab.</p>
+
+      <h3>CSV-Import (nur CLI)</h3>
+      <p>Benutzer, Räume, Geräte und Verbrauchsmaterial lassen sich auf dem Server per <code>bun run import</code> importieren. Der Import bietet Vorlagen, Vorschau mit <code>--dry-run</code>, Spaltenzuordnung, teilweisen Import und Rückgängigmachen eines Importlaufs. Der Server muss währenddessen gestoppt sein; vor größeren Importen eine Sicherung anlegen.</p>
+
+      <h3>Erweiterungen, Updates und Betrieb</h3>
+      <ul>
+        <li><b>Erweiterungen:</b> Installation und Aktualisierung per GitHub-Link im Panel oder mit <code>bun run plugins</code> bei gestopptem Server. Ein überwachter Plugin-Ordner kann abgelegte ZIP-Pakete automatisch prüfen und aktivieren.</li>
+        <li><b>Programm-Updates:</b> Signierte Release-Manifeste schützen vor manipulierten Paketen. Automatische Updates laufen nur unter dem Dienst-Wrapper <code>bun run service</code> im Wartungsfenster; manuell stehen <code>bun run update -- check</code>, <code>apply</code> und <code>rollback</code> bereit. Vor jedem Update entsteht eine vollständige Sicherung.</li>
+        <li><b>Betrieb:</b> Pro Datenverzeichnis darf nur ein Prozess laufen. Für verschlüsselten Zugriff aus dem Netz steht ein Reverse Proxy vor <code>127.0.0.1</code>; <code>/healthz</code> dient der Gesundheitsprüfung, <code>/metrics</code> liefert mit Token Betriebskennzahlen. Die Desktop-Station öffnet ein eigenes Chromium-Fenster für den Kiosk.</li>
+        <li><b>Datenschutz:</b> Alle Daten bleiben auf dem Schulrechner. Passwörter, 2FA-Geheimnisse und Schlüssel werden verschlüsselt gespeichert; Anhänge und Dateien sind nur über berechtigte Datensätze erreichbar.</li>
+      </ul>
+    </section>
+
+    <section id="ablaeufe">
+      <h2><span class="section-num">8</span> Typische Abläufe</h2>
+      <p class="section-lead">Kurze Schritt-für-Schritt-Beispiele für die häufigsten Aufgaben.</p>
+
+      <h3>Gerät ausleihen</h3>
+      <ol class="steps">
+        <li><b>Anfrage</b><span>Das TEC-Team stellt im Katalog eine Reservierung für Zeitraum und Raum zusammen; die Anfrage erscheint unter <b>Anfragen</b>.</span></li>
+        <li><b>Genehmigung</b><span>Das Team prüft die Anfrage, genehmigt sie oder lehnt sie mit Begründung ab.</span></li>
+        <li><b>Ausgabe</b><span>Bei der Abholung Gerät scannen, Zustand prüfen, Nachweispflichten beachten (Hinweis bei fehlendem Nachweis) und Übergabe unterschreiben lassen. Optional Beleg drucken.</span></li>
+        <li><b>Rückgabe</b><span>Das Team nimmt das Gerät zurück, dokumentiert den Zustand und schließt die Ausleihe ab. Bei Schäden direkt eine Reparaturmeldung anlegen.</span></li>
+      </ol>
+
+      <h3>Problem melden</h3>
+      <ol class="steps">
+        <li><b>Ticket anlegen</b><span>Unter <b>Support → Tickets</b> Kategorie wählen, Titel und Beschreibung ausfüllen, Raum und bei Bedarf Fotos ergänzen. Bei Netzwerk-Kategorien kann direkt ein Geschwindigkeits- und Ping-Test laufen.</span></li>
+        <li><b>Bearbeitung</b><span>Das TEC-Team übernimmt, kommentiert und ändert den Status; Fristen und Eskalationen achten auf offene Tickets.</span></li>
+        <li><b>Lösung</b><span>Ticket mit Kommentar abschließen. Antworten für wiederkehrende Fragen gehören ins Hilfe-Center.</span></li>
+      </ol>
+
+      <h3>3D-Druck starten</h3>
+      <ol class="steps">
+        <li><b>Einreichen</b><span>Auf der Seite 3D-Druck eine Modelldatei mit Titel, Filament, Schichthöhe, Füllgrad und Notiz hochladen. Die Modellvorschau prüft die Datei lokal im Browser.</span></li>
+        <li><b>Betreuung</b><span>Das Druckteam genehmigt, wählt Drucker und Filament, startet den Druck und pflegt Fortschritt, Pausen oder Fehler.</span></li>
+        <li><b>Abholung</b><span>Nach Abschluss erscheint der Auftrag als abholbereit; die Übergabe wird mit Abholcode gebucht.</span></li>
+      </ol>
+
+      <h3>Neues Gerät aufnehmen</h3>
+      <ol class="steps">
+        <li><b>Anlegen</b><span>Im Inventar <b>Gerät hinzufügen</b> öffnen, Pflichtfelder in den Abschnitten ausfüllen, Lagerort wählen und Nachweispflichten festlegen.</span></li>
+        <li><b>Kennzeichnen</b><span>Etikett mit Barcode/QR-Code drucken und anbringen; optional NFC-Kennung und Inventarnummer erfassen.</span></li>
+        <li><b>Prüfen</b><span>Gerät über den mobilen Scan oder die Suche finden und den Standort kontrollieren.</span></li>
+      </ol>
+
+      <h3>Neue Person und Rechte</h3>
+      <ol class="steps">
+        <li><b>Konto anlegen</b><span>Unter <b>Benutzer</b> Person mit Name, Benutzername und Rolle anlegen; das Einmalpasswort wird sicher übergeben.</span></li>
+        <li><b>Rechte vergeben</b><span>Passende Berechtigungsgruppen auswählen und/oder einzelne Rechte ergänzen. Ausdrückliche Verbote bleiben auch gegenüber Gruppen wirksam.</span></li>
+        <li><b>Erweiterungen freigeben</b><span>Für Erweiterungen das jeweilige Recht <code>plugin.&lt;id&gt;.use</code> in der Gruppe <b>Erweiterungen</b> setzen.</span></li>
+      </ol>
+    </section>
+
+    <section id="einbinden">
+      <h2><span class="section-num">9</span> Einbinden &amp; extern hosten</h2>
+      <p class="section-lead">Diese Erklärungsseite ist eine einzelne, vollständig eigenständige HTML-Datei.</p>
+      <ul>
+        <li><b>Eine Datei:</b> Alle Gestaltung liegt eingebettet in der Datei <code>erklaerung.html</code>. Es werden keine Schriften, Bilder, Skripte oder Dienste von außen geladen. Die Seite funktioniert daher auch ohne Netzwerk und ohne JavaScript.</li>
+        <li><b>Extern hosten:</b> <code>erklaerung.html</code> auf einen beliebigen Webserver kopieren (Intranet, Schulserver, Webserver oder statisches Hosting) oder direkt per Doppelklick im Browser öffnen. Es sind keine weiteren Dateien und keine Datenbank nötig.</li>
+        <li><b>Als Erweiterung in TEC Station:</b> Die Erweiterung <code>erklaerung</code> gehört zu den mitgelieferten Erweiterungen. Nach der Installation erscheint sie unter <b>Erweiterungen → Erklärung</b> und zeigt die Seite direkt in TEC Station an; <b>In neuem Tab öffnen</b> und <b>Drucken</b> stehen daneben bereit. Der Zugriff hängt am Erweiterungsrecht <code>plugin.erklaerung.use</code> (Standard: nur Administration; Freigabe in der Gruppe <b>Erweiterungen</b>).</li>
+        <li><b>In eine andere Seite einbetten:</b> Die Datei lässt sich über einen Rahmen (iframe) einbinden. Sie setzt keine Schutzsperren gegen Einbetten.</li>
+      </ul>
+      <pre><code>&lt;iframe src="erklaerung.html"
+        title="Erklärung TEC Station"
+        style="width:100%;height:80vh;border:0"&gt;&lt;/iframe&gt;</code></pre>
+      <div class="callout"><div>Beim Drucken über den Browser wird die Navigation ausgeblendet und der Inhalt in Abschnitte mit sauberen Seitenumbrüchen gesetzt. Die Darstellung wechselt je nach Systemeinstellung automatisch zwischen hell und dunkel.</div></div>
+    </section>
+
+  </main>
+</div>
+
+<footer class="footer">
+  <div class="wrap">TEC Station · Erklärung aller Tools und Funktionen · Stand: Dezember 2026 · Eigenständige HTML-Seite ohne externe Abhängigkeiten</div>
+</footer>
+
+</body>
+</html>

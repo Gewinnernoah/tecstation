@@ -1,0 +1,11 @@
+{
+  "id": "erklaerung",
+  "name": "Erklärung",
+  "version": "1.0.0",
+  "description": "Verständliche Erklärungsseite zu allen Tools und Funktionen von TEC Station – als eigenständige HTML-Seite, die als Erweiterung eingebunden und auch extern gehostet werden kann.",
+  "author": "TEC Station",
+  "docs": "https://github.com/Gewinnernoah/tecstation-plugin-erklaerung#readme",
+  "repository": "https://github.com/Gewinnernoah/tecstation-plugin-erklaerung",
+  "permission": "authenticated",
+  "client": "client.js"
+}

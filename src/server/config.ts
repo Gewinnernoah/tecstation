@@ -70,7 +70,18 @@ export const config = {
   maxUploadBytes: envInt("TEC_MAX_UPLOAD_MB", 250, 1, 2048) * 1024 * 1024,
   pluginMaxBytes: envInt("TEC_PLUGIN_MAX_MB", 5, 1, 50) * 1024 * 1024,
   pluginScanSeconds: envInt("TEC_PLUGIN_SCAN_SECONDS", 2, 1, 60),
+  /** Minutes between automatic GitHub release checks for installed extensions; 0 disables the timer. */
+  pluginUpdateCheckMinutes: envInt("TEC_PLUGIN_UPDATE_CHECK_MINUTES", 360, 0, 10080),
+  /** Optional token for private extension repositories or higher GitHub API rate limits. */
+  githubToken: process.env.TEC_GITHUB_TOKEN?.trim() || "",
   backupKeep: envInt("TEC_BACKUP_KEEP", 14, 1, 365),
+  /** Optional second backup target directory (USB drive, network share, sync folder). */
+  get backupExternalDir() {
+    const raw = process.env.TEC_BACKUP_EXTERNAL_DIR?.trim();
+    return raw ? resolve(raw) : "";
+  },
+  /** Hours between automatic full restore drills against the encrypted external archive. */
+  backupDrillHours: envInt("TEC_BACKUP_DRILL_HOURS", 24, 1, 720),
   /**
    * WAL plus NORMAL stays consistent across application crashes. Set
    * TEC_SQLITE_SYNCHRONOUS=FULL or EXTRA to also fsync every commit for
@@ -153,7 +164,6 @@ export function ensureDirs() {
   for (const dir of [
     config.dataDir,
     config.uploadDir,
-    config.signatureDir,
     config.backupDir,
     config.logDir,
     join(config.uploadDir, "rooms"),

@@ -1,7 +1,8 @@
 import { api } from "../api.js";
 import { page } from "../router.js";
-import { emptyState, esc, fmtDateTime, icon, itemStatusBadge, loanStatusBadge, openModal, scanFeedback, timeAgo, toast, withBusy } from "../ui.js";
-import { bindScanner, openIssueLoan, openReturnLoan, pageHeader, roomOptions, scanPane, scanResultCard, teacherOptions } from "./shared.js";
+import { comboboxHtml, emptyState, esc, fmtDateTime, icon, itemStatusBadge, loanStatusBadge, openModal, scanFeedback, timeAgo, toast, validateCombobox, withBusy } from "../ui.js";
+import { openKioskWindow } from "../kiosk-window.js";
+import { bindScanner, openIssueLoan, openReturnLoan, pageHeader, roomComboboxHtml, scanPane, scanResultCard } from "./shared.js";
 
 var TABS = [
   { key: "requests", label: "Anfragen", icon: "send" },
@@ -122,14 +123,22 @@ function openReject(loanId, code, ctx) {
 }
 function quickLend(item, ctx) {
   const users = (ctx.refs?.users || []).filter((u) => u.active !== false);
+  const peopleOptions = users
+    .filter((u) => ["teacher", "staff", "student"].includes(u.role))
+    .map((u) => ({
+      id: u.id,
+      label: u.display_name,
+      sub: [u.username ? `@${u.username}` : "", u.class_code || u.subject || ""].filter(Boolean).join(" · "),
+      keywords: `${u.username || ""} ${u.role || ""} ${u.subject || ""} ${u.class_code || ""}`
+    }));
   const rooms = ctx.refs?.rooms || [];
   openModal({
     title: "Jetzt ausgeben",
     size: "wide",
     body: `<div class="row mb-2">${itemStatusBadge(item.status)}<div><b>${esc(item.name)}</b><div class="faint tiny mono">${esc(item.inv_no)} · ${esc(item.storage_label || "")}</div></div></div>
       <form id="quick-lend" class="form-grid">
-        <div class="field span-2"><label>Lehrkraft *</label><select class="select" name="teacher_id" required>${teacherOptions(users)}</select></div>
-        <div class="field"><label>Raum</label><select class="select" name="room_id"><option value="">—</option>${roomOptions(rooms)}</select></div>
+        <div class="field span-2"><label for="teacher_id-search">Lehrkraft *</label>${comboboxHtml({ id: "teacher_id", name: "teacher_id", options: peopleOptions, placeholder: "Name der Lehrkraft eintippen und aus Treffern wählen …", emptyHint: "Bitte Namen eingeben, um passende Personen zu sehen." })}</div>
+        <div class="field"><label for="room_id-search">Raum</label>${roomComboboxHtml({ id: "room_id", name: "room_id", allowEmpty: true, rooms })}</div>
         <div class="field"><label>Dauer</label><select class="select" name="duration" id="ql-duration">
           <option value="45">Einzelstunde (45 Min.)</option>
           <option value="90" selected>Doppelstunde (90 Min.)</option>
@@ -140,7 +149,7 @@ function quickLend(item, ctx) {
         <div class="field span-all"><label>Zweck</label><input class="input" name="purpose" placeholder="z. B. Präsentation in der 8b" /></div>
       </form>
       <div id="ql-conflicts" class="mt-2"></div>
-      <div class="note note--ok mt-2">${icon("fingerprint", 15)}<div>Im nächsten Schritt wird die Unterschrift der Lehrkraft erfasst. Die Übergabe wird mit Ihrem Team-Konto verknüpft.</div></div>`,
+      <div class="note note--ok mt-2">${icon("fingerprint", 15)}<div>Im nächsten Schritt wird die Unterschrift der Lehrkraft zur Bestätigung erfasst; sie wird nicht gespeichert. Die Übergabe wird mit Ihrem Team-Konto verknüpft.</div></div>`,
     footer: `<button class="btn" data-close>Abbrechen</button><button class="btn btn--primary" id="ql-create">${icon("arrow-right", 15)} Anlegen & unterschreiben</button>`,
     onMount: (modal, close) => {
       const durationSelect = modal.querySelector("#ql-duration");
@@ -181,6 +190,7 @@ function quickLend(item, ctx) {
       void checkQuickConflicts();
       modal.querySelector("#ql-create").addEventListener("click", async () => {
         const form = modal.querySelector("#quick-lend");
+        if (!validateCombobox(modal, "room_id", { allowEmpty: true })) return;
         if (!form.reportValidity())
           return;
         const custom = durationSelect.value === "custom";
@@ -216,6 +226,7 @@ function quickLend(item, ctx) {
 }
 page("/lending", {
   permission: "lending.process",
+  hideRoles: ["teacher"],
   title: "Ausleihtheke",
   refreshOn: ["loans", "inventory"],
   async load(ctx) {
@@ -268,7 +279,7 @@ page("/lending", {
             <div class="small muted">Schnellaktionen:</div>
             <div class="btn-row mt-1">
               ${canRequest ? `<a class="btn btn--sm" href="#/reserve">${icon("plus", 13)} Für Lehrkraft reservieren</a>` : ""}
-              ${ctx.has("inventory.audit") ? `<a class="btn btn--sm" href="#/inventory?tab=audits">${icon("scan", 13)} Inventur</a>` : ""}
+              ${ctx.has("inventory.audit") && ctx.user?.role !== "teacher" ? `<a class="btn btn--sm" href="#/inventory?tab=audits">${icon("scan", 13)} Inventur</a>` : ""}
             </div>
             <div class="hint mt-2">Tipp: Scannen Sie zuerst das Gerät und wählen Sie dann „Jetzt ausgeben“. Die Regalposition wird hervorgehoben, damit Sie das richtige Gerät greifen.</div>
           </div>
@@ -318,7 +329,7 @@ page("/lending", {
     root.querySelector("#jump-requests")?.addEventListener("click", () => jump("requests"));
     root.querySelector("#jump-pickups")?.addEventListener("click", () => jump("pickups"));
     root.querySelector("#jump-returns")?.addEventListener("click", () => jump("returns"));
-    root.querySelector("#open-kiosk-page")?.addEventListener("click", () => window.open(`${location.pathname}#/kiosk`, "tec-kiosk", "width=1280,height=900"));
+    root.querySelector("#open-kiosk-page")?.addEventListener("click", () => openKioskWindow());
     const input = root.querySelector("#desk-scan");
     const output = root.querySelector("#scan-output");
     const handle = async (code) => {
@@ -326,7 +337,7 @@ page("/lending", {
       try {
         const result = await api.get("/api/lending/scan", { code });
         const item = result.item;
-        const actions = `${ctx.has("inventory.view") ? `<a class="btn btn--sm" href="#/inventory/${esc(item.id)}">${icon("box", 13)} Gerät öffnen</a>` : ""}
+        const actions = `${ctx.has("inventory.view") && ctx.user?.role !== "teacher" ? `<a class="btn btn--sm" href="#/inventory/${esc(item.id)}">${icon("box", 13)} Gerät öffnen</a>` : ""}
           ${result.active_loan ? `<button class="btn btn--sm btn--primary" data-scan-return="${esc(result.active_loan.id)}">${icon("refresh", 13)} Rückgabe starten</button>` : ""}
           ${!result.active_loan && result.reserved_for ? `<button class="btn btn--sm btn--primary" data-scan-issue="${esc(result.reserved_for.id)}">${icon("fingerprint", 13)} Ausgeben: ${esc(result.reserved_for.code)}</button>` : ""}
           ${!result.active_loan && !result.reserved_for && item.status === "available" ? `<button class="btn btn--sm btn--primary" data-scan-lend="${esc(item.id)}">${icon("arrow-right", 13)} Jetzt ausgeben</button>` : ""}

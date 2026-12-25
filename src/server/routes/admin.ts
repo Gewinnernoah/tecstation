@@ -1,38 +1,40 @@
 import { readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { config } from "../config";
-import { audit, can, databaseHealth, db, dbStats, effectivePermissions, getSettings, getSetting, now, q, requirePerm, saveSettingGroup, tx, uid } from "../db";
+import { audit, can, databaseHealth, db, dbStats, effectivePermissions, getSettings, getSetting, now, q, requireAdmin, requirePerm, rolePermissionsFor, saveRolePermissions, saveSettingGroup, tx, uid } from "../db";
 import { hashPassword, passkeysForUser, publicUser, revokeSession, validatePassword } from "../auth";
-import { bad, csvResponse, DEL, GET, PATCH, POST, listRoutes } from "../http";
+import { bad, csvResponse, DEL, GET, hasImageSignature, HttpError, PATCH, POST, listRoutes, parseFormLimited, rateLimit, saveUpload } from "../http";
 import { changed } from "../realtime";
-import { PERMISSIONS, PERMISSION_GROUPS, PERMISSION_LABELS, ROLE_LABELS, ROLE_PERMISSIONS, DEFAULT_SETTINGS } from "../defaults";
+import { PERMISSIONS, PERMISSION_GROUPS, PERMISSION_LABELS, ROLE_LABELS, ROLE_PERMISSIONS, DEFAULT_SETTINGS, PASSWORD_MIN_LENGTH, PASSWORD_MAX_LENGTH } from "../defaults";
 import { assertCanAssignRole, assertCanGrantPermissions, assertCanManageAccount } from "../account-policy";
-import { log, logFiles, tailLogs } from "../logger";
+import { log, logFiles, recentLogProblems, tailLogs } from "../logger";
 import { getSchedulerStatus, runProbesNow } from "../scheduler";
 import { seedDemoSchool } from "../seed";
 import { ensureSchoolRooms, purgeDemoRooms } from "../school-rooms";
 import { getBackupVerification, listBackupFiles, verifyLatestBackup } from "../backup-verification";
 import { createBackupBundle, pruneBackups } from "../backup-bundle";
+import { getExternalBackupStatus } from "../backup-external";
 import { getMigrationStatus } from "../migrations";
 import { getKeyringStatus } from "../secrets";
-import { testExternalNotifications } from "../external-notify";
+import { listExternalNotificationQueue, retryExternalNotification, testExternalNotifications } from "../external-notify";
 import { runSystemCheck } from "../system-check";
+import { DEFAULT_BRANDING, LOGO_PATH_RE, normalizeHexColor } from "../../shared/branding.js";
+import { SETTING_GROUP_LABELS, UI_SETTING_GROUPS, isCliOnlySettingGroup, validateSettingGroup } from "../settings-validation";
+import { listActivePlugins } from "../plugins";
+import { isKnownPermission, pluginPermissionFor, pluginPermissionLabel } from "../plugin-permissions";
+import { buildAccessPreviewForUser } from "../access-preview";
 
-const SETTING_GROUPS = ["school", "branding", "security", "schedule", "lending", "monitoring", "prints", "inventory", "retention", "notifications", "tickets", "facilities"];
+const SETTING_GROUPS: string[] = [...UI_SETTING_GROUPS];
+const LOGO_MAX_BYTES = 2 * 1024 * 1024;
 
 function adminCount() {
   return q<any>("SELECT count(*) AS c FROM users WHERE role = 'admin' AND active = 1").get()?.c || 0;
 }
 
-function requireAdmin(user: any) {
-  if (user?.role !== "admin") {
-    throw bad("Nur Administratorinnen und Administratoren dürfen diese Aktion ausführen.", 403, "ADMIN_REQUIRED");
-  }
-}
 
 function assertNotSelfAccessChange(actor: any, target: any, body: any) {
   if (actor?.role === "admin" || actor?.id !== target?.id) return;
-  for (const key of ["role", "permissions", "denied_permissions", "active", "auto_logout_exempt", "idle_minutes"]) {
+  for (const key of ["role", "permissions", "denied_permissions", "permission_preset_id", "permission_preset_ids", "active", "auto_logout_exempt", "idle_minutes"]) {
     if (key in body) {
       throw bad("Sie können Ihre eigenen Zugriffsrechte nicht selbst ändern.", 403, "SELF_ESCALATION");
     }
@@ -52,18 +54,131 @@ function sanitizePermissionList(value: any): string[] {
   if (!Array.isArray(value)) return [];
   return [
     ...new Set(
-      value.map((entry: any) => String(entry)).filter((entry: string) => (PERMISSIONS as string[]).includes(entry))
+      value.map((entry: any) => String(entry)).filter((entry: string) => isKnownPermission(entry))
     ),
   ];
 }
 
+function resolvePermissionPreset(actor: any, value: any) {
+  if (value === undefined || value === null || value === "") return null;
+  const preset = q<any>("SELECT * FROM permission_presets WHERE id = ?").get(String(value));
+  if (!preset) throw bad("Berechtigungsgruppe nicht gefunden.", 400, "INVALID_PRESET");
+  assertCanGrantPermissions(actor, sanitizePermissionList(storedPermissionList(preset.permissions)));
+  return preset;
+}
+
+function requestedPermissionPresetIds(body: any): string[] | undefined {
+  if (body?.permission_preset_ids !== undefined) {
+    const raw = body.permission_preset_ids;
+    if (!Array.isArray(raw)) {
+      throw bad("permission_preset_ids muss eine Liste von Berechtigungsgruppen sein.", 400, "INVALID_PRESET");
+    }
+    if (raw.some((entry: any) => entry !== null && entry !== undefined && typeof entry !== "string" && typeof entry !== "number")) {
+      throw bad("Ungültige Berechtigungsgruppe.", 400, "INVALID_PRESET");
+    }
+    const ids = raw
+      .filter((entry: any) => entry !== null && entry !== undefined && String(entry).trim() !== "")
+      .map((entry: any) => String(entry).trim());
+    return [...new Set(ids)];
+  }
+  if (body?.permission_preset_id !== undefined) {
+    if (body.permission_preset_id === null || body.permission_preset_id === "") return [];
+    if (typeof body.permission_preset_id !== "string" && typeof body.permission_preset_id !== "number") {
+      throw bad("Ungültige Berechtigungsgruppe.", 400, "INVALID_PRESET");
+    }
+    const id = String(body.permission_preset_id).trim();
+    return id ? [id] : [];
+  }
+  return undefined;
+}
+
+function resolvePermissionPresetIds(actor: any, ids: string[]): any[] {
+  return ids.map((id) => resolvePermissionPreset(actor, id)).filter(Boolean);
+}
+
+function syncLegacyPermissionPreset(userId: string): string | null {
+  const first = q<{ preset_id: string }>(
+    `SELECT up.preset_id
+     FROM user_permission_presets up
+     JOIN permission_presets p ON p.id = up.preset_id
+     WHERE up.user_id = ?
+     ORDER BY p.builtin DESC, p.name, p.id
+     LIMIT 1`,
+  ).get(userId)?.preset_id || null;
+  q("UPDATE users SET permission_preset_id = ? WHERE id = ?").run(first, userId);
+  return first;
+}
+
+function saveUserPermissionPresets(userId: string, presetIds: string[]): string | null {
+  q("DELETE FROM user_permission_presets WHERE user_id = ?").run(userId);
+  const ts = now();
+  presetIds.forEach((presetId, index) => {
+    q("INSERT INTO user_permission_presets (user_id, preset_id, assigned_at) VALUES (?,?,?)").run(
+      userId,
+      presetId,
+      ts + index,
+    );
+  });
+  return syncLegacyPermissionPreset(userId);
+}
+
+function presetWithMemberCount(id: string) {
+  return q<any>(
+    `SELECT p.*, (SELECT count(*) FROM user_permission_presets up WHERE up.preset_id = p.id) AS assigned_users
+     FROM permission_presets p WHERE p.id = ?`
+  ).get(id);
+}
+
+function assertCanManagePresetMembers(actor: any, presetId: string) {
+  if (actor?.role === "admin") return;
+  const members = q<any>(
+    `SELECT u.* FROM users u
+     WHERE EXISTS (SELECT 1 FROM user_permission_presets up WHERE up.user_id = u.id AND up.preset_id = ?)
+        OR (u.permission_preset_id = ? AND NOT EXISTS (SELECT 1 FROM user_permission_presets up2 WHERE up2.user_id = u.id))`,
+  ).all(presetId, presetId);
+  for (const member of members) assertCanManageAccount(actor, member);
+}
+
 GET("/api/admin/meta", async (ctx) => {
   requirePerm(ctx.user, "users.manage");
+  const plugins = listActivePlugins();
+  const pluginPermissions = plugins.map((plugin) => pluginPermissionFor(plugin.id));
+  const pluginLabels = Object.fromEntries(
+    plugins.map((plugin) => [pluginPermissionFor(plugin.id), pluginPermissionLabel(plugin.name)]),
+  );
+  const allPermissions = [...PERMISSIONS, ...pluginPermissions];
+  const roles: Record<string, string[]> = Object.fromEntries(
+    Object.keys(ROLE_LABELS).map((role) => [role, rolePermissionsFor(role)]),
+  );
+  roles.admin = allPermissions;
+  const baseSuggestions: Record<string, string[]> = {
+    teacher: ["events.manage", "tasks.view", "tasks.manage", "members.view"],
+    student: ["events.view", "tasks.view"],
+    staff: ["insights.view", "kb.manage"],
+    admin: [],
+  };
+  const roleSuggestions: Record<string, string[]> = {};
+  for (const role of Object.keys(ROLE_LABELS)) {
+    const own = new Set(roles[role] || []);
+    const suggested = new Set<string>();
+    for (const permission of baseSuggestions[role] || []) {
+      if (!own.has(permission) && allPermissions.includes(permission)) suggested.add(permission);
+    }
+    for (const plugin of plugins) {
+      const permission = pluginPermissionFor(plugin.id);
+      if (own.has(permission)) continue;
+      if (plugin.permission === "authenticated" || own.has(plugin.permission)) suggested.add(permission);
+    }
+    roleSuggestions[role] = [...suggested].filter((permission) => allPermissions.includes(permission));
+  }
   return ctx.json({
-    permissions: PERMISSIONS,
-    permission_groups: PERMISSION_GROUPS,
-    permission_labels: PERMISSION_LABELS,
-    roles: ROLE_PERMISSIONS,
+    permissions: allPermissions,
+    permission_groups: pluginPermissions.length
+      ? [...PERMISSION_GROUPS, { label: "Erweiterungen", permissions: pluginPermissions }]
+      : PERMISSION_GROUPS,
+    permission_labels: { ...PERMISSION_LABELS, ...pluginLabels },
+    roles,
+    role_suggestions: roleSuggestions,
     role_labels: ROLE_LABELS,
     setting_groups: SETTING_GROUPS,
     defaults: DEFAULT_SETTINGS,
@@ -71,20 +186,49 @@ GET("/api/admin/meta", async (ctx) => {
   });
 }, { permission: "users.manage" });
 
+PATCH("/api/admin/role-permissions/:role", async (ctx) => {
+  const role = String(ctx.params.role || "");
+  if (!Object.prototype.hasOwnProperty.call(ROLE_LABELS, role)) throw bad("Unbekannte Rolle.", 400, "INVALID_ROLE");
+  if (role === "admin") throw bad("Die Administrator-Rolle besitzt immer alle Rechte.", 400, "ADMIN_ROLE_FIXED");
+  const body = await ctx.body();
+  const permissions = sanitizePermissionList(body.permissions);
+  assertCanGrantPermissions(ctx.user, permissions);
+  saveRolePermissions(role, permissions, ctx.user.id);
+  audit(ctx.user.id, "role_permissions.updated", "role", role, { permissions }, ctx.ip);
+  changed("users");
+  return ctx.json({ ok: true, role, permissions });
+}, { permission: "users.manage" });
+
+GET("/api/admin/role-permissions", async (ctx) => {
+  requirePerm(ctx.user, "users.manage");
+  return ctx.json({
+    roles: Object.fromEntries(Object.keys(ROLE_LABELS).map((role) => [role, rolePermissionsFor(role)])),
+    labels: ROLE_LABELS,
+  });
+}, { permission: "users.manage" });
+
 GET("/api/system-check", async (ctx) => {
-  requirePerm(ctx.user, "diagnostics.view");
+  requireAdmin(ctx.user);
   return ctx.json(await runSystemCheck());
-}, { permission: "diagnostics.view" });
+}, { adminOnly: true });
 
 /* ---------------------------------------------------------- permission presets */
 
 function serializePreset(row: any) {
-  return { ...row, builtin: Boolean(row.builtin), permissions: JSON.parse(row.permissions || "[]") };
+  return {
+    ...row,
+    builtin: Boolean(row.builtin),
+    permissions: JSON.parse(row.permissions || "[]"),
+    assigned_users: Number(row.assigned_users || 0),
+  };
 }
 
 GET("/api/admin/permission-presets", async (ctx) => {
   requirePerm(ctx.user, "users.manage");
-  const rows = q<any>("SELECT * FROM permission_presets ORDER BY builtin DESC, name").all();
+  const rows = q<any>(
+    `SELECT p.*, (SELECT count(*) FROM user_permission_presets up WHERE up.preset_id = p.id) AS assigned_users
+     FROM permission_presets p ORDER BY p.builtin DESC, p.name`
+  ).all();
   return ctx.json({ presets: rows.map(serializePreset) });
 }, { permission: "users.manage" });
 
@@ -102,7 +246,7 @@ POST("/api/admin/permission-presets", async (ctx) => {
     "INSERT INTO permission_presets (id, name, description, permissions, builtin, created_by, created_at, updated_at) VALUES (?,?,?,?,0,?,?,?)"
   ).run(id, name, String(b.description || "").trim() || null, JSON.stringify(permissions), ctx.user.id, now(), now());
   audit(ctx.user.id, "permission_preset.created", "permission_preset", id, { name, permissions }, ctx.ip);
-  return ctx.json({ ok: true, preset: serializePreset(q<any>("SELECT * FROM permission_presets WHERE id = ?").get(id)) }, 201);
+  return ctx.json({ ok: true, preset: serializePreset(presetWithMemberCount(id)) }, 201);
 }, { permission: "users.manage" });
 
 PATCH("/api/admin/permission-presets/:id", async (ctx) => {
@@ -110,6 +254,7 @@ PATCH("/api/admin/permission-presets/:id", async (ctx) => {
   const row = q<any>("SELECT * FROM permission_presets WHERE id = ?").get(ctx.params.id);
   if (!row) throw bad("Vorlage nicht gefunden.", 404);
   if (row.builtin) throw bad("Standardvorlagen können nur kopiert, nicht geändert werden.", 409, "BUILTIN");
+  assertCanManagePresetMembers(ctx.user, row.id);
   const b = await ctx.body();
   const name = b.name === undefined ? row.name : String(b.name || "").trim();
   if (name.length < 2) throw bad("Bitte einen Namen für die Vorlage eingeben.", 400, "INVALID_NAME");
@@ -126,8 +271,10 @@ PATCH("/api/admin/permission-presets/:id", async (ctx) => {
     now(),
     row.id
   );
-  audit(ctx.user.id, "permission_preset.updated", "permission_preset", row.id, { name, permissions }, ctx.ip);
-  return ctx.json({ ok: true, preset: serializePreset(q<any>("SELECT * FROM permission_presets WHERE id = ?").get(row.id)) });
+  const affectedUsers = Number(q<{ c: number }>("SELECT count(*) AS c FROM user_permission_presets WHERE preset_id = ?").get(row.id)?.c || 0);
+  audit(ctx.user.id, "permission_preset.updated", "permission_preset", row.id, { name, permissions, affected_users: affectedUsers }, ctx.ip);
+  changed("users");
+  return ctx.json({ ok: true, preset: serializePreset(presetWithMemberCount(row.id)), affected_users: affectedUsers });
 }, { permission: "users.manage" });
 
 DEL("/api/admin/permission-presets/:id", async (ctx) => {
@@ -135,9 +282,24 @@ DEL("/api/admin/permission-presets/:id", async (ctx) => {
   const row = q<any>("SELECT id, builtin FROM permission_presets WHERE id = ?").get(ctx.params.id);
   if (!row) throw bad("Vorlage nicht gefunden.", 404);
   if (row.builtin) throw bad("Standardvorlagen können nicht gelöscht werden.", 409, "BUILTIN");
-  q("DELETE FROM permission_presets WHERE id = ?").run(row.id);
-  audit(ctx.user.id, "permission_preset.deleted", "permission_preset", row.id, {}, ctx.ip);
-  return ctx.json({ ok: true });
+  assertCanManagePresetMembers(ctx.user, row.id);
+  const detachedUsers = tx(() => {
+    const memberIds = q<{ user_id: string }>("SELECT user_id FROM user_permission_presets WHERE preset_id = ?")
+      .all(row.id)
+      .map((entry) => entry.user_id);
+    const legacyIds = q<{ id: string }>("SELECT id FROM users WHERE permission_preset_id = ?")
+      .all(row.id)
+      .map((entry) => entry.id);
+    const userIds = [...new Set([...memberIds, ...legacyIds])];
+    q("DELETE FROM user_permission_presets WHERE preset_id = ?").run(row.id);
+    q("DELETE FROM permission_presets WHERE id = ?").run(row.id);
+    for (const userId of userIds) syncLegacyPermissionPreset(userId);
+    q("UPDATE users SET permission_preset_id = NULL WHERE permission_preset_id = ?").run(row.id);
+    return userIds.length;
+  });
+  audit(ctx.user.id, "permission_preset.deleted", "permission_preset", row.id, { detached_users: detachedUsers }, ctx.ip);
+  changed("users");
+  return ctx.json({ ok: true, detached_users: detachedUsers });
 }, { permission: "users.manage" });
 
 /* --------------------------------------------------------------------- users */
@@ -146,8 +308,9 @@ GET("/api/admin/users", async (ctx) => {
   requirePerm(ctx.user, "users.manage");
   const users = q<any>(
     `SELECT u.id, u.username, u.display_name, u.email, u.role, u.active, u.permissions, u.denied_permissions,
-            u.auto_logout_exempt, u.idle_minutes, u.subject, u.class_code, u.card_code, u.avatar_color, u.created_at, u.last_login_at,
-            u.failed_attempts, u.locked_until, u.must_change_password,
+            u.permission_preset_id, (SELECT pp.name FROM permission_presets pp WHERE pp.id = u.permission_preset_id) AS permission_preset_name,
+            u.auto_logout_exempt, u.idle_minutes, u.subject, u.class_code, u.card_code, u.avatar_color, u.avatar_file, u.created_at, u.last_login_at,
+            u.failed_attempts, u.locked_until, u.must_change_password, u.anonymized_at,
             (SELECT count(*) FROM loans l WHERE l.teacher_id = u.id) AS loan_count,
             (SELECT count(*) FROM tickets t WHERE t.created_by = u.id) AS ticket_count,
             (SELECT count(*) FROM sessions s WHERE s.user_id = u.id AND s.revoked = 0) AS session_count,
@@ -155,15 +318,39 @@ GET("/api/admin/users", async (ctx) => {
             u.totp_enabled
      FROM users u ORDER BY CASE u.role WHEN 'admin' THEN 0 WHEN 'staff' THEN 1 ELSE 2 END, u.display_name`
   ).all();
+  const memberships = q<{ user_id: string; preset_id: string; name: string }>(
+    `SELECT up.user_id, up.preset_id, p.name
+     FROM user_permission_presets up JOIN permission_presets p ON p.id = up.preset_id
+     ORDER BY p.builtin DESC, p.name, p.id`
+  ).all();
+  const groupsByUser = new Map<string, { id: string; name: string | null }[]>();
+  for (const membership of memberships) {
+    const list = groupsByUser.get(membership.user_id) || [];
+    list.push({ id: membership.preset_id, name: membership.name });
+    groupsByUser.set(membership.user_id, list);
+  }
   return ctx.json({
-    users: users.map((u) => ({
-      ...u,
-      active: Boolean(u.active),
-      auto_logout_exempt: Boolean(u.auto_logout_exempt),
-      permissions: storedPermissionList(u.permissions),
-      denied_permissions: storedPermissionList(u.denied_permissions),
-      locked: Boolean(u.locked_until && u.locked_until > now()),
-    })),
+    users: users.map((u) => {
+      const assigned = groupsByUser.get(u.id) || [];
+      const groups = assigned.length
+        ? assigned
+        : u.permission_preset_id
+          ? [{ id: u.permission_preset_id, name: u.permission_preset_name || null }]
+          : [];
+      return {
+        ...u,
+        permission_preset_id: groups[0]?.id || null,
+        permission_preset_name: groups[0]?.name || null,
+        permission_preset_ids: groups.map((group) => group.id),
+        permission_preset_names: groups.map((group) => group.name),
+        avatar_url: u.avatar_file ? `/files/${u.avatar_file}` : null,
+        active: Boolean(u.active),
+        auto_logout_exempt: Boolean(u.auto_logout_exempt),
+        permissions: storedPermissionList(u.permissions),
+        denied_permissions: storedPermissionList(u.denied_permissions),
+        locked: Boolean(u.locked_until && u.locked_until > now()),
+      };
+    }),
   });
 }, { permission: "users.manage" });
 
@@ -178,6 +365,9 @@ POST("/api/admin/users", async (ctx) => {
   const deniedPermissions = sanitizePermissionList(b.denied_permissions);
   assertCanGrantPermissions(ctx.user, permissions);
   assertCanGrantPermissions(ctx.user, deniedPermissions);
+  const presetRows = resolvePermissionPresetIds(ctx.user, requestedPermissionPresetIds(b) || []);
+  const presetIds = presetRows.map((preset) => String(preset.id));
+  const presetId = presetIds[0] || null;
   const password = String(b.password || "");
   const cardCode = String(b.card_code || "").trim().toUpperCase() || null;
   if (cardCode && q<any>("SELECT id FROM users WHERE upper(card_code) = ?").get(cardCode)) {
@@ -190,29 +380,35 @@ POST("/api/admin/users", async (ctx) => {
   if (problem) throw bad(problem, 400, "WEAK_PASSWORD");
   const id = uid();
   const colors = ["#5be3a6", "#7cc4ff", "#f6c177", "#f58ea8", "#b79bff", "#7fe3e3", "#ffb86b"];
-  q(
-    `INSERT INTO users (id, username, display_name, email, role, password_hash, must_change_password, active, permissions,
-      denied_permissions, auto_logout_exempt, idle_minutes, subject, class_code, card_code, avatar_color, created_at)
-     VALUES (?,?,?,?,?,?,?,1,?,?,?,?,?,?,?,?,?)`
-  ).run(
-    id,
-    username,
-    displayName,
-    String(b.email || "").trim() || null,
-    role,
-    await hashPassword(password),
-    b.must_change_password === false ? 0 : 1,
-    JSON.stringify(permissions),
-    JSON.stringify(deniedPermissions),
-    b.auto_logout_exempt ? 1 : 0,
-    b.idle_minutes ? Number(b.idle_minutes) : null,
-    String(b.subject || "").trim() || null,
-    String(b.class_code || "").trim() || null,
-    cardCode,
-    colors[Math.floor(Math.random() * colors.length)],
-    now()
-  );
-  audit(ctx.user.id, "user.created", "user", id, { username, role }, ctx.ip);
+  const passwordHash = await hashPassword(password);
+  let storedPresetId = presetId;
+  tx(() => {
+    q(
+      `INSERT INTO users (id, username, display_name, email, role, password_hash, must_change_password, active, permissions,
+        denied_permissions, permission_preset_id, auto_logout_exempt, idle_minutes, subject, class_code, card_code, avatar_color, created_at)
+       VALUES (?,?,?,?,?,?,?,1,?,?,?,?,?,?,?,?,?,?)`
+    ).run(
+      id,
+      username,
+      displayName,
+      String(b.email || "").trim() || null,
+      role,
+      passwordHash,
+      b.must_change_password === false ? 0 : 1,
+      JSON.stringify(permissions),
+      JSON.stringify(deniedPermissions),
+      presetId,
+      b.auto_logout_exempt ? 1 : 0,
+      b.idle_minutes ? Number(b.idle_minutes) : null,
+      String(b.subject || "").trim() || null,
+      String(b.class_code || "").trim() || null,
+      cardCode,
+      colors[Math.floor(Math.random() * colors.length)],
+      now()
+    );
+    storedPresetId = saveUserPermissionPresets(id, presetIds);
+  });
+  audit(ctx.user.id, "user.created", "user", id, { username, role, permission_preset_id: storedPresetId, permission_preset_ids: presetIds }, ctx.ip);
   log("info", "user created", { by: ctx.user.username, username, role });
   changed("users");
   return ctx.json({ ok: true, id }, 201);
@@ -231,6 +427,11 @@ PATCH("/api/admin/users/:id", async (ctx) => {
   assertCanAssignRole(ctx.user, role);
   if (b.permissions !== undefined) assertCanGrantPermissions(ctx.user, sanitizePermissionList(b.permissions));
   if (b.denied_permissions !== undefined) assertCanGrantPermissions(ctx.user, sanitizePermissionList(b.denied_permissions));
+  const requestedPresetIds = requestedPermissionPresetIds(b);
+  const nextPresetIds = requestedPresetIds === undefined
+    ? null
+    : resolvePermissionPresetIds(ctx.user, requestedPresetIds).map((preset) => String(preset.id));
+  let storedPresetId = nextPresetIds === null ? user.permission_preset_id || null : nextPresetIds[0] || null;
   let cardCode = user.card_code;
   if (b.card_code !== undefined) {
     cardCode = String(b.card_code || "").trim().toUpperCase() || null;
@@ -245,27 +446,36 @@ PATCH("/api/admin/users/:id", async (ctx) => {
   if (user.role === "admin" && user.active && (role !== "admin" || !nextActive) && adminCount() <= 1) {
     throw bad("Mindestens ein aktiver Administrator muss erhalten bleiben.", 409, "LAST_ADMIN");
   }
-  q(
-    `UPDATE users SET display_name=?, email=?, role=?, active=?, permissions=?, denied_permissions=?,
-      auto_logout_exempt=?, idle_minutes=?, subject=?, class_code=?, card_code=? WHERE id=?`
-  ).run(
-    b.display_name ?? user.display_name,
-    b.email === undefined ? user.email : String(b.email || "") || null,
-    role,
-    nextActive ? 1 : 0,
-    b.permissions === undefined ? user.permissions : JSON.stringify(sanitizePermissionList(b.permissions)),
-    b.denied_permissions === undefined ? user.denied_permissions : JSON.stringify(sanitizePermissionList(b.denied_permissions)),
-    b.auto_logout_exempt === undefined ? user.auto_logout_exempt : b.auto_logout_exempt ? 1 : 0,
-    b.idle_minutes === undefined ? user.idle_minutes : b.idle_minutes ? Number(b.idle_minutes) : null,
-    b.subject === undefined ? user.subject : String(b.subject || "") || null,
-    b.class_code === undefined ? user.class_code : String(b.class_code || "") || null,
-    cardCode,
-    user.id
-  );
-  if ((!nextActive && Boolean(user.active)) || role !== user.role) {
-    q("UPDATE sessions SET revoked = 1 WHERE user_id = ?").run(user.id);
+  tx(() => {
+    q(
+      `UPDATE users SET display_name=?, email=?, role=?, active=?, permissions=?, denied_permissions=?, permission_preset_id=?,
+        auto_logout_exempt=?, idle_minutes=?, subject=?, class_code=?, card_code=? WHERE id=?`
+    ).run(
+      b.display_name ?? user.display_name,
+      b.email === undefined ? user.email : String(b.email || "") || null,
+      role,
+      nextActive ? 1 : 0,
+      b.permissions === undefined ? user.permissions : JSON.stringify(sanitizePermissionList(b.permissions)),
+      b.denied_permissions === undefined ? user.denied_permissions : JSON.stringify(sanitizePermissionList(b.denied_permissions)),
+      storedPresetId,
+      b.auto_logout_exempt === undefined ? user.auto_logout_exempt : b.auto_logout_exempt ? 1 : 0,
+      b.idle_minutes === undefined ? user.idle_minutes : b.idle_minutes ? Number(b.idle_minutes) : null,
+      b.subject === undefined ? user.subject : String(b.subject || "") || null,
+      b.class_code === undefined ? user.class_code : String(b.class_code || "") || null,
+      cardCode,
+      user.id
+    );
+    if (nextPresetIds !== null) storedPresetId = saveUserPermissionPresets(user.id, nextPresetIds);
+    if ((!nextActive && Boolean(user.active)) || role !== user.role) {
+      q("UPDATE sessions SET revoked = 1 WHERE user_id = ?").run(user.id);
+    }
+  });
+  const auditData: any = { ...b, password: undefined };
+  if (nextPresetIds !== null) {
+    auditData.permission_preset_ids = nextPresetIds;
+    auditData.permission_preset_id = storedPresetId;
   }
-  audit(ctx.user.id, "user.updated", "user", user.id, { ...b, password: undefined }, ctx.ip);
+  audit(ctx.user.id, "user.updated", "user", user.id, auditData, ctx.ip);
   changed("users");
   return ctx.json({ ok: true });
 }, { permission: "users.manage" });
@@ -300,6 +510,17 @@ POST("/api/admin/users/:id/unlock", async (ctx) => {
   ).run(target.id);
   audit(ctx.user.id, "user.unlocked", "user", target.id, {}, ctx.ip);
   return ctx.json({ ok: true });
+}, { permission: "users.manage" });
+
+GET("/api/admin/users/:id/access-preview", async (ctx) => {
+  requirePerm(ctx.user, "users.manage");
+  const target = q<any>(
+    `SELECT id, username, display_name, role, active, permissions, denied_permissions, permission_preset_id
+     FROM users WHERE id = ?`,
+  ).get(ctx.params.id);
+  if (!target) throw bad("Benutzer nicht gefunden.", 404, "NOT_FOUND");
+  assertCanManageAccount(ctx.user, target);
+  return ctx.json(buildAccessPreviewForUser(target));
 }, { permission: "users.manage" });
 
 GET("/api/admin/users/:id/activity", async (ctx) => {
@@ -371,12 +592,32 @@ PATCH("/api/admin/settings", async (ctx) => {
   const b = await ctx.body();
   const groups = b.group ? { [b.group]: b.patch } : b.settings;
   if (!groups || typeof groups !== "object") throw bad("Keine Einstellungen übermittelt.", 400);
-  const applied: string[] = [];
+  const cliOnlyGroup = Object.keys(groups).find((group) => isCliOnlySettingGroup(group));
+  if (cliOnlyGroup) {
+    const label = SETTING_GROUP_LABELS[cliOnlyGroup] || cliOnlyGroup;
+    throw bad(`Die Einstellungsgruppe „${cliOnlyGroup}“ (${label}) wird nur über die CLI geändert: bun run settings -- --help`, 400, "SETTING_CLI_ONLY");
+  }
+  const prepared: { group: string; sanitized: any }[] = [];
   for (const [group, patch] of Object.entries(groups)) {
     if (!SETTING_GROUPS.includes(group)) continue;
     if (!patch || typeof patch !== "object") continue;
-    const sanitized = sanitizeSettings(group, patch);
+    let sanitized = sanitizeSettings(group, patch);
+    if (group === "login") {
+      try {
+        sanitized = validateSettingGroup("login", mergeSettingValues(getSetting("login") || DEFAULT_SETTINGS.login, patch));
+      } catch (error: any) {
+        throw bad(`Ungültige Einstellungen: ${error?.message || error}`, 400, "INVALID_SETTINGS");
+      }
+    }
+    prepared.push({ group, sanitized });
+  }
+  const applied: string[] = [];
+  for (const { group, sanitized } of prepared) {
     saveSettingGroup(group, sanitized);
+    // Appearance now owns the single logo field; clear the hidden legacy fallback.
+    if (group === "branding" && Object.prototype.hasOwnProperty.call(sanitized, "logo")) {
+      saveSettingGroup("school", { logo: "" });
+    }
     applied.push(group);
   }
   if (!applied.length) throw bad("Keine gültigen Einstellungen übermittelt.", 400);
@@ -390,8 +631,13 @@ POST("/api/admin/settings/reset", async (ctx) => {
   requirePerm(ctx.user, "settings.manage");
   const b = await ctx.body();
   const group = String(b.group || "");
+  if (isCliOnlySettingGroup(group)) {
+    const label = SETTING_GROUP_LABELS[group] || group;
+    throw bad(`Die Einstellungsgruppe „${group}“ (${label}) wird nur über die CLI geändert oder zurückgesetzt: bun run settings -- --help`, 400, "SETTING_CLI_ONLY");
+  }
   if (!SETTING_GROUPS.includes(group)) throw bad("Unbekannte Einstellungsgruppe.", 400);
   saveSettingGroup(group, structuredClone(DEFAULT_SETTINGS[group]));
+  if (group === "branding") saveSettingGroup("school", { logo: "" });
   // Overwrite rather than merge for a real reset:
   q("DELETE FROM settings WHERE key = ?").run(group);
   const { getSettings: gs } = await import("../db");
@@ -401,12 +647,71 @@ POST("/api/admin/settings/reset", async (ctx) => {
   return ctx.json({ ok: true });
 }, { permission: "settings.manage" });
 
+POST("/api/admin/settings/logo", async (ctx) => {
+  requirePerm(ctx.user, "settings.manage");
+  if (!rateLimit(`settings-logo:${ctx.user.id}`, 20, 60_000))
+    throw bad("Zu viele Logo-Uploads. Bitte eine Minute warten.", 429, "RATE_LIMITED");
+  const contentType = ctx.req.headers.get("content-type") || "";
+  if (!contentType.includes("multipart/form-data"))
+    throw bad("Bitte das Logo als Formular-Upload senden.", 400, "INVALID_UPLOAD");
+  let files: { field: string; file: File }[];
+  try {
+    ({ files } = await parseFormLimited(ctx.req, LOGO_MAX_BYTES + 64 * 1024, "Das Logo darf höchstens 2 MB groß sein."));
+  } catch (err) {
+    if (err instanceof HttpError) throw err;
+    throw bad("Die Datei konnte nicht gelesen werden.", 400, "INVALID_UPLOAD");
+  }
+  const entry = files.find((item) => item.field === "file");
+  if (!entry) throw bad("Bitte eine Bilddatei auswählen.", 400, "FILE_REQUIRED");
+  const file = entry.file;
+  const ext = (file.name.split(".").pop() || "").toLowerCase();
+  if (!["png", "jpg", "jpeg", "webp"].includes(ext))
+    throw bad("Das Logo muss ein PNG-, JPG- oder WebP-Bild sein.", 415, "UNSUPPORTED_TYPE");
+  if (file.size <= 0) throw bad("Die Datei ist leer.", 400, "EMPTY_FILE");
+  if (file.size > LOGO_MAX_BYTES) throw bad("Das Logo darf höchstens 2 MB groß sein.", 413, "FILE_TOO_LARGE");
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  if (!hasImageSignature(bytes, ext)) throw bad("Die Datei ist kein gültiges PNG-, JPG- oder WebP-Bild.", 400, "INVALID_IMAGE");
+  const saved = await saveUpload(file, "branding", {
+    allowed: ["png", "jpg", "jpeg", "webp"],
+    maxBytes: LOGO_MAX_BYTES,
+    name: `logo.${ext}`,
+  });
+  audit(ctx.user.id, "settings.logo_uploaded", "settings", saved.file, { size: saved.size, name: saved.name }, ctx.ip);
+  return ctx.json({ ok: true, logo: saved.file, url: `/files/${saved.file}` }, 201);
+}, { permission: "settings.manage" });
+
+function mergeSettingValues(base: any, patch: any): any {
+  const target = structuredClone(base && typeof base === "object" && !Array.isArray(base) ? base : {});
+  if (!patch || typeof patch !== "object" || Array.isArray(patch)) return target;
+  for (const [key, value] of Object.entries(patch)) {
+    if (["__proto__", "constructor", "prototype"].includes(key)) continue;
+    if (
+      value && typeof value === "object" && !Array.isArray(value) &&
+      target[key] && typeof target[key] === "object" && !Array.isArray(target[key])
+    ) {
+      target[key] = mergeSettingValues(target[key], value);
+    } else {
+      target[key] = value && typeof value === "object" ? structuredClone(value) : value;
+    }
+  }
+  return target;
+}
+
 function sanitizeSettings(group: string, patch: any) {
   const out: any = { ...patch };
+  if ((group === "school" || group === "branding") && out.logo !== undefined) {
+    const logo = String(out.logo || "").trim();
+    out.logo = LOGO_PATH_RE.test(logo) ? logo : "";
+  }
+  if (group === "branding") {
+    if (out.accent !== undefined) out.accent = normalizeHexColor(out.accent, DEFAULT_BRANDING.accent);
+    if (out.accent_soft !== undefined) out.accent_soft = normalizeHexColor(out.accent_soft, DEFAULT_BRANDING.accent_soft);
+    if (out.wall_title !== undefined) out.wall_title = String(out.wall_title || "").trim().slice(0, 80);
+  }
   if (group === "security") {
     if (out.session_idle_minutes !== undefined) out.session_idle_minutes = Math.max(1, Math.min(1440, Number(out.session_idle_minutes) || 20));
     if (out.kiosk_idle_minutes !== undefined) out.kiosk_idle_minutes = Math.max(1, Math.min(240, Number(out.kiosk_idle_minutes) || 5));
-    if (out.password_min_length !== undefined) out.password_min_length = Math.max(6, Math.min(64, Number(out.password_min_length) || 10));
+    if (out.password_min_length !== undefined) out.password_min_length = Math.max(PASSWORD_MIN_LENGTH, Math.min(PASSWORD_MAX_LENGTH, Number(out.password_min_length) || PASSWORD_MIN_LENGTH));
     if (out.max_failed_logins !== undefined) out.max_failed_logins = Math.max(3, Math.min(20, Number(out.max_failed_logins) || 6));
     if (out.lockout_minutes !== undefined) out.lockout_minutes = Math.max(1, Math.min(240, Number(out.lockout_minutes) || 10));
     if (out.session_max_hours !== undefined) out.session_max_hours = Math.max(1, Math.min(720, Number(out.session_max_hours) || 12));
@@ -418,47 +723,6 @@ function sanitizeSettings(group: string, patch: any) {
         ? [...new Set(out.require_2fa_roles.map((role: any) => String(role)).filter((role: string) => allowed.has(role)))]
         : [];
     }
-  }
-  if (group === "lending") {
-    for (const key of ["max_items_per_request", "max_active_loans_per_teacher", "max_advance_days", "overdue_grace_minutes"]) {
-      if (out[key] !== undefined) out[key] = Math.max(0, Math.min(365, Number(out[key]) || 0));
-    }
-  }
-  if (group === "prints" && Array.isArray(out.allowed_extensions)) {
-    out.allowed_extensions = out.allowed_extensions.map((e: string) => String(e).replace(/^\./, "").toLowerCase()).filter(Boolean);
-  }
-  if (group === "prints" && out.pickup_location !== undefined) {
-    out.pickup_location = String(out.pickup_location || "").trim().slice(0, 200);
-  }
-  if (group === "notifications") {
-    if (out.webhook_url !== undefined) {
-      const value = String(out.webhook_url || "").trim();
-      if (value) {
-        try {
-          const parsed = new URL(value);
-          if (!["http:", "https:"].includes(parsed.protocol)) throw new Error("protocol");
-        } catch {
-          throw bad("Die Webhook-URL muss mit http:// oder https:// beginnen.", 400, "INVALID_WEBHOOK");
-        }
-      }
-      out.webhook_url = value.slice(0, 1000);
-    }
-    if (out.webhook_min_level !== undefined) out.webhook_min_level = ["info", "success", "warn", "crit"].includes(out.webhook_min_level) ? out.webhook_min_level : "warn";
-    if (out.overdue_staff_after_hours !== undefined) out.overdue_staff_after_hours = Math.max(1, Math.min(720, Number(out.overdue_staff_after_hours) || 24));
-    if (out.overdue_admin_after_hours !== undefined) out.overdue_admin_after_hours = Math.max(1, Math.min(1440, Number(out.overdue_admin_after_hours) || 72));
-    if (out.smtp_port !== undefined) out.smtp_port = Math.max(1, Math.min(65535, Number(out.smtp_port) || 587));
-    for (const key of ["email_to", "smtp_host", "smtp_user", "smtp_from"]) {
-      if (out[key] !== undefined) out[key] = String(out[key] || "").trim().slice(0, 254);
-    }
-  }
-  if (group === "retention") {
-    for (const key of ["orphan_uploads_days", "import_files_days", "read_notifications_days"]) {
-      if (out[key] !== undefined) out[key] = Math.max(1, Math.min(3650, Number(out[key]) || 180));
-    }
-  }
-  if (group === "inventory") {
-    if (out.label_template !== undefined) out.label_template = ["small", "medium", "large"].includes(out.label_template) ? out.label_template : "medium";
-    if (out.duplicate_similarity !== undefined) out.duplicate_similarity = Math.max(0.5, Math.min(1, Number(out.duplicate_similarity) || 0.82));
   }
   return out;
 }
@@ -583,7 +847,7 @@ DEL("/api/admin/sessions/:id", async (ctx) => {
 /* --------------------------------------------------------------- diagnostics */
 
 GET("/api/admin/diagnostics", async (ctx) => {
-  requirePerm(ctx.user, "diagnostics.view");
+  requireAdmin(ctx.user);
   const integrity = databaseHealth();
   const tableCounts: Record<string, number> = {};
   for (const table of [
@@ -633,6 +897,7 @@ GET("/api/admin/diagnostics", async (ctx) => {
   }
   const backups = listBackupFiles().map(({ name, size, at, key, key_encrypted, bundle }) => ({ name, size, at, key, key_encrypted, bundle }));
   const backupVerification = await getBackupVerification();
+  const externalBackup = getExternalBackupStatus();
   const memory = process.memoryUsage();
   return ctx.json({
     app: {
@@ -672,6 +937,7 @@ GET("/api/admin/diagnostics", async (ctx) => {
     uploads,
     backups,
     backup_verification: backupVerification,
+    external_backup: externalBackup,
     scheduler: getSchedulerStatus(),
     paths: {
       data: config.dataDir,
@@ -681,12 +947,10 @@ GET("/api/admin/diagnostics", async (ctx) => {
       plugins: config.pluginsDir,
     },
     logs: logFiles(),
-    recent_errors: tailLogs(400)
-      .filter((l) => l.includes("[ERROR]") || l.includes("[WARN]"))
-      .slice(-25),
+    recent_errors: recentLogProblems(10),
     system_check: await runSystemCheck(),
   });
-}, { permission: "diagnostics.view" });
+}, { adminOnly: true });
 
 POST("/api/admin/notifications/test", async (ctx) => {
   requirePerm(ctx.user, "settings.manage");
@@ -695,8 +959,34 @@ POST("/api/admin/notifications/test", async (ctx) => {
   return ctx.json(result);
 }, { permission: "settings.manage" });
 
+GET("/api/admin/notifications/deliveries", async (ctx) => {
+  requireAdmin(ctx.user);
+  const limit = Math.max(1, Math.min(200, Math.floor(Number(ctx.query.get("limit")) || 50)));
+  const offset = Math.max(0, Math.min(1_000_000, Math.floor(Number(ctx.query.get("offset")) || 0)));
+  const includeHistory = ctx.query.get("history") !== "0";
+  return ctx.json(listExternalNotificationQueue(limit, offset, includeHistory));
+}, { adminOnly: true });
+
+POST("/api/admin/notifications/deliveries/:id/retry", async (ctx) => {
+  requireAdmin(ctx.user);
+  const result = await retryExternalNotification(ctx.params.id);
+  audit(ctx.user.id, "notifications.retried", "settings", result.delivery.id, {
+    channel: result.delivery.channel,
+    ok: result.ok,
+    attempts: result.delivery.attempts,
+  }, ctx.ip);
+  log(result.ok ? "info" : "warn", "external notification retry requested", {
+    id: result.delivery.id,
+    channel: result.delivery.channel,
+    ok: result.ok,
+    attempts: result.delivery.attempts,
+    by: ctx.user.username,
+  });
+  return ctx.json(result);
+}, { adminOnly: true });
+
 POST("/api/admin/maintenance", async (ctx) => {
-  requirePerm(ctx.user, "diagnostics.view");
+  requireAdmin(ctx.user);
   const b = await ctx.body();
   const action = String(b.action || "");
   let result: any = { ok: true, action };
@@ -744,10 +1034,10 @@ POST("/api/admin/maintenance", async (ctx) => {
   audit(ctx.user.id, `maintenance.${action}`, "system", null, result.detail, ctx.ip);
   log("info", `maintenance ${action}`, { by: ctx.user.username });
   return ctx.json(result);
-}, { permission: "diagnostics.view" });
+}, { adminOnly: true });
 
 POST("/api/admin/backup", async (ctx) => {
-  requirePerm(ctx.user, "diagnostics.view");
+  requireAdmin(ctx.user);
   const bundle = await createBackupBundle();
   const verification = bundle.verification;
   if (!verification.ok) {
@@ -759,35 +1049,48 @@ POST("/api/admin/backup", async (ctx) => {
   } catch {
     /* ignore prune errors */
   }
-  audit(ctx.user.id, "backup.created", "system", null, {
+      audit(ctx.user.id, "backup.created", "system", null, {
     name: bundle.name,
     files: bundle.fileCount,
+    plugins: bundle.plugins.length,
     verified: verification.ok,
     verification_error: verification.error,
+    external_ok: bundle.external.ok,
+    external_archive: bundle.external.archive?.name || null,
+    external_error: bundle.external.error,
   }, ctx.ip);
-  log("info", "backup created", { name: bundle.name, removed, files: bundle.fileCount, verified: verification.ok });
+  log("info", "backup created", {
+    name: bundle.name,
+    removed,
+    files: bundle.fileCount,
+    plugins: bundle.plugins.length,
+    verified: verification.ok,
+    external: bundle.external.configured ? (bundle.external.ok ? "ok" : "failed") : "not-configured",
+  });
   return ctx.json({
     ok: true,
     file: bundle.name,
     key: bundle.keyIncluded,
     files: bundle.fileCount,
+    plugins: bundle.plugins,
     pruned: removed,
     verification,
+    external: bundle.external,
   });
-}, { permission: "diagnostics.view" });
+}, { adminOnly: true });
 
 POST("/api/admin/probe", async (ctx) => {
-  requirePerm(ctx.user, "diagnostics.view");
+  requireAdmin(ctx.user);
   const results = await runProbesNow();
   audit(ctx.user.id, "network.probe_manual", "system", null, { targets: results.length }, ctx.ip);
   return ctx.json({ ok: true, results });
-}, { permission: "diagnostics.view" });
+}, { adminOnly: true });
 
 GET("/api/admin/logs", async (ctx) => {
-  requirePerm(ctx.user, "diagnostics.view");
+  requireAdmin(ctx.user);
   const lines = Math.max(1, Math.min(1000, Math.floor(Number(ctx.query.get("lines")) || 200)));
   return ctx.json({ lines: tailLogs(lines), files: logFiles() });
-}, { permission: "diagnostics.view" });
+}, { adminOnly: true });
 
 /* ---------------------------------------------------------------- demo data */
 
@@ -951,6 +1254,7 @@ POST("/api/admin/demo/purge", async (ctx) => {
         "user_recovery_codes",
         "calendar_tokens",
         "saved_views",
+        "user_permission_presets",
       ]) {
         q(`DELETE FROM ${table} WHERE user_id IN (${placeholders})`).run(...demoUserIds);
       }

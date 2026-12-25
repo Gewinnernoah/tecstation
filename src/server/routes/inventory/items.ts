@@ -1,4 +1,4 @@
-import { audit, can, nextCode, now, q, requirePerm, uid } from "../../db";
+import { audit, can, nextCode, now, q, requirePerm, tx, uid } from "../../db";
 import { bad, GET, PATCH, POST, saveUpload } from "../../http";
 import { changed } from "../../realtime";
 import { assertFreshUpdate } from "../../concurrency";
@@ -107,12 +107,16 @@ GET(
        WHERE e.item_id = ? ORDER BY e.created_at DESC LIMIT 120`
     ).all(row.id).map(itemEventOut);
     const roomId = item.storage?.room_id || null;
-    const ticketScope = ticketListScope(can(ctx.user, "tickets.view_all"), ctx.user.id, "tickets");
-    const tickets = q<any>(
-      `SELECT id, code, title, status, priority, created_at FROM tickets
-       WHERE (item_id = ? ${roomId ? "OR room_id = ?" : ""}) AND ${ticketScope.where}
-       ORDER BY created_at DESC LIMIT 20`
-    ).all(row.id, ...(roomId ? [roomId] : []), ...ticketScope.args);
+    const tickets = can(ctx.user, "tickets.view")
+      ? (() => {
+          const ticketScope = ticketListScope(can(ctx.user, "tickets.view_all"), ctx.user.id, "tickets");
+          return q<any>(
+            `SELECT id, code, title, status, priority, created_at FROM tickets
+             WHERE (item_id = ? ${roomId ? "OR room_id = ?" : ""}) AND ${ticketScope.where}
+             ORDER BY created_at DESC LIMIT 20`
+          ).all(row.id, ...(roomId ? [roomId] : []), ...ticketScope.args);
+        })()
+      : [];
     const repairCosts = q<any>("SELECT coalesce(sum(cost_cents), 0) AS cents FROM repairs WHERE item_id = ?").get(row.id)?.cents || 0;
     return ctx.json({
       item,
@@ -154,6 +158,9 @@ POST(
       fields.maintenance_interval_days === undefined || fields.maintenance_interval_days === ""
         ? null
         : intParam(fields.maintenance_interval_days, 180, 1, 3650);
+    const truthy = (value: any) => value === true || value === "true" || value === "1" || value === 1;
+    const requiresLicense = truthy(fields.requires_license) ? 1 : 0;
+    const requiresInstruction = truthy(fields.requires_instruction) ? 1 : 0;
     const id = uid();
     const ts = now();
     let photo: string | null = null;
@@ -165,8 +172,8 @@ POST(
     q(
       `INSERT INTO items (id, inv_no, name, category, manufacturer, model, serial, barcode, nfc_uid, status, condition, audience,
         storage_id, value_cents, purchase_date, warranty_end, next_maintenance_at, last_maintenance_at, maintenance_interval_days,
-        notes, requires_charge, photo, archived, created_at, updated_at)
-       VALUES (${new Array(25).fill("?").join(",")})`
+        notes, requires_charge, requires_license, requires_instruction, photo, archived, created_at, updated_at)
+       VALUES (${new Array(27).fill("?").join(",")})`
     ).run(
       id,
       invNo,
@@ -189,6 +196,8 @@ POST(
       maintenanceInterval,
       String(fields.notes || "").trim() || null,
       fields.requires_charge === true || fields.requires_charge === "true" || fields.requires_charge === "1" ? 1 : 0,
+      requiresLicense,
+      requiresInstruction,
       photo,
       0,
       ts,
@@ -221,10 +230,10 @@ PATCH(
     let ids: string[];
     let fields: Record<string, any> = {};
     if (snapshots) {
-      ids = [...new Set(snapshots.map((entry: any) => entry.id).filter(Boolean))];
+      ids = [...new Set<string>(snapshots.map((entry: any) => String(entry.id || "")).filter(Boolean))];
       if (!ids.length) throw bad("Keine Geräte für die Wiederherstellung angegeben.", 400, "NO_IDS");
     } else {
-      ids = [...new Set((Array.isArray(body.ids) ? body.ids : []).map(String).filter(Boolean))].slice(0, 500);
+      ids = [...new Set<string>((Array.isArray(body.ids) ? body.ids : []).map(String).filter(Boolean))].slice(0, 500);
       if (!ids.length) throw bad("Bitte mindestens ein Gerät auswählen.", 400, "NO_IDS");
       if ("status" in body) {
         if (!ITEM_STATUSES.includes(body.status)) throw bad("Ungültiger Status.", 400, "INVALID_STATUS");
@@ -265,6 +274,7 @@ PATCH(
       kit_ids: q<any>("SELECT kit_id FROM kit_items WHERE item_id = ?").all(row.id).map((entry: any) => entry.kit_id),
     }));
     let updated = 0;
+    tx(() => {
     for (const row of rows) {
       const patch = snapshots ? snapshots.find((entry: any) => entry.id === row.id) || {} : fields;
       const entries = Object.entries(patch).filter(([key, value]) => !["id", "kit_id", "kit_ids"].includes(key) && value !== undefined);
@@ -303,6 +313,7 @@ PATCH(
       });
       updated += 1;
     }
+    });
     audit(ctx.user.id, snapshots ? "items.bulk_restored" : "items.bulk_updated", "item", null, { ids, fields, snapshots: snapshots ? snapshots.length : undefined }, ctx.ip);
     changed("inventory");
     return ctx.json({ ok: true, updated, previous });
@@ -339,6 +350,8 @@ PATCH(
       "status",
       "value_cents",
       "requires_charge",
+      "requires_license",
+      "requires_instruction",
     ];
     const updates: string[] = [];
     const args: any[] = [];
@@ -346,7 +359,7 @@ PATCH(
     for (const key of allowed) {
       if (!(key in body)) continue;
       let value = body[key];
-      if (key === "requires_charge") value = value ? 1 : 0;
+      if (["requires_charge", "requires_license", "requires_instruction"].includes(key)) value = value ? 1 : 0;
       if (key === "value_cents") value = intParam(value, 0, 0, 100000000);
       if (key === "nfc_uid") {
         value = String(value || "").trim().toUpperCase() || null;
@@ -396,6 +409,8 @@ PATCH(
           status: "Status",
           value_cents: "Wert",
           requires_charge: "Ladepflicht",
+          requires_license: "Geräteführerschein erforderlich",
+          requires_instruction: "Einweisung erforderlich",
         } as Record<string, string>)[key] || key;
       const changedKeys = Object.keys(changes);
       if (changes.status !== undefined) {

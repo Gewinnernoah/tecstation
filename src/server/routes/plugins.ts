@@ -6,14 +6,17 @@ import { log } from "../logger";
 import {
   clearFailedPackages,
   getActivePlugin,
-  installUploadedPlugin,
+  installPluginFromGithub,
   listPluginsForUser,
   pluginPermissionAllows,
   pluginStatus,
+  PluginUpdateError,
   readPluginAsset,
   readPluginClient,
   removePlugin,
+  runPluginUpdateCheck,
   scanPluginsNow,
+  updatePluginFromGithub,
 } from "../plugins";
 
 /** UI plugins available to the signed-in user. */
@@ -73,44 +76,79 @@ GET("/api/plugins", async (ctx) => {
   });
 }, { permission: "settings.manage" });
 
-POST("/api/plugins/upload", async (ctx) => {
-  const contentType = ctx.req.headers.get("content-type") || "";
-  if (!contentType.includes("multipart/form-data")) throw bad("Bitte eine .zip-Datei als Formular-Upload senden.", 400, "INVALID_UPLOAD");
-  let form: FormData;
+POST("/api/plugins/github", async (ctx) => {
+  let body: any;
   try {
-    form = await ctx.req.formData();
+    body = await ctx.body();
   } catch {
-    throw bad("Der Upload konnte nicht gelesen werden.", 400, "INVALID_UPLOAD");
+    throw bad("Der GitHub-Link konnte nicht gelesen werden.", 400, "INVALID_BODY");
   }
-  let file: File | null = null;
-  for (const value of form.values()) {
-    if (value instanceof File) {
-      file = value;
-      break;
+  const link = typeof body?.url === "string" ? body.url.trim() : "";
+  if (!link) throw bad("Bitte einen GitHub-Link angeben.", 400, "URL_REQUIRED");
+  if (link.length > 500) throw bad("Der GitHub-Link ist zu lang (maximal 500 Zeichen).", 400, "URL_TOO_LONG");
+  try {
+    const result = await installPluginFromGithub(link, { actorId: ctx.user.id, ip: ctx.ip });
+    log("info", "plugin installed from github via admin", {
+      id: result.plugin.id,
+      version: result.plugin.version,
+      action: result.action,
+      repo: result.release.repo,
+      by: ctx.user.username,
+    });
+    return ctx.json({ ok: true, ...result, ...pluginStatus() });
+  } catch (error: any) {
+    const message = String(error?.message || error);
+    const upstream = /GitHub ist nicht erreichbar|GitHub-Download fehlgeschlagen|Rate-Limit|HTTP \d+/.test(message);
+    throw bad(message, upstream ? 502 : 400, upstream ? "GITHUB_ERROR" : "PLUGIN_INVALID");
+  }
+}, { permission: "settings.manage" });
+
+POST("/api/plugins/check-updates", async (ctx) => {
+  const results = await runPluginUpdateCheck({ actorId: ctx.user.id, ip: ctx.ip, automatic: false });
+  for (const entry of results) {
+    if (entry.status === "available") {
+      log("info", "plugin update available; approval required", {
+        id: entry.id,
+        version: entry.latest_version || entry.tag,
+        by: ctx.user.username,
+      });
     }
   }
-  if (!file || !file.name) throw bad("Bitte eine Plugin-ZIP-Datei auswählen.", 400, "FILE_REQUIRED");
-  if (!/\.zip$/i.test(file.name)) throw bad("Erweiterungen müssen als .zip-Datei hochgeladen werden.", 415, "UNSUPPORTED_TYPE");
-  if (file.size <= 0) throw bad("Die Datei ist leer.", 400, "EMPTY_FILE");
-  if (file.size > config.pluginMaxBytes)
-    throw bad(`Die Datei ist zu groß (maximal ${Math.round(config.pluginMaxBytes / 1024 / 1024)} MB).`, 413, "FILE_TOO_LARGE");
-  let plugin: { id: string; version: string; name: string };
-  let action: "installed" | "updated";
+  return ctx.json({ ok: true, results, ...pluginStatus() });
+}, { permission: "settings.manage" });
+
+POST("/api/plugins/:id/update", async (ctx) => {
+  let body: any = {};
   try {
-    const result = await installUploadedPlugin(file.name, new Uint8Array(await file.arrayBuffer()));
-    plugin = result.plugin;
-    action = result.action;
-  } catch (error: any) {
-    throw bad(String(error?.message || error), 400, "PLUGIN_INVALID");
+    body = await ctx.body();
+  } catch {
+    body = {};
   }
-  audit(ctx.user.id, "plugin.installed", "plugin", plugin.id, {
-    version: plugin.version,
-    action,
-    source: "upload",
-    file: file.name,
-  }, ctx.ip);
-  log("info", "plugin uploaded via admin", { id: plugin.id, version: plugin.version, action, by: ctx.user.username });
-  return ctx.json({ ok: true, plugin, action, ...pluginStatus() });
+  try {
+    const result = await updatePluginFromGithub(ctx.params.id, {
+      actorId: ctx.user.id,
+      ip: ctx.ip,
+      approved: body?.approve === true,
+      expectedTag: typeof body?.tag === "string" ? body.tag : undefined,
+      expectedAsset: typeof body?.asset === "string" ? body.asset : undefined,
+      expectedDigest: typeof body?.digest === "string" ? body.digest : undefined,
+    });
+    if (result.status === "updated") {
+      log("info", "plugin updated via admin with approval", {
+        id: ctx.params.id,
+        version: result.to_version,
+        tag: result.tag,
+        asset: result.asset,
+        by: ctx.user.username,
+      });
+    }
+    return ctx.json({ ok: result.status !== "error", result, ...pluginStatus() });
+  } catch (error: any) {
+    if (error instanceof PluginUpdateError) throw bad(error.message, error.status, error.code);
+    const message = String(error?.message || error);
+    if (message.includes("nicht gefunden")) throw bad(message, 404, "NOT_FOUND");
+    throw bad(message, 400, "NO_SOURCE");
+  }
 }, { permission: "settings.manage" });
 
 POST("/api/plugins/rescan", async (ctx) => {

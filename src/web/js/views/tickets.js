@@ -1,7 +1,7 @@
 import { api } from "../api.js";
 import { page } from "../router.js";
-import { badge, bytes, emptyState, esc, fmtDateTime, handleFormError, icon, networkSourceLabel, openModal, printDocument, PRIORITY, priorityBadge, TICKET_STATUS, ticketStatusBadge, timeAgo, toast, withBusy } from "../ui.js";
-import { pageHeader, roomOptions } from "./shared.js";
+import { badge, bytes, comboboxData, comboboxHtml, emptyState, esc, fmtDateTime, handleFormError, icon, networkSourceLabel, openModal, printDocument, PRIORITY, priorityBadge, setComboboxValue, TICKET_STATUS, ticketStatusBadge, timeAgo, toast, validateCombobox, wireComboboxes, withBusy } from "../ui.js";
+import { pageHeader, roomComboboxHtml } from "./shared.js";
 import { mountSavedViews, renderSavedViews } from "../saved-views.js";
 
 async function runSpeedtest() {
@@ -59,21 +59,23 @@ function openNewTicket(categories, rooms, ctx, options = {}) {
     return;
   }
   let sample = null;
+  let suggestionTimer = null;
   const requestTemplates = (options.templates || []).filter((t) => t.kind === "request" && (!t.category_key || usable.some((c) => c.key === t.category_key)));
   const items = options.items || [];
   const { modal, close } = openModal({
     title: "Neues Support-Ticket",
     size: "wide",
+    onClose: () => clearTimeout(suggestionTimer),
     body: `<form id="ticket-form" class="form-grid">
       ${requestTemplates.length ? `<div class="field span-all"><label>Vorlage <span class="faint tiny">(optional, füllt das Formular vor)</span></label>
         <select class="select" id="ticket-template"><option value="">— Vorlage wählen —</option>${requestTemplates.map((t) => `<option value="${esc(t.id)}">${esc(t.name)}</option>`).join("")}</select></div>` : ""}
       <div class="field span-2"><label>Kategorie *</label><select class="select" id="ticket-category" name="category" required>
         ${usable.map((c) => `<option value="${esc(c.key)}" data-room="${c.requires_room ? "1" : ""}" data-network="${c.auto_network_test ? "1" : ""}" data-priority="${esc(c.default_priority || "normal")}">${esc(c.name)}</option>`).join("")}
       </select><div class="hint" id="category-hint"></div></div>
-      <div class="field"><label>Raum <span id="room-required" class="faint tiny"></span></label>
-        <select class="select" id="ticket-room" name="room_id"><option value="">— Raum wählen —</option>${roomOptions(rooms)}</select></div>
-      ${items.length ? `<div class="field"><label>Betroffenes Gerät <span class="faint tiny">(optional)</span></label>
-        <select class="select" id="ticket-item"><option value="">— Kein Gerät —</option>${items.map((item) => `<option value="${esc(item.id)}" data-room="${esc(item.storage?.room_id || "")}">${esc(item.name)} · ${esc(item.inv_no || "")}</option>`).join("")}</select></div>` : ""}
+      <div class="field"><label for="ticket-room-search">Raum <span id="room-required" class="faint tiny"></span></label>
+        ${roomComboboxHtml({ id: "ticket-room", name: "room_id", rooms, allowEmpty: true })}</div>
+      ${items.length ? `<div class="field"><label for="ticket-item-search">Betroffenes Gerät <span class="faint tiny">(optional)</span></label>
+        ${comboboxHtml({ id: "ticket-item", allowEmpty: true, placeholder: "Gerät suchen – Name oder Inventarnr. eintippen …", emptyHint: "Bitte Gerätenamen eingeben, um passende Geräte zu sehen.", options: items.map((item) => ({ id: item.id, label: item.name, sub: [item.inv_no, item.category].filter(Boolean).join(" · "), keywords: `${item.inv_no || ""} ${item.category || ""} ${item.serial || ""}`, data: { room: item.storage?.room_id || "" } })) })}</div>` : ""}
       <div class="field"><label>Priorität</label><select class="select" id="ticket-priority" name="priority">
         ${Object.keys(PRIORITY).map((value) => `<option value="${value}" ${value === "normal" ? "selected" : ""}>${PRIORITY[value][0]}</option>`).join("")}
       </select></div>
@@ -99,7 +101,6 @@ function openNewTicket(categories, rooms, ctx, options = {}) {
       const descriptionInput = modal.querySelector("#ticket-description");
       const hint = modal.querySelector("#category-hint");
       const suggestionBox = modal.querySelector("#ticket-suggestions");
-      let suggestionTimer = null;
       let suggestionSeq = 0;
       const sync = () => {
         const option = categorySelect.selectedOptions[0];
@@ -168,15 +169,16 @@ function openNewTicket(categories, rooms, ctx, options = {}) {
       titleInput.addEventListener("input", scheduleSuggestions);
       descriptionInput.addEventListener("input", scheduleSuggestions);
       sync();
-      if (options.presetRoomId && rooms.some((r) => r.id === options.presetRoomId)) roomSelect.value = options.presetRoomId;
-      if (options.presetItemId && itemSelect && [...itemSelect.options].some((o) => o.value === options.presetItemId)) {
-        itemSelect.value = options.presetItemId;
-        const roomFromItem = itemSelect.selectedOptions[0]?.dataset.room;
-        if (!roomSelect.value && roomFromItem) roomSelect.value = roomFromItem;
+      if (options.presetRoomId && rooms.some((r) => r.id === options.presetRoomId)) setComboboxValue(modal, "ticket-room", options.presetRoomId);
+      const syncRoomFromItem = () => {
+        const roomFromItem = comboboxData(modal, "ticket-item").room;
+        if (!roomSelect.value && roomFromItem) setComboboxValue(modal, "ticket-room", roomFromItem);
+      };
+      if (options.presetItemId && setComboboxValue(modal, "ticket-item", options.presetItemId)) {
+        syncRoomFromItem();
       }
       itemSelect?.addEventListener("change", () => {
-        const roomFromItem = itemSelect.selectedOptions[0]?.dataset.room;
-        if (!roomSelect.value && roomFromItem) roomSelect.value = roomFromItem;
+        syncRoomFromItem();
         scheduleSuggestions();
       });
       if (templateSelect) {
@@ -193,7 +195,7 @@ function openNewTicket(categories, rooms, ctx, options = {}) {
       modal.querySelector("#run-speedtest").addEventListener("click", async (event) => {
         if (!roomSelect.value) {
           toast("Bitte zuerst den Raum wählen, damit die Messung zugeordnet werden kann.", "warn");
-          roomSelect.focus();
+          modal.querySelector("#ticket-room-search")?.focus();
           return;
         }
         await withBusy(event.currentTarget, async () => {
@@ -214,12 +216,14 @@ function openNewTicket(categories, rooms, ctx, options = {}) {
       });
       modal.querySelector("#ticket-submit").addEventListener("click", async (event) => {
         const form = modal.querySelector("#ticket-form");
+        if (!validateCombobox(modal, "ticket-item", { allowEmpty: true })) return;
+        if (!validateCombobox(modal, "ticket-room", { allowEmpty: true })) return;
         if (!form.reportValidity())
           return;
         const option = categorySelect.selectedOptions[0];
         if (option?.dataset.room === "1" && !roomSelect.value) {
           toast("Diese Kategorie erfordert einen Raum.", "warn");
-          roomSelect.focus();
+          modal.querySelector("#ticket-room-search")?.focus();
           return;
         }
         await withBusy(event.currentTarget, async () => {
@@ -441,6 +445,7 @@ async function loadList(ctx) {
   return { ...data, rooms: ctx.refs?.rooms || [], filters: params, limit, offset, view, templates, items, team };
 }
 page("/tickets", {
+  permissions: ["tickets.view"],
   title: "Support-Tickets",
   refreshOn: ["tickets", "network"],
   async load(ctx) {
@@ -508,7 +513,7 @@ page("/tickets", {
           <div class="input-icon" style="flex:1;min-width:200px">${icon("search", 15)}
             <input class="input" name="q" value="${esc(data.filters.q || "")}" placeholder="Code, Titel oder Beschreibung suchen…" /></div>
           <select class="select" name="category" style="width:auto"><option value="">Alle Kategorien</option>${(data.categories || []).filter((c) => c.enabled).map((c) => `<option value="${esc(c.key)}" ${data.filters.category === c.key ? "selected" : ""}>${esc(c.name)}</option>`).join("")}</select>
-          <select class="select" name="room_id" style="width:auto"><option value="">Alle Räume</option>${(data.rooms || []).map((r) => `<option value="${esc(r.id)}" ${data.filters.room_id === r.id ? "selected" : ""}>${esc(r.name)}</option>`).join("")}</select>
+          <div style="width:220px">${roomComboboxHtml({ id: "ticket-filter-room", name: "room_id", value: data.filters.room_id || "", rooms: data.rooms || [], allowEmpty: true, placeholder: "Alle Räume – Name oder Nummer suchen …", emptyHint: "Bitte Raumnamen oder Nummer eingeben, um passende Räume zu sehen." })}</div>
           <button class="btn btn--sm btn--soft" type="submit">${icon("filter", 14)} Filtern</button>
         </form>
         <a class="chip chip--button ${!data.filters.open ? "chip--active" : ""}" href="#/tickets?all=1${data.filters.category ? `&category=${esc(data.filters.category)}` : ""}">${canViewAll ? "Alle anzeigen" : "Auch geschlossene"}</a>
@@ -541,6 +546,7 @@ page("/tickets", {
     </div>`;
   },
   mount(root, data, ctx) {
+    wireComboboxes(root);
     mountSavedViews(root, "tickets", ctx.query, ctx);
     root.querySelector("#manage-categories")?.addEventListener("click", () => openCategoryManager(ctx));
     root.querySelector("#manage-templates")?.addEventListener("click", () => openTemplateManager(ctx));
@@ -557,6 +563,7 @@ page("/tickets", {
     }
     root.querySelector("#ticket-filters")?.addEventListener("submit", (event) => {
       event.preventDefault();
+      if (!validateCombobox(root, "ticket-filter-room", { allowEmpty: true })) return;
       const form = event.currentTarget;
       const params = new URLSearchParams;
       if (form.q.value.trim())
@@ -606,9 +613,10 @@ function printTicket(ticket, school) {
     <h2>Arbeitsprotokoll</h2>
     <table><thead><tr><th>Wann</th><th>Autor</th><th>Notiz</th></tr></thead><tbody>${(ticket.comments || []).filter((c) => !c.internal).map((c) => `<tr><td>${esc(fmtDateTime(c.created_at))}</td><td>${esc(c.author_name || "")}</td><td>${esc(c.body)}</td></tr>`).join("")}</tbody></table>
     ${ticket.resolution ? `<h2>Lösung</h2><p>${esc(ticket.resolution)}</p>` : ""}
-    <div class="sig-row"><div class="sig">Unterschrift Technik</div><div class="sig">Raumverantwortliche/r / Datum</div></div>`, { schoolName: school?.name || "TEC Station" });
+    <div class="sig-row"><div class="sig">Unterschrift Technik</div><div class="sig">Raumverantwortliche/r / Datum</div></div>`, { schoolName: school?.name || "" });
 }
 page("/tickets/:id", {
+  permissions: ["tickets.view"],
   title: "Ticket",
   refreshOn: ["tickets"],
   async load(ctx) {
@@ -634,8 +642,8 @@ page("/tickets/:id", {
           <div class="card-body">
             <div class="row row--wrap" style="gap:6px">
               <span class="chip">${esc(ticket.category_name || ticket.category)}</span>
-              ${ticket.room_name ? (ctx.has("monitoring.view") ? `<a class="chip chip--button" href="#/rooms/${esc(ticket.room_id)}">${icon("map", 12)} ${esc(ticket.room_name)}</a>` : `<span class="chip">${icon("map", 12)} ${esc(ticket.room_name)}</span>`) : ""}
-              ${ticket.item ? (ctx.has("inventory.view") ? `<a class="chip chip--button" href="#/inventory/${esc(ticket.item.id)}">${icon("box", 12)} ${esc(ticket.item.name)} · ${esc(ticket.item.inv_no || "")}</a>` : `<span class="chip">${icon("box", 12)} ${esc(ticket.item.name)}</span>`) : ""}
+              ${ticket.room_name ? (ctx.has("members.view") ? `<a class="chip chip--button" href="#/rooms/${esc(ticket.room_id)}">${icon("map", 12)} ${esc(ticket.room_name)}</a>` : `<span class="chip">${icon("map", 12)} ${esc(ticket.room_name)}</span>`) : ""}
+              ${ticket.item ? (ctx.has("inventory.view") && ctx.user?.role !== "teacher" ? `<a class="chip chip--button" href="#/inventory/${esc(ticket.item.id)}">${icon("box", 12)} ${esc(ticket.item.name)} · ${esc(ticket.item.inv_no || "")}</a>` : `<span class="chip">${icon("box", 12)} ${esc(ticket.item.name)}</span>`) : ""}
               <span class="chip">${icon("user", 12)} ${esc(ticket.requester_name || "—")}</span>
               ${ticket.assigned_to ? `<span class="chip">${icon("wrench", 12)} ${esc(ticket.assignee_name || "")}</span>` : `<span class="chip chip--warn">nicht zugewiesen</span>`}
             </div>
@@ -664,7 +672,7 @@ page("/tickets/:id", {
               <div class="form-grid form-grid--2">
                 <div class="field"><label>Status</label><select class="select" id="ticket-status">${Object.keys(TICKET_STATUS).map((s) => `<option value="${s}" ${ticket.status === s ? "selected" : ""}>${TICKET_STATUS[s][0]}</option>`).join("")}</select></div>
                 <div class="field"><label>Priorität</label><select class="select" id="ticket-prio">${Object.keys(PRIORITY).map((p) => `<option value="${p}" ${ticket.priority === p ? "selected" : ""}>${PRIORITY[p][0]}</option>`).join("")}</select></div>
-                <div class="field span-2"><label>Zugewiesen an</label><select class="select" id="ticket-assignee"><option value="">Nicht zugewiesen</option>${(data.staff || []).map((s) => `<option value="${esc(s.id)}" ${ticket.assigned_to === s.id ? "selected" : ""}>${esc(s.display_name)}</option>`).join("")}</select></div>
+                <div class="field span-2"><label for="ticket-assignee-search">Zugewiesen an</label>${comboboxHtml({ id: "ticket-assignee", value: ticket.assigned_to || "", allowEmpty: true, options: (data.staff || []).map((s) => ({ id: s.id, label: s.display_name, sub: s.username ? `@${s.username}` : s.role || "" })), placeholder: "Person suchen – Name eintippen …", emptyHint: "Bitte Namen eingeben. Leer lassen = nicht zugewiesen." })}</div>
                 <div class="field span-2"><label>Lösung</label><textarea class="textarea" id="ticket-resolution" placeholder="Was hat geholfen?">${esc(ticket.resolution || "")}</textarea></div>
               </div>
               <div class="right mt-1"><button class="btn btn--primary btn--sm" id="ticket-save">${icon("check", 14)} Speichern</button></div>
@@ -697,6 +705,7 @@ page("/tickets/:id", {
   mount(root, data, ctx) {
     const ticket = data.ticket;
     const canManage = ctx.has("tickets.manage");
+    wireComboboxes(root);
     root.querySelector("#insert-reply-template")?.addEventListener("click", () => {
       const select = root.querySelector("#reply-template");
       const template = (data.reply_templates || []).find((t) => t.id === select?.value);
@@ -724,6 +733,7 @@ page("/tickets/:id", {
     });
     if (canManage) {
       root.querySelector("#ticket-save")?.addEventListener("click", async (event) => {
+        if (!validateCombobox(root, "ticket-assignee", { allowEmpty: true })) return;
         await withBusy(event.currentTarget, async () => {
           try {
             await api.patch(`/api/tickets/${ticket.id}`, {

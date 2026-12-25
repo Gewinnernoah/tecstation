@@ -5,7 +5,7 @@ export const NAV = [
     group: "Arbeitsbereich",
     items: [
       { path: "/dashboard", label: "Übersicht", icon: "grid" },
-      { path: "/my-day", label: "Mein Tag", icon: "sun" },
+      { path: "/my-day", label: "Mein Tag", icon: "sun", hideRoles: ["teacher"] },
       { path: "/loans", label: "Meine Ausleihen", icon: "clock", perm: "lending.request", badge: "overdue" },
       { path: "/calendar", label: "Kalender", icon: "calendar", perm: "inventory.view" },
       { path: "/tasks", label: "Aufgaben", icon: "list", perm: "tasks.view", badge: "my_tasks" }
@@ -14,47 +14,37 @@ export const NAV = [
   {
     group: "Ausstattung",
     items: [
-      { path: "/inventory", label: "Inventar", icon: "box", perm: "inventory.view", badge: "overdue" },
-      { path: "/scan", label: "Mobiler Scan", icon: "scan", permAny: ["inventory.audit", "lending.process", "inventory.view"] },
-      { path: "/reserve", label: "Reservieren", icon: "calendar", perms: ["lending.request", "inventory.view"] },
-      { path: "/lending", label: "Ausleihtheke", icon: "scan", perm: "lending.process", badge: "loans_pending" },
-      { path: "/inventory/repairs", label: "Reparaturen", icon: "wrench", perm: "inventory.manage" }
+      { path: "/inventory", label: "Inventar", icon: "box", perm: "inventory.view", badge: "overdue", hideRoles: ["teacher"] },
+      { path: "/scan", label: "Mobiler Scan", icon: "scan", permAny: ["inventory.audit", "lending.process", "inventory.view"], hideRoles: ["teacher"] },
+      { path: "/reserve", label: "Reservieren", icon: "calendar", perms: ["lending.request", "inventory.view"], hideRoles: ["teacher"] },
+      { path: "/lending", label: "Ausleihtheke", icon: "scan", perm: "lending.process", badge: "loans_pending", hideRoles: ["teacher"] },
+      { path: "/inventory/repairs", label: "Reparaturen", icon: "wrench", perm: "inventory.manage", hideRoles: ["teacher"] },
+      { path: "/maintenance", label: "Prüfung & Wartung", icon: "wrench", perm: "inventory.manage", hideRoles: ["teacher"] }
     ]
   },
   {
     group: "Support",
     items: [
-      { path: "/tickets", label: "Tickets", icon: "ticket", badge: "tickets_open" },
-      { path: "/prints", label: "3D-Druck", icon: "printer", perm: "prints.request", badge: "prints_queue" },
-      { path: "/events", label: "Veranstaltungen", icon: "star", perm: "events.view" },
+      { path: "/tickets", label: "Tickets", icon: "ticket", perm: "tickets.view", badge: "tickets_open" },
       { path: "/kb", label: "Hilfe-Center", icon: "book" }
     ]
   },
   {
     group: "Gebäude",
     items: [
-      { path: "/rooms", label: "Räume & Plan", icon: "map", perm: "monitoring.view" },
-      { path: "/monitoring", label: "Netzwerk", icon: "activity", perm: "monitoring.view" },
-      { path: "/analytics", label: "Auswertungen", icon: "chart", perm: "analytics.view" },
+      { path: "/rooms", label: "Räume & Plan", icon: "map", perm: "members.view" },
+      { path: "/analytics", label: "Auswertungen", icon: "chart", roles: ["admin"] },
       { path: "/insights", label: "Hinweise", icon: "zap", perm: "insights.view", badge: "insights" }
-    ]
-  },
-  {
-    group: "Sicherheit",
-    items: [
-      { path: "/vault", label: "Passwörter", icon: "key", prefix: "passwords." }
     ]
   },
   {
     group: "Administration",
     items: [
       { path: "/admin/users", label: "Benutzer", icon: "users", perm: "users.manage" },
-      { path: "/admin/import", label: "Datenimport", icon: "upload", permAny: ["users.manage", "inventory.manage", "monitoring.manage"] },
       { path: "/admin/settings", label: "Einstellungen", icon: "settings", perm: "settings.manage" },
-      { path: "/admin/plugins", label: "Erweiterungen", icon: "layers", perm: "settings.manage" },
       { path: "/admin/audit", label: "Audit-Protokoll", icon: "list", perm: "audit.view" },
-      { path: "/admin/diagnostics", label: "Diagnose", icon: "cpu", perm: "diagnostics.view" },
-      { path: "/system-check", label: "Systemcheck", icon: "shield", perm: "diagnostics.view" }
+      { path: "/admin/diagnostics", label: "Diagnose", icon: "cpu", roles: ["admin"] },
+      { path: "/system-check", label: "Systemcheck", icon: "shield", roles: ["admin"] }
     ]
   }
 ];
@@ -75,14 +65,15 @@ export function badgeClass(key) {
 export function navHtml(state) {
   const perms = new Set(state.me?.user?.permissions || []);
   return NAV.map((group) => {
-    const items = group.items.filter((item) => (!item.perm || perms.has(item.perm)) && (!item.permAny || item.permAny.some((perm) => perms.has(perm))) && (!item.perms || item.perms.every((perm) => perms.has(perm))) && (!item.prefix || [...perms].some((perm) => perm.startsWith(item.prefix))));
+    const items = group.items.filter((item) => (state.me?.user?.role === "admin" || !item.perm || perms.has(item.perm)) && (!item.permAny || item.permAny.some((perm) => perms.has(perm))) && (!item.perms || item.perms.every((perm) => perms.has(perm))) && (!item.prefix || [...perms].some((perm) => perm.startsWith(item.prefix))) && (!item.hideRoles || !item.hideRoles.includes(state.me?.user?.role)) && (!item.roles || item.roles.includes(state.me?.user?.role)));
     if (!items.length)
       return "";
-    return `<div class="nav-group"><div class="nav-group-title">${esc(group.group)}</div>${items.map((item) => {
+    return `<div class="nav-group" role="group" aria-label="${esc(group.group)}"><div class="nav-group-title" aria-hidden="true">${esc(group.group)}</div>${items.map((item) => {
       const count = item.badge ? badgeValue(state, item.badge) : 0;
-      return `<a class="nav-link" href="#${item.path}" data-nav-path="${esc(item.path)}" title="${esc(item.label)}">
+      const accessibleLabel = count ? `${item.label}, ${count} ${count === 1 ? "Hinweis" : "Hinweise"}` : item.label;
+      return `<a class="nav-link" href="#${item.path}" data-nav-path="${esc(item.path)}" title="${esc(item.label)}" aria-label="${esc(accessibleLabel)}">
           ${icon(item.icon, 18)}<span class="nav-label">${esc(item.label)}</span>
-          ${count ? `<span class="nav-badge ${badgeClass(item.badge)}" data-badge="${esc(item.badge)}">${count > 99 ? "99+" : count}</span>` : ""}
+          ${count ? `<span class="nav-badge ${badgeClass(item.badge)}" data-badge="${esc(item.badge)}" aria-hidden="true">${count > 99 ? "99+" : count}</span>` : ""}
         </a>`;
     }).join("")}</div>`;
   }).join("");

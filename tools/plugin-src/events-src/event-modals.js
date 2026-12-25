@@ -1,6 +1,6 @@
-import { api } from "../api.js";
-import { bytes, confirmDialog, esc, fmtDateTime, icon, openModal, PRIORITY, toast } from "../ui.js";
-import { openFormModal } from "../form-modal.js";
+import { api } from "./plugin-api.js";
+import { bytes, confirmDialog, esc, fmtDateTime, icon, openModal, PRIORITY, toast } from "/js/ui.js";
+import { openFormModal } from "/js/form-modal.js";
 import {
   APPROVAL_LABELS,
   EVENT_STATUS_LABELS,
@@ -8,8 +8,8 @@ import {
   EVENT_TYPE_LABELS,
   MATERIAL_AREA_LABELS,
   SCHEDULE_KIND_LABELS,
-} from "../../../shared/domain.js";
-import { roomOptions } from "./shared.js";
+} from "/shared/domain.js";
+import { roomComboboxHtml } from "/js/views/shared.js";
 import { dateInput, itemOptions, taskStatus, toInput } from "./event-shared.js";
 
 function renderConflictNotice(container, conflicts) {
@@ -45,7 +45,7 @@ function openEventModal(event, rooms, staff, templates, ctx) {
       <div class="field"><label>Priorität</label><select class="select" id="ev-priority">${Object.entries(PRIORITY).map(([value, [label]]) => `<option value="${value}" ${(event?.priority || "normal") === value ? "selected" : ""}>${label}</option>`).join("")}</select></div>
       <div class="field"><label>Status</label><select class="select" id="ev-status">${Object.entries(EVENT_STATUS_LABELS).map(([value, label]) => `<option value="${value}" ${(event?.status || "planning") === value ? "selected" : ""}>${label}</option>`).join("")}</select></div>
       <div class="field"><label>Freigabe</label><select class="select" id="ev-approval">${Object.entries(APPROVAL_LABELS).map(([value, label]) => `<option value="${value}" ${(event?.approval_status || "pending") === value ? "selected" : ""}>${label}</option>`).join("")}</select></div>
-      <div class="field"><label>Raum / Ort</label><select class="select" id="ev-room"><option value="">— noch offen —</option>${roomOptions(rooms)}</select></div>
+      <div class="field"><label for="ev-room-search">Raum / Ort</label>${roomComboboxHtml({ id: "ev-room", value: event?.room_id || "", rooms, allowEmpty: true })}</div>
       <div class="field"><label>Verantwortliche Person</label><select class="select" id="ev-organizer">${staff.map((person) => `<option value="${esc(person.id)}" ${(event?.organizer_id || ctx.user?.id) === person.id ? "selected" : ""}>${esc(person.display_name)}${person.role ? ` · ${esc(person.role)}` : ""}</option>`).join("")}</select></div>
       <div class="field"><label>Beginn *</label><input class="input" type="datetime-local" id="ev-start" value="${toInput(start)}" /></div>
       <div class="field"><label>Ende *</label><input class="input" type="datetime-local" id="ev-end" value="${toInput(end)}" /></div>
@@ -72,6 +72,8 @@ function openEventModal(event, rooms, staff, templates, ctx) {
       const starts = root.querySelector("#ev-start").value;
       const ends = root.querySelector("#ev-end").value;
       if (title.length < 3 || !starts || !ends) return "Titel, Beginn und Ende sind erforderlich.";
+      if (!root.querySelector("#ev-room").value && root.querySelector("#ev-room-search")?.value.trim())
+        return "Bitte einen Raum aus der Trefferliste auswählen.";
       return null;
     },
     onSubmit: async ({ root }) => {
@@ -123,13 +125,12 @@ function openEventModal(event, rooms, staff, templates, ctx) {
     onSuccess: (result) => {
       if (isNew) {
         toast("Veranstaltung angelegt");
-        location.hash = `#/events/${result.id}`;
+        location.hash = `#/plugins/events/${result.id}`;
       } else {
         toast("Veranstaltung gespeichert");
       }
     },
     onMount: ({ root }) => {
-      if (event?.room_id) root.querySelector("#ev-room").value = event.room_id;
       const template = root.querySelector("#ev-template");
       template?.addEventListener("change", () => {
         const selected = templates.find((entry) => entry.id === template.value);
@@ -167,7 +168,7 @@ function openEventModal(event, rooms, staff, templates, ctx) {
         clearTimeout(conflictTimer);
         conflictTimer = setTimeout(check, 300);
       };
-      for (const id of ["#ev-start", "#ev-end", "#ev-room"]) {
+      for (const id of ["#ev-start", "#ev-end", "#ev-room", "#ev-room-search"]) {
         root.querySelector(id)?.addEventListener("input", scheduleCheck);
         root.querySelector(id)?.addEventListener("change", scheduleCheck);
       }
@@ -459,7 +460,7 @@ function openTemplateList(templates, ctx) {
         <div><b>${esc(template.name)}</b>${template.builtin ? ` <span class="badge badge--neutral">eingebaut</span>` : ""}<div class="faint tiny">${template.tasks?.length || 0} Aufgaben · ${template.materials?.length || 0} Materialien · ${template.schedule?.length || 0} Programmpunkte</div></div>
         ${template.builtin || !ctx.has("events.manage") ? "" : `<button class="btn btn--sm btn--ghost" data-delete-template="${esc(template.id)}">${icon("trash", 13)}</button>`}
       </div>`).join("")}</div>`,
-    footer: `<a class="btn btn--primary" href="#/events" data-close>Verstanden</a>`,
+    footer: `<a class="btn btn--primary" href="#/plugins/events" data-close>Verstanden</a>`,
     onMount: (root, close) => {
       root.querySelectorAll("[data-delete-template]").forEach((button) => button.addEventListener("click", async () => {
         if (!(await confirmDialog({ title: "Vorlage löschen?", text: "Die Vorlage steht danach nicht mehr für neue Veranstaltungen zur Verfügung.", confirmLabel: "Vorlage löschen", danger: true }))) return;

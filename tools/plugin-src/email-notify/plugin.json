@@ -1,0 +1,12 @@
+{
+  "id": "email-notify",
+  "name": "E-Mail-Benachrichtigungen",
+  "version": "1.0.0",
+  "description": "Versendet Benachrichtigungen aus TEC Station per E-Mail über einen SMTP-Server.",
+  "author": "TEC Station",
+  "docs": "https://github.com/Gewinnernoah/tecstation-plugin-email-notify#readme",
+  "permission": "settings.manage",
+  "server": "server.js",
+  "client": "client.js",
+  "repository": "https://github.com/Gewinnernoah/tecstation-plugin-email-notify"
+}

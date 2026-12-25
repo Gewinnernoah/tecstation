@@ -1,0 +1,12 @@
+{
+  "id": "password-manager",
+  "name": "Passwortmanager",
+  "version": "1.0.0",
+  "description": "Verschlüsselte Zugangsdaten für Unterprogramme, externe Programme, Dienste und Netzwerkgeräte mit Kategorien, Suche und protokollierter Anzeige.",
+  "author": "TEC Station",
+  "docs": "https://github.com/Gewinnernoah/tecstation-plugin-password-manager#readme",
+  "permission": "passwords.view",
+  "server": "server.js",
+  "client": "client.js",
+  "repository": "https://github.com/Gewinnernoah/tecstation-plugin-password-manager"
+}

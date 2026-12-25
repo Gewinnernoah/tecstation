@@ -1,4 +1,5 @@
 import { setReadSignal } from "./api.js";
+import { isKioskLocked } from "./kiosk-window.js";
 import { errorPage, skeletonPage } from "./ui.js";
 
 var registry = [];
@@ -61,13 +62,56 @@ function match(path) {
   }
   return null;
 }
+function setDocumentTitle(title) {
+  document.title = `${title ? `${title} · ` : ""}TEC Station`;
+}
+function announceRoute(message) {
+  const live = document.getElementById("live-region");
+  if (live) live.textContent = message;
+}
+function focusMain() {
+  if (root) root.focus({ preventScroll: true });
+}
+function viewTitleFrom(rootElement, fallback = "") {
+  const heading = rootElement.querySelector(".page-title, h1");
+  const text = heading?.textContent?.replace(/\s+/g, " ").trim();
+  return text || fallback;
+}
+/** Promote header titles and add table header semantics for screen readers. */
+function enhanceView(container) {
+  if (!container.querySelector("h1")) {
+    const title = container.querySelector(".page-title");
+    if (title) {
+      title.setAttribute("role", "heading");
+      title.setAttribute("aria-level", "1");
+    }
+  }
+  container.querySelectorAll("table thead th").forEach((cell) => {
+    if (!cell.hasAttribute("scope")) cell.setAttribute("scope", "col");
+  });
+  container.querySelectorAll("table tbody th").forEach((cell) => {
+    if (!cell.hasAttribute("scope")) cell.setAttribute("scope", "row");
+  });
+}
+function showRouteState(html, title, message) {
+  if (!root) return;
+  current?.cleanup?.();
+  current = null;
+  root.removeAttribute("aria-busy");
+  root.innerHTML = html;
+  setDocumentTitle(title);
+  if (message) announceRoute(message);
+  focusMain();
+}
 var refreshTimer = null;
 async function refresh({ soft = true } = {}) {
   clearTimeout(refreshTimer);
   refreshTimer = setTimeout(() => render({ soft }), 40);
 }
-function shouldSkipAutoRefresh() {
+function shouldSkipAutoRefresh(view) {
   if (document.querySelector(".modal-backdrop"))
+    return true;
+  if (typeof view?.shouldSkipAutoRefresh === "function" && view.shouldSkipAutoRefresh())
     return true;
   const active = document.activeElement;
   if (active && ["INPUT", "TEXTAREA", "SELECT"].includes(active.tagName))
@@ -83,7 +127,7 @@ function realtime(payload) {
     return;
   }
   if (Array.isArray(view.refreshOn) && view.refreshOn.includes(payload.resource)) {
-    if (!shouldSkipAutoRefresh())
+    if (!shouldSkipAutoRefresh(view))
       refresh();
   }
 }
@@ -92,20 +136,26 @@ async function render({ soft = false } = {}) {
     return;
   loadController?.abort();
   loadController = null;
-  const path = currentPath();
+  let path = currentPath();
+  if (isKioskLocked() && path !== "/kiosk") {
+    history.replaceState(null, "", "#/kiosk");
+    if (current?.path === "/kiosk")
+      return;
+    path = "/kiosk";
+  }
   const query = currentQuery();
   const found = match(path);
   const token = ++renderToken;
   if (!found) {
-    root.innerHTML = `<div class="page"><div class="card"><div class="card-body empty">
-      <h4>Seite nicht gefunden</h4><p class="muted">Die Seite „${path.replace(/</g, "")}“ existiert nicht.</p>
-      <a class="btn" href="#/dashboard">Zurück zur Übersicht</a></div></div></div>`;
-    current = null;
+    showRouteState(`<div class="page"><div class="card"><div class="card-body empty">
+      <h1 class="page-title">Seite nicht gefunden</h1><p class="muted">Die Seite „${path.replace(/</g, "")}“ existiert nicht.</p>
+      <a class="btn" href="#/dashboard">Zurück zur Übersicht</a></div></div></div>`, "Seite nicht gefunden", "Seite nicht gefunden");
     return;
   }
   const { route, params } = found;
   const scrollY = window.scrollY;
   if (!soft) {
+    root.setAttribute("aria-busy", "true");
     root.innerHTML = skeletonPage();
     window.scrollTo({ top: 0 });
   }
@@ -118,9 +168,8 @@ async function render({ soft = false } = {}) {
       route.loading = null;
       console.error("View loading failed", err);
       if (token !== renderToken) return;
-      root.innerHTML = errorPage("Diese Seite konnte nicht geladen werden.");
+      showRouteState(errorPage("Diese Seite konnte nicht geladen werden."), "Fehler", "Seite konnte nicht geladen werden");
       document.getElementById("retry")?.addEventListener("click", () => render({ soft: false }));
-      current = null;
       return;
     }
     if (token !== renderToken) return;
@@ -128,20 +177,26 @@ async function render({ soft = false } = {}) {
     if (view) route.view = view;
   }
   if (!view) {
-    root.innerHTML = errorPage("Diese Seite konnte nicht geladen werden.");
+    showRouteState(errorPage("Diese Seite konnte nicht geladen werden."), "Fehler", "Seite konnte nicht geladen werden");
     document.getElementById("retry")?.addEventListener("click", () => render({ soft: false }));
-    current = null;
+    return;
+  }
+  const redirect = typeof view.redirect === "function" ? view.redirect({ ...context, params, query, path }) : view.redirect;
+  if (typeof redirect === "string" && redirect && redirect !== path) {
+    history.replaceState(null, "", `#${redirect}`);
+    render({ soft: false });
     return;
   }
   const required = Array.isArray(view.permissions) ? view.permissions : view.permission ? [view.permission] : [];
   const missing = required.filter((permission) => !context.has?.(permission));
   const anyAllowed = !Array.isArray(view.permissionAny) || view.permissionAny.some((permission) => context.has?.(permission));
   const prefixAllowed = !Array.isArray(view.permissionPrefix) || view.permissionPrefix.some((prefix) => context.hasPrefix?.(prefix));
-  if (missing.length || !anyAllowed || !prefixAllowed) {
-    root.innerHTML = `<div class="page"><div class="card"><div class="card-body empty">
-      <h4>Kein Zugriff</h4><p class="muted">Für diese Seite fehlt die erforderliche Berechtigung.</p>
-      <a class="btn" href="#/dashboard">Zurück zur Übersicht</a></div></div></div>`;
-    current = null;
+  const roleAllowed = !Array.isArray(view.roles) || (typeof context.user?.role === "string" && view.roles.includes(context.user.role));
+  const hiddenRole = Array.isArray(view.hideRoles) && view.hideRoles.includes(context.user?.role);
+  if (missing.length || !anyAllowed || !prefixAllowed || !roleAllowed || hiddenRole) {
+    showRouteState(`<div class="page"><div class="card"><div class="card-body empty">
+      <h1 class="page-title">Kein Zugriff</h1><p class="muted">Für diese Seite fehlt die erforderliche Berechtigung oder Rolle.</p>
+      <a class="btn" href="#/dashboard">Zurück zur Übersicht</a></div></div></div>`, "Kein Zugriff", "Kein Zugriff");
     return;
   }
   const controller = new AbortController();
@@ -156,7 +211,7 @@ async function render({ soft = false } = {}) {
       return;
     if (err.status === 401)
       return;
-    root.innerHTML = errorPage(err.message || "Unerwarteter Fehler");
+    showRouteState(errorPage(err.message || "Unerwarteter Fehler"), "Fehler", "Seite konnte nicht geladen werden");
     document.getElementById("retry")?.addEventListener("click", () => render({ soft: false }));
     return;
   } finally {
@@ -170,30 +225,31 @@ async function render({ soft = false } = {}) {
     html = view.render(data, viewCtx);
   } catch (err) {
     console.error("View render failed", err);
-    root.innerHTML = errorPage("Die Ansicht konnte nicht dargestellt werden.");
+    showRouteState(errorPage("Die Ansicht konnte nicht dargestellt werden."), "Fehler", "Seite konnte nicht geladen werden");
     document.getElementById("retry")?.addEventListener("click", () => render({ soft: false }));
-    current = null;
     return;
   }
+  root.removeAttribute("aria-busy");
   root.innerHTML = html;
-  document.title = `${view.title ? view.title + " · " : ""}TEC Station`;
-  const live = document.getElementById("live-region");
-  if (live) live.textContent = `${view.title || "Seite"} geöffnet`;
+  const resolvedTitle = view.title || viewTitleFrom(root, path);
+  setDocumentTitle(resolvedTitle);
+  if (!soft)
+    announceRoute(`${resolvedTitle || "Seite"} geöffnet`);
   if (soft)
     window.scrollTo({ top: scrollY });
   else
     // A new view is a new document context for keyboard and screen-reader
     // users. Move focus to the main landmark so they do not restart in the nav.
-    root.focus({ preventScroll: true });
+    focusMain();
+  enhanceView(root);
   decorateTables(root);
   let cleanup = null;
   try {
     cleanup = view.mount?.(root, data, viewCtx);
   } catch (err) {
     console.error("View mount failed", err);
-    root.innerHTML = errorPage("Die Ansicht konnte nicht vollständig geladen werden.");
+    showRouteState(errorPage("Die Ansicht konnte nicht vollständig geladen werden."), "Fehler", "Seite konnte nicht geladen werden");
     document.getElementById("retry")?.addEventListener("click", () => render({ soft: false }));
-    current = null;
     return;
   }
   wireClickableRows(root);
@@ -214,6 +270,12 @@ async function render({ soft = false } = {}) {
 
 /** Add column labels so tables can turn into compact cards on narrow screens. */
 function decorateTables(container) {
+  container.querySelectorAll("table thead th").forEach((cell) => {
+    if (!cell.hasAttribute("scope")) cell.setAttribute("scope", "col");
+  });
+  container.querySelectorAll("table tbody th").forEach((cell) => {
+    if (!cell.hasAttribute("scope")) cell.setAttribute("scope", "row");
+  });
   container.querySelectorAll("table.table").forEach((table) => {
     const headers = [...table.querySelectorAll("thead th")].map((th) => th.textContent.trim());
     const rows = [...table.querySelectorAll("tbody tr")];
@@ -289,7 +351,7 @@ var router = {
     render({ soft: false });
   },
   setContext(ctx) {
-    context = { ...context, ...ctx };
+    context = ctx;
     if (current)
       render({ soft: true });
   },
@@ -303,4 +365,4 @@ var router = {
   routes: registry
 };
 
-export { context, current, currentPath, currentQuery, decorateTables, lazyPages, match, navigate, page, realtime, refresh, refreshTimer, registry, render, renderToken, root, router, shouldSkipAutoRefresh };
+export { context, current, currentPath, currentQuery, decorateTables, enhanceView, lazyPages, match, navigate, page, realtime, refresh, refreshTimer, registry, render, renderToken, root, router, shouldSkipAutoRefresh };

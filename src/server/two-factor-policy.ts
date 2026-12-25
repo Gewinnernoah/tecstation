@@ -21,7 +21,7 @@ export type TwoFactorPolicy = {
 
 export function twoFactorPolicy(): TwoFactorPolicy {
   const security = getSetting("security") || {};
-  const roles = Array.isArray(security.require_2fa_roles)
+  const roles: string[] = Array.isArray(security.require_2fa_roles)
     ? security.require_2fa_roles
         .map((role: any) => String(role))
         .filter((role: string) => (TWO_FACTOR_ROLES as readonly string[]).includes(role))

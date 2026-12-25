@@ -200,7 +200,7 @@ GET(
     const templateKey = LABEL_TEMPLATE_KEYS.includes(requestedTemplate) ? requestedTemplate : "medium";
     const template = LABEL_TEMPLATES[templateKey];
     const qrWidth = templateKey === "small" ? 140 : templateKey === "large" ? 280 : 200;
-    const labels = [];
+    const labels: any[] = [];
     for (const item of decorateItems(rows)) {
       const svg = await QRCode.toString(`TEC:${item.inv_no}`, {
         type: "svg",

@@ -35,8 +35,10 @@ import "./routes/insights";
 import "./routes/content";
 import "./routes/event-routes";
 import "./routes/task-routes";
+import "./routes/maintenance";
+import "./routes/backup";
+import "./routes/user-privacy";
 import "./routes/admin";
-import "./routes/imports";
 import "./routes/vault";
 import "./routes/personal-calendar";
 import "./routes/workspace";
@@ -62,7 +64,7 @@ const SECURITY_HEADERS: Record<string, string> = {
   "referrer-policy": "same-origin",
       "permissions-policy": "camera=(self), microphone=(), geolocation=()",
   "content-security-policy":
-    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ws: wss:; frame-src https://www.youtube-nocookie.com https://www.youtube.com; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'",
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ws: wss:; frame-src 'self' https://www.youtube-nocookie.com https://www.youtube.com; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'",
 };
 
 function withHeaders(res: Response, secure = false): Response {
@@ -131,6 +133,10 @@ async function handleApi(req: Request, url: URL, ip: string): Promise<Response> 
     );
   }
 
+  if (match.route.adminOnly && user && user.role !== "admin") {
+    return jsonResponse({ error: "Nur Administratorinnen und Administratoren dürfen diese Aktion ausführen.", code: "ADMIN_REQUIRED" }, 403);
+  }
+
   if (match.route.permission && user && !can(user, match.route.permission)) {
     return jsonResponse({ error: "Für diese Aktion fehlt die Berechtigung.", code: "FORBIDDEN" }, 403);
   }
@@ -155,9 +161,31 @@ async function handleApi(req: Request, url: URL, ip: string): Promise<Response> 
       }),
     body: async <T = any>() => {
       const length = Number(req.headers.get("content-length") || 0);
-      if (length > config.maxJsonBytes) throw new HttpError(413, "Die Anfrage ist zu groß.", "TOO_LARGE");
-      const text = await req.text();
-      if (text.length > config.maxJsonBytes) throw new HttpError(413, "Die Anfrage ist zu groß.", "TOO_LARGE");
+      if (Number.isFinite(length) && length > config.maxJsonBytes) throw new HttpError(413, "Die Anfrage ist zu groß.", "TOO_LARGE");
+      let text = "";
+      if (req.body) {
+        // Read the stream in chunks so a chunked request without a
+        // Content-Length header can never buffer more than the JSON limit.
+        const reader = req.body.getReader();
+        const chunks: Uint8Array[] = [];
+        let total = 0;
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (!value?.byteLength) continue;
+          total += value.byteLength;
+          if (total > config.maxJsonBytes) {
+            try {
+              await reader.cancel();
+            } catch {
+              /* body already closed */
+            }
+            throw new HttpError(413, "Die Anfrage ist zu groß.", "TOO_LARGE");
+          }
+          chunks.push(value);
+        }
+        if (chunks.length) text = new TextDecoder().decode(Buffer.concat(chunks));
+      }
       if (!text) return {} as T;
       try {
         return JSON.parse(text) as T;
@@ -215,6 +243,17 @@ async function handleRequest(req: Request, srv: any): Promise<Response | undefin
     return upgraded ? undefined : new Response("Verbindungsaufbau fehlgeschlagen", { status: 400 });
   }
 
+  if (url.pathname.toLowerCase().startsWith("/assets/plans/")) {
+    // Default floor plans are members-only, just like uploaded plans.
+    if (!["GET", "HEAD"].includes(req.method))
+      return withHeaders(new Response("Methode nicht erlaubt", { status: 405 }), secure);
+    const info = resolveSession(req);
+    if (!info || !("user" in info))
+      return withHeaders(new Response("Anmeldung erforderlich", { status: 401 }), secure);
+    if (!can(info.user, "members.view"))
+      return withHeaders(new Response("Nicht gefunden", { status: 404 }), secure);
+  }
+
   if (url.pathname.startsWith("/files/")) {
     const info = resolveSession(req);
     if (!info || !("user" in info))
@@ -261,7 +300,7 @@ async function handleRequest(req: Request, srv: any): Promise<Response | undefin
   return withHeaders(await serveStatic(url.pathname), secure);
 }
 
-const server = Bun.serve<ClientData, {}>({
+const server = Bun.serve<ClientData>({
   hostname: config.host,
   port: config.port,
   maxRequestBodySize: config.maxUploadBytes + 2 * 1024 * 1024,

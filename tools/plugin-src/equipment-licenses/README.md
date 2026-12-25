@@ -1,13 +1,13 @@
-# Geräteführerscheine & Einweisungen
+# Nachweise
 
-Nachweise für Geräte im Inventar: Wer hat einen Geräteführerschein, wer wurde eingewiesen, und welche Nachweise laufen bald ab?
+Nachweise für Geräte im Inventar: Wer hat einen Geräteschein oder eine Einweisung, und welche Nachweise laufen bald ab?
 
 ## Funktionen
 
-- **Nachweise verwalten:** Geräteführerscheine und Einweisungen für Personen aus der Benutzerliste und Geräte aus dem Inventar anlegen, bearbeiten und löschen. Je Person, Gerät und Art gibt es einen aktuellen Nachweis.
+- **Nachweise verwalten:** Geräteführerscheine und Einweisungen für Personen aus der Benutzerliste und Geräte aus dem Inventar per Suche auswählen und verwalten. Je Person, Gerät und Art gibt es einen aktuellen Nachweis.
 - **Gültigkeit im Blick:** Jeder Nachweis hat ein Ausstellungsdatum und optional ein Ablaufdatum. Ohne Ablaufdatum gilt er unbefristet. Die Seite markiert gültige, bald ablaufende (innerhalb von 30 Tagen), abgelaufene und widerrufene Nachweise.
 - **Widerruf:** Nachweise können widerrufen und der Widerruf kann wieder aufgehoben werden. Widerrufene Nachweise bleiben sichtbar, gelten aber nicht mehr als gültig.
-- **Schnellprüfung:** Person und Gerät auswählen und sofort sehen, ob ein gültiger Geräteführerschein oder eine gültige Einweisung vorliegt.
+- **Schnellprüfung:** Person und Gerät über die Suche auswählen und sofort sehen, ob ein gültiger Geräteführerschein oder eine gültige Einweisung vorliegt.
 - **Personenansicht:** Zwischen der Listenansicht und einer Ansicht pro Person wechseln. Die Personenansicht zeigt alle Nachweise einer Person mit Statuszusammenfassung.
 - **Statusfilter:** Die Nachweise nach Status filtern (alle, gültig, läuft bald ab, abgelaufen, widerrufen). Der Filter gilt für die Liste und die Personenansicht.
 - **Drucken:** Ein Druckblatt für eine Person (Nachweisübersicht mit Platz für Unterschriften) oder eine Übersichtsliste der angezeigten Nachweise drucken. Der Druck ist auch im Lesemodus möglich.

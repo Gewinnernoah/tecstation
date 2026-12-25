@@ -1,4 +1,4 @@
-import { audit, can, getSetting, notifyStaff, now, parseJson, q, requirePerm, setSetting, uid } from "../db";
+import { audit, can, getSetting, notifyStaff, now, parseJson, q, requireAdmin, requirePerm, setSetting, uid } from "../db";
 import { bad, GET, PATCH, POST, DEL, csvResponse, parseForm, rateLimit, saveUpload } from "../http";
 import { changed } from "../realtime";
 import { assertFreshUpdate } from "../concurrency";
@@ -11,6 +11,10 @@ import QRCode from "qrcode";
 
 function planUrl(url: string): string {
   return url.startsWith("/") ? url : `/files/${url}`;
+}
+
+function hasPlanPosition(body: any): boolean {
+  return Boolean(body) && (Object.prototype.hasOwnProperty.call(body, "plan_x") || Object.prototype.hasOwnProperty.call(body, "plan_y"));
 }
 
 function readTimestamp(value: unknown, label: string): number {
@@ -44,7 +48,7 @@ function roomWithMeta(room: any, network: any[]) {
 }
 
 GET("/api/rooms", async (ctx) => {
-  requirePerm(ctx.user, "monitoring.view");
+  requirePerm(ctx.user, "members.view");
   const rooms = q<any>("SELECT * FROM rooms WHERE archived = 0 ORDER BY building, name").all();
   const network = roomNetworkState();
   const itemCounts = can(ctx.user, "inventory.view")
@@ -55,7 +59,7 @@ GET("/api/rooms", async (ctx) => {
     : [];
   const archivedRooms = can(ctx.user, "monitoring.manage")
     ? q<any>(
-        "SELECT id, name, building, floor, seed_key, updated_at FROM rooms WHERE archived = 1 ORDER BY updated_at DESC, building, name"
+        "SELECT id, name, number, building, floor, seed_key, updated_at FROM rooms WHERE archived = 1 ORDER BY updated_at DESC, building, name"
       ).all()
     : [];
   return ctx.json({
@@ -66,10 +70,10 @@ GET("/api/rooms", async (ctx) => {
     heatmap: network,
     archived_rooms: archivedRooms,
   });
-}, { permission: "monitoring.view" });
+}, { permission: "members.view" });
 
 GET("/api/rooms/:id", async (ctx) => {
-  requirePerm(ctx.user, "monitoring.view");
+  requirePerm(ctx.user, "members.view");
   const room = q<any>("SELECT * FROM rooms WHERE id = ?").get(ctx.params.id);
   if (!room) throw bad("Raum nicht gefunden.", 404);
   const network = roomNetworkState().find((n) => n.room_id === room.id);
@@ -77,15 +81,18 @@ GET("/api/rooms/:id", async (ctx) => {
     "SELECT * FROM network_samples WHERE room_id = ? AND ts > ? ORDER BY ts ASC LIMIT 500"
   ).all(room.id, now() - 7 * 86400000);
   const outages = q<any>("SELECT * FROM outages WHERE room_id = ? ORDER BY started_at DESC LIMIT 20").all(room.id);
-  const ticketViewAll = can(ctx.user, "tickets.view_all");
-  const tickets = q<any>(
-    `SELECT t.id, t.code, t.title, t.status, t.priority, t.created_at, t.updated_at, t.due_at, t.item_id,
-            c.name AS category_name, a.display_name AS assignee_name, i.name AS item_name
-     FROM tickets t LEFT JOIN ticket_categories c ON c.key = t.category
-     LEFT JOIN users a ON a.id = t.assigned_to LEFT JOIN items i ON i.id = t.item_id
-     WHERE t.room_id = ? ${ticketViewAll ? "" : "AND (t.created_by = ? OR t.assigned_to = ?)"}
-     ORDER BY CASE t.status WHEN 'open' THEN 0 WHEN 'in_progress' THEN 1 WHEN 'waiting' THEN 2 ELSE 3 END, t.created_at DESC LIMIT 30`
-  ).all(room.id, ...(ticketViewAll ? [] : [ctx.user.id, ctx.user.id]));
+  const canViewTickets = can(ctx.user, "tickets.view");
+  const ticketViewAll = canViewTickets && can(ctx.user, "tickets.view_all");
+  const tickets = canViewTickets
+    ? q<any>(
+        `SELECT t.id, t.code, t.title, t.status, t.priority, t.created_at, t.updated_at, t.due_at, t.item_id,
+                c.name AS category_name, a.display_name AS assignee_name, i.name AS item_name
+         FROM tickets t LEFT JOIN ticket_categories c ON c.key = t.category
+         LEFT JOIN users a ON a.id = t.assigned_to LEFT JOIN items i ON i.id = t.item_id
+         WHERE t.room_id = ? ${ticketViewAll ? "" : "AND (t.created_by = ? OR t.assigned_to = ?)"}
+         ORDER BY CASE t.status WHEN 'open' THEN 0 WHEN 'in_progress' THEN 1 WHEN 'waiting' THEN 2 ELSE 3 END, t.created_at DESC LIMIT 30`
+      ).all(room.id, ...(ticketViewAll ? [] : [ctx.user.id, ctx.user.id]))
+    : [];
   const canLending = can(ctx.user, "lending.request");
   const lendingViewAll = can(ctx.user, "lending.view_all");
   const loanScope = lendingViewAll ? "" : " AND l.teacher_id = ?";
@@ -141,19 +148,22 @@ GET("/api/rooms/:id", async (ctx) => {
     history: { tickets, loans: loanHistory, repairs, events: eventHistory },
     school: getSetting("school"),
   });
-}, { permission: "monitoring.view" });
+}, { permission: "members.view" });
 
 POST("/api/rooms", async (ctx) => {
+  requirePerm(ctx.user, "members.view");
   requirePerm(ctx.user, "monitoring.manage");
   const b = await ctx.body();
+  if (hasPlanPosition(b)) requireAdmin(ctx.user);
   if (!String(b.name || "").trim()) throw bad("Bitte einen Raumnamen eingeben.", 400);
   const id = uid();
   q(
-    `INSERT INTO rooms (id, name, building, floor, plan_x, plan_y, seats, tech, connections, status, notes, gateway_ip, requires_adapter, created_at, updated_at)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+    `INSERT INTO rooms (id, name, number, building, floor, plan_x, plan_y, seats, tech, connections, status, notes, gateway_ip, requires_adapter, created_at, updated_at)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
   ).run(
     id,
     String(b.name).trim(),
+    String(b.number || "").trim() || null,
     String(b.building || "").trim() || null,
     String(b.floor || "").trim() || null,
     b.plan_x == null ? null : Number(b.plan_x),
@@ -174,19 +184,23 @@ POST("/api/rooms", async (ctx) => {
 }, { permission: "monitoring.manage" });
 
 PATCH("/api/rooms/:id", async (ctx) => {
+  requirePerm(ctx.user, "members.view");
   requirePerm(ctx.user, "monitoring.manage");
   const room = q<any>("SELECT * FROM rooms WHERE id = ?").get(ctx.params.id);
   if (!room) throw bad("Raum nicht gefunden.", 404);
   const b = await ctx.body();
+  if (hasPlanPosition(b)) requireAdmin(ctx.user);
   assertFreshUpdate(b, room.updated_at, "Der Raum");
   if (b.status !== undefined && !["ok", "maintenance", "closed"].includes(b.status))
     throw bad("Unbekannter Raumstatus.", 400, "INVALID_STATUS");
   const nextName = b.name ?? room.name;
   const nextBuilding = b.building ?? room.building;
+  const nextNumber = b.number === undefined ? room.number : String(b.number || "").trim() || null;
   q(
-    `UPDATE rooms SET name=?, building=?, floor=?, plan_x=?, plan_y=?, seats=?, tech=?, connections=?, status=?, notes=?, gateway_ip=?, requires_adapter=?, archived=?, updated_at=? WHERE id=?`
+    `UPDATE rooms SET name=?, number=?, building=?, floor=?, plan_x=?, plan_y=?, seats=?, tech=?, connections=?, status=?, notes=?, gateway_ip=?, requires_adapter=?, archived=?, updated_at=? WHERE id=?`
   ).run(
     nextName,
+    nextNumber,
     nextBuilding,
     b.floor ?? room.floor,
     b.plan_x === undefined ? room.plan_x : b.plan_x === null ? null : Number(b.plan_x),
@@ -210,6 +224,7 @@ PATCH("/api/rooms/:id", async (ctx) => {
 }, { permission: "monitoring.manage" });
 
 DEL("/api/rooms/:id", async (ctx) => {
+  requirePerm(ctx.user, "members.view");
   requirePerm(ctx.user, "monitoring.manage");
   const room = q<any>("SELECT * FROM rooms WHERE id = ?").get(ctx.params.id);
   if (!room) throw bad("Raum nicht gefunden.", 404);
@@ -233,7 +248,7 @@ DEL("/api/rooms/:id", async (ctx) => {
 }, { permission: "monitoring.manage" });
 
 GET("/api/rooms/:id/qr.svg", async (ctx) => {
-  requirePerm(ctx.user, "monitoring.view");
+  requirePerm(ctx.user, "members.view");
   const room = q<any>("SELECT id, name FROM rooms WHERE id = ?").get(ctx.params.id);
   if (!room) throw bad("Raum nicht gefunden.", 404);
   const target = `${ctx.origin}/#/tickets?new=1&room_id=${encodeURIComponent(room.id)}`;
@@ -247,9 +262,10 @@ GET("/api/rooms/:id/qr.svg", async (ctx) => {
   return new Response(svg, {
     headers: { "content-type": "image/svg+xml", "cache-control": "private, max-age=3600", "x-content-type-options": "nosniff" },
   });
-}, { permission: "monitoring.view" });
+}, { permission: "members.view" });
 
 POST("/api/rooms/:id/photo", async (ctx) => {
+  requirePerm(ctx.user, "members.view");
   requirePerm(ctx.user, "monitoring.manage");
   const room = q<any>("SELECT * FROM rooms WHERE id = ?").get(ctx.params.id);
   if (!room) throw bad("Raum nicht gefunden.", 404);
@@ -276,11 +292,15 @@ GET("/api/facilities/monitor", async (ctx) => {
     `SELECT o.*, r.name AS room_name FROM outages o LEFT JOIN rooms r ON r.id = o.room_id
      ORDER BY o.started_at DESC LIMIT 20`
   ).all();
-  const ticketsByRoom = q<any>(
-    `SELECT t.room_id, r.name AS room_name, count(*) AS c FROM tickets t JOIN rooms r ON r.id = t.room_id
-     WHERE t.status IN ('open','in_progress','waiting') AND t.created_at > ? GROUP BY t.room_id ORDER BY c DESC LIMIT 10`
-  ).all(now() - 30 * 86400000);
-  const online = network.filter((n) => n.sample && n.sample.ts > now() - 6 * 3600000).length;
+  const ticketViewAll = can(ctx.user, "tickets.view_all");
+  const ticketScopeArgs = ticketViewAll ? [] : [ctx.user.id, ctx.user.id];
+  const ticketsByRoom = can(ctx.user, "tickets.view")
+    ? q<any>(
+        `SELECT t.room_id, r.name AS room_name, count(*) AS c FROM tickets t JOIN rooms r ON r.id = t.room_id
+         WHERE t.status IN ('open','in_progress','waiting') AND t.created_at > ? ${ticketViewAll ? "" : "AND (t.created_by = ? OR t.assigned_to = ?)"} GROUP BY t.room_id ORDER BY c DESC LIMIT 10`
+      ).all(now() - 30 * 86400000, ...ticketScopeArgs)
+    : [];
+  const online = network.filter((n) => (n.sample?.ts || 0) > now() - 6 * 3600000).length;
   const avgScore = network.filter((n) => n.sample).length
     ? Math.round(network.filter((n) => n.sample).reduce((s, n) => s + n.score, 0) / network.filter((n) => n.sample).length)
     : null;
@@ -310,7 +330,7 @@ GET("/api/facilities/monitor", async (ctx) => {
 }, { permission: "monitoring.view" });
 
 GET("/api/facilities/plan", async (ctx) => {
-  requirePerm(ctx.user, "monitoring.view");
+  requirePerm(ctx.user, "members.view");
   const facilities = getSetting("facilities") || {};
   const plans = facilityPlans(facilities);
   const requestedFloor = String(ctx.query.get("floor") || "");
@@ -334,10 +354,10 @@ GET("/api/facilities/plan", async (ctx) => {
     }),
     updated_at: now(),
   });
-}, { permission: "monitoring.view" });
+}, { permission: "members.view" });
 
 POST("/api/facilities/plan", async (ctx) => {
-  requirePerm(ctx.user, "monitoring.manage");
+  requireAdmin(ctx.user);
   const { fields, files } = await parseForm(ctx.req);
   const file = files.find((f) => f.field === "plan");
   if (!file) throw bad("Kein Planbild hochgeladen.", 400);
@@ -363,10 +383,10 @@ POST("/api/facilities/plan", async (ctx) => {
   audit(ctx.user.id, "facilities.plan_uploaded", "facilities", null, { file: saved.file, floor }, ctx.ip);
   changed("rooms");
   return ctx.json({ ok: true, plan: saved.file, floor });
-}, { permission: "monitoring.manage" });
+}, { adminOnly: true });
 
 DEL("/api/facilities/plan", async (ctx) => {
-  requirePerm(ctx.user, "monitoring.manage");
+  requireAdmin(ctx.user);
   const facilities = getSetting("facilities") || {};
   const defaults = (DEFAULT_SETTINGS.facilities?.plans || []) as any[];
   const floor = String(ctx.query.get("floor") || "");
@@ -385,7 +405,7 @@ DEL("/api/facilities/plan", async (ctx) => {
   audit(ctx.user.id, "facilities.plan_removed", "facilities", null, { floor }, ctx.ip);
   changed("rooms");
   return ctx.json({ ok: true });
-}, { permission: "monitoring.manage" });
+}, { adminOnly: true });
 
 POST("/api/facilities/outages", async (ctx) => {
   requirePerm(ctx.user, "monitoring.manage");
@@ -457,7 +477,7 @@ POST("/api/facilities/samples", async (ctx) => {
 }, { permission: "monitoring.manage" });
 
 GET("/api/facilities/heatmap", async (ctx) => {
-  requirePerm(ctx.user, "monitoring.view");
+  requirePerm(ctx.user, "members.view");
   const hours = intParam(ctx.query.get("hours"), 24, 1, 24 * 14);
   const metric = normalizeMetric(ctx.query.get("metric"));
   const thresholds = metricThresholds();
@@ -495,7 +515,7 @@ GET("/api/facilities/heatmap", async (ctx) => {
     };
   });
   return ctx.json({ cells, metric, hours, thresholds, updated_at: now() });
-}, { permission: "monitoring.view" });
+}, { permission: "members.view" });
 
 GET("/api/facilities/export/network", async (ctx) => {
   requirePerm(ctx.user, "export.data");

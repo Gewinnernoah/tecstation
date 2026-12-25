@@ -73,6 +73,24 @@ export function ensureBaseData() {
       `INSERT OR IGNORE INTO permission_presets (id, name, description, permissions, builtin, created_at, updated_at)
        VALUES (?,?,?,?,1,?,?)`
     ).run(preset.id, preset.name, preset.description, JSON.stringify(preset.permissions), now(), now());
+    // Built-in presets are read-only in the UI. Existing installations pick up
+    // newly introduced default permissions here (for example members.view).
+    const stored = q<{ permissions: string }>("SELECT permissions FROM permission_presets WHERE id = ?").get(preset.id);
+    let current: string[] = [];
+    try {
+      current = JSON.parse(stored?.permissions || "[]");
+    } catch {
+      current = [];
+    }
+    if (!Array.isArray(current)) continue;
+    const missing = preset.permissions.filter((permission) => !current.includes(permission));
+    if (missing.length) {
+      q("UPDATE permission_presets SET permissions = ?, updated_at = ? WHERE id = ?").run(
+        JSON.stringify([...current, ...missing]),
+        now(),
+        preset.id
+      );
+    }
   }
   ensureSchoolRooms(db);
 }

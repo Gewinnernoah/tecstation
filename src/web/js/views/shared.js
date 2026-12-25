@@ -1,5 +1,5 @@
 import { api } from "../api.js";
-import { badge, esc, fmtDate, fmtDateTime, icon, initSignaturePad, ITEM_CONDITION, itemStatusBadge, LOAN_STATUS, loanStatusBadge, openModal, printDocument, REPAIR_SEVERITY, REPAIR_STATUS, toast, withBusy } from "../ui.js";
+import { badge, comboboxHtml, esc, fmtDate, fmtDateTime, icon, initSignaturePad, ITEM_CONDITION, itemStatusBadge, LOAN_STATUS, loanStatusBadge, openModal, printDocument, REPAIR_SEVERITY, REPAIR_STATUS, toast, withBusy } from "../ui.js";
 import { LABEL_TEMPLATES } from "../../../shared/domain.js";
 
 function imageFileToDataUrl(file, maxDim = 1600) {
@@ -37,6 +37,22 @@ function imageFileToDataUrl(file, maxDim = 1600) {
     };
     reader.readAsDataURL(file);
   });
+}
+
+/**
+ * Legacy routes forward to an installed extension. Without the extension
+ * permission, non-admins must see a permission message instead of install hints.
+ */
+export function legacyPluginFallback(ctx, permission, installHtml) {
+  if (ctx?.user && ctx.user.role !== "admin" && !ctx.has?.(permission)) {
+    return `<div class="page"><div class="card"><div class="card-body empty">
+      <h4>Keine Berechtigung</h4>
+      <p class="muted">Für diese Erweiterung fehlt die Berechtigung <code>${esc(permission)}</code>.</p>
+      <p class="muted small">Administratoren können sie unter <b>Benutzer & Berechtigungen</b> in der Gruppe <b>Erweiterungen</b> freigeben.</p>
+      <a class="btn" href="#/dashboard">Zurück zur Übersicht</a>
+    </div></div></div>`;
+  }
+  return installHtml;
 }
 
 function pageHeader({ title, sub = "", actions = "", back = "" }) {
@@ -139,7 +155,7 @@ function signatureBlockHtml({ requiredLabel = "Unterschrift der Lehrkraft" } = {
   return `<div class="field">
     <label>${esc(requiredLabel)} <span class="faint tiny">(mit Maus, Finger oder Stift unterschreiben)</span></label>
     <canvas class="signature-pad" id="sig-canvas"></canvas>
-    <div class="signature-actions"><span class="hint">Die Unterschrift wird mit dem Vorgang gespeichert und auf dem Beleg gedruckt.</span>
+    <div class="signature-actions"><span class="hint">Die Unterschrift bestätigt den Vorgang und wird nicht gespeichert.</span>
       <button type="button" class="btn btn--sm btn--ghost" data-clear-signature>${icon("refresh", 14)} Löschen</button></div>
   </div>`;
 }
@@ -149,12 +165,68 @@ function breakWarningHtml(schedule, canOverride) {
     return `<div class="note note--ok">${icon("clock", 15)}<div>Übergabe im erlaubten Zeitfenster${schedule?.current_break ? ` (${esc(schedule.current_break.label)})` : ""}.</div></div>`;
   }
   if (!canOverride) {
-    const next = schedule?.breaks?.find((b) => !b.activeNow);
-    return `<div class="note note--danger">${icon("alert", 15)}<div><b>Außerhalb der Pausenzeit.</b> Die Übergabe ist normalerweise nur in den Pausen erlaubt${next ? ` — nächste Pause ${esc(next.start)}–${esc(next.end)}` : ""}. Wenden Sie sich bei dringendem Bedarf an eine Administration.</div></div>`;
+    const next = schedule?.next_break;
+    return `<div class="note note--danger">${icon("alert", 15)}<div><b>Außerhalb der Pausenzeit.</b> Die Übergabe ist normalerweise nur in den Pausen erlaubt${next ? ` — nächste Pause ${next.next_school_day ? "am nächsten Schultag " : next.tomorrow ? "morgen " : ""}${esc(next.start)}–${esc(next.end)}` : ""}. Wenden Sie sich bei dringendem Bedarf an eine Administration.</div></div>`;
   }
   return `<div class="note note--warn">${icon("alert", 15)}<div><b>Außerhalb der Pausenzeit — Ausnahme nötig.</b> Als Ausleihteam dürfen Sie Geräte ausgeben, wenn Sie einen Grund angeben. Der Grund wird protokolliert.<div class="field mt-1"><input class="input" id="override-reason" placeholder="Grund für die Übergabe außerhalb der Pause (Pflichtfeld)" /></div></div></div>`;
 }
-async function openIssueLoan(loanId, ctx, onDone) {
+function conditionText(value) {
+  return esc(ITEM_CONDITION[value]?.[0] || value || "—");
+}
+function loanDetailsHtml(loan) {
+  const items = loan.items || [];
+  const itemRows = items.length ? items.map((item) => {
+    const photos = [
+      ...(item.condition_photos_out || []).map((photo) => ({ photo, label: "Ausgabe" })),
+      ...(item.condition_photos_in || []).map((photo) => ({ photo, label: "Rückgabe" }))
+    ];
+    return `<tr>
+      <td><div class="cell-main">${esc(item.name || "—")}</div><div class="cell-sub mono">${esc(item.inv_no || "")}</div></td>
+      <td>${esc(item.category || "—")}</td>
+      <td class="cell-sub">${esc(item.storage_label || "—")}</td>
+      <td>${conditionText(item.condition_out || loan.condition_out)}</td>
+      <td>${conditionText(item.condition_in || loan.condition_in)}</td>
+      <td>${item.returned ? badge("Zurückgegeben", "ok") : badge("Offen", "info")}${item.note ? `<div class="cell-sub">${esc(item.note)}</div>` : ""}</td>
+      <td>${photos.length ? `<div class="row" style="gap:4px;flex-wrap:wrap">${photos.map((entry) => `<a href="/files/${esc(entry.photo)}" target="_blank" rel="noopener" title="${esc(entry.label)}"><img src="/files/${esc(entry.photo)}" alt="${esc(entry.label)}" loading="lazy" style="width:36px;height:36px;object-fit:cover;border-radius:6px;border:1px solid var(--border)" /></a>`).join("")}</div>` : `<span class="faint tiny">—</span>`}</td>
+    </tr>`;
+  }).join("") : `<tr><td colspan="7" class="faint small">Keine Geräte hinterlegt.</td></tr>`;
+  const overrides = (loan.overrides || []).map((entry) => entry?.reason || entry).filter(Boolean);
+  const comments = (loan.comments || []).map((comment) => `<div class="comment"><div class="row between"><b class="small">${esc(comment.author_name || "—")}</b><span class="faint tiny">${esc(fmtDateTime(comment.created_at))}</span></div><div class="small mt-1">${esc(comment.body || "")}</div></div>`).join("");
+  const meta = [
+    ["Lehrkraft", loan.teacher_name || "—"],
+    ["Raum", loan.room_name || "Ohne Raum"],
+    ["Abholung", fmtDateTime(loan.starts_at)],
+    ["Rückgabe", fmtDateTime(loan.due_at)],
+    ["Angefragt von", loan.requested_by_name || "—"],
+    ["Genehmigt von", loan.approved_by_name || "—"],
+    ["Ausgegeben am", loan.issued_at ? fmtDateTime(loan.issued_at) : "—"],
+    ["Ausgegeben von", loan.issued_by_name || "—"],
+    ["Zurückgegeben am", loan.returned_at ? fmtDateTime(loan.returned_at) : "—"],
+    ["Zurückgegeben von", loan.returned_by_name || "—"],
+    ["Zweck", loan.purpose || "—"],
+    ["Zustand bei Ausgabe", ITEM_CONDITION[loan.condition_out]?.[0] || loan.condition_out || "—"],
+    ["Zustand bei Rückgabe", ITEM_CONDITION[loan.condition_in]?.[0] || loan.condition_in || "—"]
+  ];
+  return `<div class="loan-details">
+    <div class="row between mb-2 row--wrap" style="gap:8px">
+      <div><div style="font-weight:650;font-size:16px">${esc(loan.teacher_name || "Lehrkraft")}</div>
+        <div class="faint small mono">${esc(loan.code || "")}</div></div>
+      ${loanStatusBadge(loan.status)}
+    </div>
+    <div class="loan-detail-grid">${meta.map(([label, value]) => `<div><span>${esc(label)}</span><b>${esc(value)}</b></div>`).join("")}</div>
+    ${overrides.length ? `<div class="note note--warn mb-2">${icon("alert", 15)}<div><b>Ausnahme außerhalb der Pause:</b> ${esc(overrides.join("; "))}</div></div>` : ""}
+    <div class="table-wrap" style="border:1px solid var(--border);border-radius:10px">
+      <table class="table table-compact"><thead><tr><th>Gerät</th><th>Kategorie</th><th>Lagerort</th><th>Zustand Ausgabe</th><th>Zustand Rückgabe</th><th>Status</th><th>Fotos</th></tr></thead><tbody>${itemRows}</tbody></table>
+    </div>
+    <div class="note mt-3">${icon("info", 15)}<div>Unterschriften werden bei Übergabe und Rückgabe nur zur Bestätigung erfasst und nicht gespeichert.</div></div>
+    ${loan.notes ? `<div class="note mt-2">${icon("info", 15)}<div><b>Notiz:</b> ${esc(loan.notes)}</div></div>` : ""}
+    ${comments ? `<div class="section-title mt-3">Kommentare</div><div class="col" style="gap:10px">${comments}</div>` : ""}
+  </div>`;
+}
+function toastLoanDetails(message, loanId, kind = "ok") {
+  return toast(message, kind, 30000, { label: "Details öffnen", onClick: () => openLoanDetails(loanId) });
+}
+async function openIssueLoan(loanId, ctx, onDone, options = {}) {
   let detail;
   try {
     detail = await api.get(`/api/lending/loans/${loanId}`);
@@ -163,21 +235,27 @@ async function openIssueLoan(loanId, ctx, onDone) {
     return;
   }
   const loan = detail.loan;
+  const signatureRequired = detail.signature_required?.issue !== false;
   const canOverride = ctx.has("lending.override_break");
   const conditionOptions = (selected = "good") => [["new", "Neu — wie neu"], ["good", "Gut — normale Nutzungsspuren"], ["used", "Verwendet — sichtbare Spuren"], ["worn", "Abgenutzt — optische Schäden"]].map(([value, label]) => `<option value="${value}" ${selected === value ? "selected" : ""}>${label}</option>`).join("");
   const items = (loan.items || []).map((item) => `<tr><td><div class="cell-main">${esc(item.name)}</div><div class="cell-sub mono">${esc(item.inv_no)}</div></td>
       <td>${esc(item.category)}</td><td class="cell-sub">${esc(item.storage_label || "—")}</td>
       <td><select class="select" data-issue-condition="${esc(item.loan_item_id)}" style="min-width:130px">${conditionOptions("good")}</select></td>
       <td><input class="input" type="file" accept="image/*" capture="environment" data-issue-photos="${esc(item.loan_item_id)}" multiple style="min-width:150px" title="Foto bei Übergabe (optional)" /></td></tr>`).join("");
+  const requirementWarnings = loan.license_warnings || [];
+  const requirementWarningHtml = requirementWarnings.length
+    ? `<div class="note note--warn mt-2">${icon("alert", 16)}<div><b>Nachweis fehlt vor der Übergabe:</b> ${requirementWarnings.map((entry) => `${esc(entry.item_name)} (${esc((entry.missing || []).join(", "))})`).join(" · ")}. Bitte die Person kurz einweisen bzw. den fehlenden Nachweis vor der Ausgabe klären.</div></div>`
+    : "";
   const { modal, close } = openModal({
     title: `Geräte ausgeben · ${loan.code}`,
     size: "wide",
     body: `<div class="row between mb-2">
         <div><div style="font-weight:650;font-size:16px">${esc(loan.teacher_name || "Lehrkraft")}</div>
-        <div class="faint small">${detail.room_name || loan.room_name || "Ohne Raum"} · Rückgabe bis <b>${esc(fmtDateTime(loan.due_at))}</b></div></div>
+        <div class="faint small">${esc(detail.room_name || loan.room_name || "Ohne Raum")} · Rückgabe bis <b>${esc(fmtDateTime(loan.due_at))}</b></div></div>
         ${badge(loan.status === "requested" ? "Freigabe offen" : "Genehmigt", loan.status === "requested" ? "warn" : "info")}
       </div>
       ${breakWarningHtml(detail.schedule, canOverride)}
+      ${requirementWarningHtml}
       <div class="table-wrap mt-2" style="border:1px solid var(--border);border-radius:10px">
         <table class="table table-compact"><thead><tr><th>Gerät</th><th>Kategorie</th><th>Lagerort</th><th>Zustand bei Übergabe</th><th>Foto (optional)</th></tr></thead><tbody>${items}</tbody></table>
       </div>
@@ -186,14 +264,15 @@ async function openIssueLoan(loanId, ctx, onDone) {
           <input class="input" type="datetime-local" id="issue-due" value="${new Date(loan.due_at - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16)}" /></div>
       </div>
       <div class="hint mt-1">Prüfen Sie Zustand und Zubehör bei jedem Gerät. Fotos sind optional, werden aber bei Schäden empfohlen.</div>
-      <div class="mt-2">${signatureBlockHtml({ requiredLabel: "Unterschrift der Lehrkraft für den Beleg" })}</div>
+      ${signatureRequired ? `<div class="mt-2">${signatureBlockHtml({ requiredLabel: "Unterschrift der Lehrkraft für den Beleg" })}</div>` : ""}
       <div class="hint mt-1">Alle aufgeführten Geräte sind in der Übergabe enthalten. Die ausgebende Person wird automatisch protokolliert.</div>`,
-    footer: `<button class="btn" data-close>Abbrechen</button><button class="btn btn--primary" id="issue-confirm">${icon("check", 16)} Übergabe bestätigen</button>`,
+    footer: `<button class="btn" data-close>Abbrechen</button>${options.printReceipt ? `<button class="btn btn--soft" id="issue-print">${icon("printer", 16)} Beleg drucken</button>` : ""}<button class="btn btn--primary" id="issue-confirm">${icon("check", 16)} Übergabe bestätigen</button>`,
     onMount: (modal, close) => {
-      const pad = openSignaturePad(modal);
+      const pad = signatureRequired ? openSignaturePad(modal) : null;
+      modal.querySelector("#issue-print")?.addEventListener("click", () => printLoanReceipt(loan.id));
       modal.querySelector("#issue-confirm").addEventListener("click", async (event) => {
         event.preventDefault();
-        if (!pad || pad.isEmpty()) {
+        if (signatureRequired && (!pad || pad.isEmpty())) {
           toast("Bitte zuerst die Unterschrift der Lehrkraft erfassen.", "warn");
           return;
         }
@@ -219,16 +298,19 @@ async function openIssueLoan(loanId, ctx, onDone) {
               issuedItems.push({ loan_item_id: item.loan_item_id, item_id: item.id, condition, photos });
             }
             const overall = issuedItems.some((item) => item.condition === "worn") ? "worn" : issuedItems.some((item) => item.condition === "used") ? "used" : issuedItems.every((item) => item.condition === "new") ? "new" : "good";
-            await api.post(`/api/lending/loans/${loan.id}/issue`, {
-              signature: pad.toDataURL(),
+            const result = await api.post(`/api/lending/loans/${loan.id}/issue`, {
+              ...(signatureRequired && pad ? { signature: pad.toDataURL() } : {}),
               condition_out: overall,
               items: issuedItems,
               override_reason: reason,
               due_at: dueInput ? new Date(dueInput).getTime() : undefined
             });
-            toast(`${loan.code} ausgegeben`);
+            if (options.reopenDetails)
+              toastLoanDetails(`${loan.code} ausgegeben`, loan.id);
+            else
+              toast(`${loan.code} ausgegeben`);
             close();
-            onDone?.();
+            onDone?.(result?.loan || loan);
             ctx.refresh();
           } catch (err) {
             toast(err.message, "error");
@@ -250,7 +332,7 @@ function accessoriesFor(item) {
   return [];
 }
 
-async function openReturnLoan(loanId, ctx, onDone) {
+async function openReturnLoan(loanId, ctx, onDone, options = {}) {
   let detail;
   try {
     detail = await api.get(`/api/lending/loans/${loanId}`);
@@ -259,6 +341,7 @@ async function openReturnLoan(loanId, ctx, onDone) {
     return;
   }
   const loan = detail.loan;
+  const signatureRequired = detail.signature_required?.return !== false;
   const canOverride = ctx.has("lending.override_break");
   const itemRows = (loan.items || []).map((item, index) => `<tr>
         <td><div class="cell-main">${esc(item.name)}</div><div class="cell-sub mono">${esc(item.inv_no)}</div></td>
@@ -278,7 +361,7 @@ async function openReturnLoan(loanId, ctx, onDone) {
     size: "wide",
     body: `<div class="row between mb-2">
         <div><div style="font-weight:650;font-size:16px">${esc(loan.teacher_name || "Lehrkraft")}</div>
-        <div class="faint small">${detail.room_name || "—"} · fällig ${esc(fmtDateTime(loan.due_at))} ${loan.status === "overdue" ? badge("Überfällig", "crit") : ""}</div></div>
+        <div class="faint small">${esc(detail.room_name || "—")} · fällig ${esc(fmtDateTime(loan.due_at))} ${loan.status === "overdue" ? badge("Überfällig", "crit") : ""}</div></div>
         ${loanStatusBadge(loan.status)}
       </div>
       ${breakWarningHtml(detail.schedule, canOverride)}
@@ -286,12 +369,13 @@ async function openReturnLoan(loanId, ctx, onDone) {
         <table class="table table-compact"><thead><tr><th>Gerät</th><th>Zustand</th><th>Neuer Status</th><th>Zubehör vorhanden</th><th>Foto (optional)</th><th>Notiz</th></tr></thead><tbody>${itemRows}</tbody></table>
       </div>
       <div class="note mt-2">${icon("info", 15)}<div>Wird ein Gerät als <b>beschädigt</b> markiert, entsteht automatisch eine Reparaturaufnahme und das Team wird benachrichtigt.</div></div>
-      <div class="mt-2">${signatureBlockHtml({ requiredLabel: "Unterschrift der Lehrkraft für die Rückgabe" })}</div>`,
-    footer: `<button class="btn" data-close>Abbrechen</button><button class="btn btn--primary" id="return-confirm">${icon("check", 16)} Rückgabe abschließen</button>`,
+      ${signatureRequired ? `<div class="mt-2">${signatureBlockHtml({ requiredLabel: "Unterschrift der Lehrkraft für die Rückgabe" })}</div>` : ""}`,
+    footer: `<button class="btn" data-close>Abbrechen</button>${options.printReceipt ? `<button class="btn btn--soft" id="return-print">${icon("printer", 16)} Beleg drucken</button>` : ""}<button class="btn btn--primary" id="return-confirm">${icon("check", 16)} Rückgabe abschließen</button>`,
     onMount: (modal, close) => {
-      const pad = openSignaturePad(modal);
+      const pad = signatureRequired ? openSignaturePad(modal) : null;
+      modal.querySelector("#return-print")?.addEventListener("click", () => printLoanReceipt(loan.id));
       modal.querySelector("#return-confirm").addEventListener("click", async (event) => {
-        if (!pad || pad.isEmpty()) {
+        if (signatureRequired && (!pad || pad.isEmpty())) {
           toast("Bitte die Unterschrift zur Bestätigung der Rückgabe erfassen.", "warn");
           return;
         }
@@ -326,21 +410,44 @@ async function openReturnLoan(loanId, ctx, onDone) {
             }
             const conditions = items.map((i) => i.condition);
             const overall = conditions.includes("damaged") ? "damaged" : conditions.includes("worn") ? "worn" : conditions.includes("used") ? "used" : "good";
-            await api.post(`/api/lending/loans/${loan.id}/return`, {
-              signature: pad.toDataURL(),
+            const result = await api.post(`/api/lending/loans/${loan.id}/return`, {
+              ...(signatureRequired && pad ? { signature: pad.toDataURL() } : {}),
               condition_in: overall,
               override_reason: reason,
               items
             });
-            toast("Rückgabe abgeschlossen");
+            if (options.reopenDetails)
+              toastLoanDetails("Rückgabe abgeschlossen", loan.id);
+            else
+              toast("Rückgabe abgeschlossen");
             close();
-            onDone?.();
+            onDone?.(result?.loan || loan);
             ctx.refresh();
           } catch (err) {
             toast(err.message, "error");
           }
         });
       });
+    }
+  });
+  return { modal, close };
+}
+async function openLoanDetails(loanId) {
+  let detail;
+  try {
+    detail = await api.get(`/api/lending/loans/${loanId}`);
+  } catch (err) {
+    toast(err.message, "error");
+    return null;
+  }
+  const loan = detail.loan;
+  const { modal, close } = openModal({
+    title: `Ausleihe ${loan.code}`,
+    size: "wide",
+    body: loanDetailsHtml(loan),
+    footer: `<button class="btn" data-close>Schließen</button><button class="btn btn--primary" id="loan-details-print">${icon("printer", 16)} Beleg drucken</button>`,
+    onMount: (modal) => {
+      modal.querySelector("#loan-details-print")?.addEventListener("click", () => printLoanReceipt(loan.id));
     }
   });
   return { modal, close };
@@ -401,11 +508,9 @@ async function printLoanReceipt(loanId) {
   }
   const loan = detail.loan;
   const school = detail.school || {};
-  const rows = (loan.items || []).map((item) => `<tr><td>${esc(item.name)}</td><td class="mono">${esc(item.inv_no)}</td><td>${esc(item.category)}</td>
-      <td>${esc(item.storage_label || "—")}</td><td>${esc(item.condition_out || loan.condition_out || "good")}</td><td>${esc(item.condition_in || "—")}</td></tr>`).join("");
-  const sig = loan.signature_issue ? `<img src="/files/${esc(loan.signature_issue)}" alt="Unterschrift Ausgabe" />` : `<div style="height:18mm"></div>`;
-  const sigReturn = loan.signature_return ? `<img src="/files/${esc(loan.signature_return)}" alt="Unterschrift Rückgabe" />` : `<div style="height:18mm"></div>`;
-  printDocument(`Ausleihe ${loan.code}`, `<div class="head"><div><h1>Ausgabe von Ausstattung</h1><div class="school">${esc(school.name || "")}${school.address ? `<br>${esc(school.address)}` : ""}</div></div>
+  const rows = (loan.items || []).map((item) => `<tr><td>${esc(item.name)}${item.note ? `<div class="muted">${esc(item.note)}</div>` : ""}</td><td class="mono">${esc(item.inv_no)}</td><td>${esc(item.category)}</td>
+      <td>${esc(item.storage_label || "—")}</td><td>${conditionText(item.condition_out || loan.condition_out)}</td><td>${conditionText(item.condition_in || loan.condition_in)}</td></tr>`).join("");
+  printDocument(`Ausleihe ${loan.code}`, `<div class="head"><div><h1>${loan.status === "returned" ? "Rückgabe von Ausstattung" : "Ausgabe von Ausstattung"}</h1><div class="school">${esc(school.name || "")}${school.address ? `<br>${esc(school.address)}` : ""}</div></div>
       <div class="school" style="text-align:right">Ausleihe <b>${esc(loan.code)}</b><br>${esc(fmtDate(loan.created_at))}</div></div>
     <div class="meta">
       <div><b>Lehrkraft</b><span>${esc(loan.teacher_name || "")}</span></div>
@@ -413,14 +518,18 @@ async function printLoanReceipt(loanId) {
       <div><b>Abholung</b><span>${esc(fmtDateTime(loan.starts_at))}</span></div>
       <div><b>Rückgabe</b><span>${esc(fmtDateTime(loan.due_at))}</span></div>
       <div><b>Status</b><span>${esc(LOAN_STATUS[loan.status]?.[0] || loan.status)}</span></div>
+      <div><b>Ausgegeben am</b><span>${esc(loan.issued_at ? fmtDateTime(loan.issued_at) : "—")}</span></div>
       <div><b>Ausgegeben von</b><span>${esc(loan.issued_by_name || "—")}</span></div>
+      <div><b>Zurückgegeben am</b><span>${esc(loan.returned_at ? fmtDateTime(loan.returned_at) : "—")}</span></div>
+      <div><b>Zurückgegeben von</b><span>${esc(loan.returned_by_name || "—")}</span></div>
       <div><b>Zweck</b><span>${esc(loan.purpose || "—")}</span></div>
-      <div><b>Zustand bei Ausgabe</b><span>${esc(loan.condition_out || "—")}</span></div>
+      <div><b>Zustand bei Ausgabe</b><span>${conditionText(loan.condition_out)}</span></div>
+      <div><b>Zustand bei Rückgabe</b><span>${conditionText(loan.condition_in)}</span></div>
     </div>
     <h2>Geräte</h2>
     <table><thead><tr><th>Gerät</th><th>Inventarnummer</th><th>Kategorie</th><th>Lagerort</th><th>Ausgabe</th><th>Rückgabe</th></tr></thead><tbody>${rows}</tbody></table>
     <p class="muted">Rückgaben werden vom Ausleihteam in den Pausen bearbeitet. Die Unterschrift bestätigt den Empfang der aufgeführten Geräte im genannten Zustand.</p>
-    <div class="sig-row"><div class="sig">${sig}Unterschrift Lehrkraft</div><div class="sig">${sigReturn}Unterschrift Ausleihteam / Rückgabe</div></div>`, { schoolName: school.name || "TEC Station" });
+    <div class="sig-row"><div class="sig"><div style="height:18mm"></div>Unterschrift Lehrkraft</div><div class="sig"><div style="height:18mm"></div>Unterschrift Ausleihteam / Rückgabe</div></div>`, { schoolName: school.name || "" });
 }
 async function printLabels(itemIds, template = "") {
   if (!itemIds.length) {
@@ -455,7 +564,42 @@ async function printLabels(itemIds, template = "") {
         </div>
       </div>`).join("");
   printDocument(`Etiketten`, `<style>.label svg,.label img{width:100%!important;height:100%!important;display:block}.label-grid{display:grid;grid-template-columns:repeat(${meta.columns},minmax(0,1fr))!important;gap:3mm!important}</style><h1>Geräteetiketten</h1><p class="muted">${labels.length} Etiketten · Format ${esc(meta.label)} · ${new Date().toLocaleString("de-DE")} · ${esc(school)}</p><div class="label-grid">${labelHtml}</div>`, {
-    schoolName: school || "TEC Station"
+    schoolName: school || ""
+  });
+}
+async function printStorageLabels(storageIds) {
+  const ids = [...new Set((Array.isArray(storageIds) ? storageIds : [storageIds]).map(String).filter(Boolean))];
+  if (!ids.length) {
+    toast("Bitte mindestens einen Lagerort auswählen.", "warn");
+    return;
+  }
+  const labels = [];
+  let school = "";
+  try {
+    for (let index = 0;index < ids.length; index += 500) {
+      const data = await api.get("/api/inventory/storage-labels", { ids: ids.slice(index, index + 500).join(",") });
+      labels.push(...(data.labels || []));
+      school = school || data.school || "";
+    }
+  } catch (err) {
+    toast(err.message, "error");
+    return;
+  }
+  if (!labels.length) {
+    toast("Keine Lagerorte gefunden.", "warn");
+    return;
+  }
+  const labelHtml = labels.map((label) => `<div class="label" style="padding:3mm;gap:3mm;align-items:center">
+        <div class="qr" style="width:30mm;height:30mm;flex:0 0 30mm;overflow:hidden">${label.qr_svg || ""}</div>
+        <div style="flex:1;min-width:0">
+          <small style="font-size:7pt;letter-spacing:.08em">STANDORT</small>
+          <b style="font-size:11pt;display:block;line-height:1.2">${esc(label.label || "Lagerort")}</b>
+          <div class="mono" style="font-size:6.5pt;margin:1.5mm 0;overflow-wrap:anywhere">${esc(label.qr_payload || "")}</div>
+          <small style="font-size:7pt">Gerät scannen, dann dieses Etikett scannen</small>
+        </div>
+      </div>`).join("");
+  printDocument(`Standort-Etiketten`, `<style>.label svg,.label img{width:100%!important;height:100%!important;display:block}.label-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))!important;gap:3mm!important}</style><h1>Standort-Etiketten</h1><p class="muted">${labels.length} Etiketten · ${new Date().toLocaleString("de-DE")} · ${esc(school)}</p><div class="label-grid">${labelHtml}</div>`, {
+    schoolName: school || ""
   });
 }
 async function printRepairIntake(repairId) {
@@ -476,7 +620,7 @@ async function printRepairIntake(repairId) {
       <div><b>Kategorie</b><span>${esc(repair.category || "—")}</span></div>
       <div><b>Gemeldet von</b><span>${esc(repair.reporter_name || "—")}</span></div>
       <div><b>Schweregrad</b><span>${esc(REPAIR_SEVERITY[repair.severity]?.[0] || repair.severity)}</span></div>
-      <div><b>Lagerort</b><span>${[repair.building, repair.room, repair.cabinet, repair.shelf].filter(Boolean).join(" · ") || "—"}</span></div>
+      <div><b>Lagerort</b><span>${[repair.building, repair.room, repair.cabinet, repair.shelf].filter(Boolean).map(esc).join(" · ") || "—"}</span></div>
       <div><b>Status</b><span>${esc(REPAIR_STATUS[repair.status]?.[0] || repair.status)}</span></div>
     </div>
     <h2>Gemeldeter Fehler</h2>
@@ -486,7 +630,7 @@ async function printRepairIntake(repairId) {
     <table><thead><tr><th>Datum</th><th>Diagnose</th><th>Aktion / Ersatzteil</th><th>Kosten</th><th>Kürzel</th></tr></thead>
       <tbody><tr><td style="height:12mm"></td><td></td><td></td><td></td><td></td></tr><tr><td style="height:12mm"></td><td></td><td></td><td></td><td></td></tr></tbody></table>
     <p class="muted">Das Gerät bleibt aus dem Ausleihbestand, bis die Reparatur abgeschlossen und vom Team freigegeben ist.</p>
-    <div class="sig-row"><div class="sig">Abgegeben (Datum, Unterschrift)</div><div class="sig">Zurück in den Bestand (Datum, Unterschrift)</div></div>`, { schoolName: data.school?.name || "TEC Station" });
+    <div class="sig-row"><div class="sig">Abgegeben (Datum, Unterschrift)</div><div class="sig">Zurück in den Bestand (Datum, Unterschrift)</div></div>`, { schoolName: data.school?.name || "" });
 }
 function scanPane({ id = "scan-input", title = "Gerät scannen", hint = "Barcode, NFC-Tag oder Inventarnummer" } = {}) {
   return `<div class="scanner">
@@ -546,6 +690,19 @@ function teacherOptions(users, selectedId) {
 function roomOptions(rooms, selectedId) {
   return rooms.map((r) => `<option value="${esc(r.id)}" ${r.id === selectedId ? "selected" : ""}>${esc(r.name)}${r.building ? ` · ${esc(r.building)}` : ""}</option>`).join("");
 }
+function roomComboboxOptions(rooms = []) {
+  return (Array.isArray(rooms) ? rooms : [])
+    .filter((room) => room && room.id)
+    .map((room) => ({
+      id: String(room.id),
+      label: String(room.name || room.id),
+      sub: [room.number, room.building, room.floor].filter(Boolean).join(" · "),
+      keywords: [room.name, room.number, room.building, room.floor].filter(Boolean).join(" ")
+    }));
+}
+function roomComboboxHtml({ id = "room_id", name = "", value = "", rooms = [], allowEmpty = true, placeholder = "Raum suchen – Name, Nummer oder Gebäude eintippen …", emptyHint = "Bitte Raumnamen, Nummer oder Gebäude eingeben, um passende Räume zu sehen." } = {}) {
+  return comboboxHtml({ id, name, value, allowEmpty, placeholder, emptyHint, options: roomComboboxOptions(rooms) });
+}
 function dueTone(ts) {
   const diff = ts - Date.now();
   if (diff < 0)
@@ -559,4 +716,4 @@ function conditionBadge(condition) {
   return badge(label, kind);
 }
 
-export { CODE39, bindScanner, breakWarningHtml, code39Svg, conditionBadge, dueTone, imageFileToDataUrl, openDamageReport, openIssueLoan, openReturnLoan, openSignaturePad, pageHeader, photoFieldHtml, printLabels, printLoanReceipt, printRepairIntake, qrImg, roomOptions, scanPane, scanResultCard, signatureBlockHtml, storageHighlight, teacherOptions };
+export { CODE39, bindScanner, breakWarningHtml, code39Svg, conditionBadge, dueTone, imageFileToDataUrl, loanDetailsHtml, openDamageReport, openIssueLoan, openLoanDetails, openReturnLoan, openSignaturePad, pageHeader, photoFieldHtml, printLabels, printLoanReceipt, printRepairIntake, printStorageLabels, qrImg, roomComboboxHtml, roomComboboxOptions, roomOptions, scanPane, scanResultCard, signatureBlockHtml, storageHighlight, teacherOptions, toastLoanDetails };

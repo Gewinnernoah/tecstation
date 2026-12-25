@@ -1,22 +1,18 @@
 import { randomBytes } from "node:crypto";
-import { hashPassword } from "../auth";
-import { audit, can, nextCode, now, q, requirePerm, tx, uid } from "../db";
-import { assignRoleIssue } from "../account-policy";
-import { CONDITION_LEVELS, ITEM_STATUSES, resolveRoomId } from "../domain";
-import { bad, csvResponse, GET, POST, parseForm } from "../http";
-import { log } from "../logger";
-import { changed } from "../realtime";
+import { q, uid } from "./db";
+import { assignRoleIssue } from "./account-policy";
+import { CONDITION_LEVELS, ITEM_STATUSES, resolveRoomId } from "./domain";
+import { bad } from "./http";
+import { type ImportEntity } from "./import-templates";
+
+export type { ImportEntity };
 
 /*
- * Guided CSV import.
+ * CSV import library used by the CLI importer (tools/import.ts).
  *
- * The uploaded file is parsed once and kept in a short-lived server-side
- * session. The browser can change field mappings and dry-run the exact same
- * rows without re-uploading, and the final commit revalidates everything
- * before writing inside one transaction.
+ * The CSV file is parsed, validated against the current database state and
+ * written in one transaction. No HTTP import endpoints exist.
  */
-
-type ImportEntity = "users" | "rooms" | "devices" | "consumables";
 
 type FieldDef = {
   key: string;
@@ -26,22 +22,19 @@ type FieldDef = {
   hint?: string;
 };
 
-type ImportSession = {
-  token: string;
+export type ImportDataset = {
   entity: ImportEntity;
-  userId: string;
   fileName: string;
   columns: string[];
   rows: { line: number; cells: string[] }[];
   delimiter: string;
-  createdAt: number;
 };
 
-type Issue = { field?: string; message: string };
-type DuplicateInfo = { reason: string; value?: string; existing?: string };
-type RowStatus = "ready" | "duplicate" | "error";
+export type Issue = { field?: string; message: string };
+export type DuplicateInfo = { reason: string; value?: string; existing?: string };
+export type RowStatus = "ready" | "duplicate" | "error";
 
-type PreviewRow = {
+export type PreviewRow = {
   line: number;
   status: RowStatus;
   values: Record<string, any>;
@@ -50,32 +43,12 @@ type PreviewRow = {
   duplicate: DuplicateInfo | null;
 };
 
-const SESSION_TTL = 30 * 60 * 1000;
-const MAX_ROWS = 1000;
-const MAX_USER_ROWS = 100;
-const MAX_FILE_BYTES = 3 * 1024 * 1024;
+export const MAX_ROWS = 1000;
+export const MAX_USER_ROWS = 100;
+export const MAX_FILE_BYTES = 3 * 1024 * 1024;
 const MAX_COLUMNS = 60;
-const sessions = new Map<string, ImportSession>();
 
-const ENTITY_LABELS: Record<ImportEntity, string> = {
-  users: "Benutzer",
-  rooms: "Räume",
-  devices: "Geräte",
-  consumables: "Verbrauchsmaterial",
-};
-
-const ENTITY_PERMISSION: Record<ImportEntity, string> = {
-  users: "users.manage",
-  rooms: "monitoring.manage",
-  devices: "inventory.manage",
-  consumables: "inventory.manage",
-};
-
-function canImport(user: any, entity: ImportEntity): boolean {
-  return can(user, ENTITY_PERMISSION[entity]);
-}
-
-function parseJsonSafe<T>(value: string | null | undefined, fallback: T): T {
+export function parseJsonSafe<T>(value: string | null | undefined, fallback: T): T {
   if (!value) return fallback;
   try {
     return JSON.parse(value) as T;
@@ -84,7 +57,7 @@ function parseJsonSafe<T>(value: string | null | undefined, fallback: T): T {
   }
 }
 
-const IMPORT_FIELDS: Record<ImportEntity, FieldDef[]> = {
+export const IMPORT_FIELDS: Record<ImportEntity, FieldDef[]> = {
   users: [
     {
       key: "username",
@@ -244,105 +217,6 @@ const IMPORT_FIELDS: Record<ImportEntity, FieldDef[]> = {
   ],
 };
 
-const TEMPLATE_ROWS: Record<ImportEntity, Record<string, any>[]> = {
-  users: [
-    {
-      username: "m.beispiel",
-      display_name: "Maria Beispiel",
-      email: "maria.beispiel@schule.example",
-      role: "teacher",
-      subject: "Physik",
-      class_code: "10a",
-      card_code: "STU-1001",
-      active: "yes",
-    },
-  ],
-  rooms: [
-    {
-      name: "204",
-      building: "Gebäude A",
-      floor: "2",
-      seats: 30,
-      gateway_ip: "10.20.4.1",
-      requires_adapter: "HDMI",
-      tech: "Beamer|Dokumentenkamera",
-      connections: "HDMI|USB-C",
-      notes: "Physikraum",
-    },
-  ],
-  devices: [
-    {
-      inv_no: "",
-      name: "Lenovo ThinkPad E14",
-      category: "Laptop",
-      manufacturer: "Lenovo",
-      model: "E14 Gen 5",
-      serial: "PF123456",
-      barcode: "",
-      nfc_uid: "",
-      status: "available",
-      condition: "good",
-      value: "780.00",
-      purchase_date: "2025-08-15",
-      warranty_end: "2028-08-15",
-      requires_charge: "no",
-      building: "Gebäude A",
-      room: "C105",
-      cabinet: "Schrank 1",
-      shelf: "Fach 2",
-      notes: "",
-    },
-  ],
-  consumables: [
-    {
-      name: "Gaffa-Tape 50 mm schwarz",
-      category: "tape",
-      unit: "Rolle",
-      qty: 12,
-      min_qty: 4,
-      reorder_qty: 12,
-      supplier: "Bürobedarf Nord",
-      price: "6.90",
-      building: "Gebäude A",
-      room: "Lagerraum",
-      cabinet: "Schrank S1",
-      shelf: "Fach 2",
-      notes: "",
-    },
-  ],
-};
-
-function assertEntity(value: any): ImportEntity {
-  const entity = String(value || "");
-  if (!Object.prototype.hasOwnProperty.call(IMPORT_FIELDS, entity)) {
-    throw bad("Bitte Benutzer, Räume, Geräte oder Verbrauchsmaterial wählen.", 400, "INVALID_ENTITY");
-  }
-  return entity as ImportEntity;
-}
-
-function requireEntityPermission(user: any, entity: ImportEntity) {
-  requirePerm(user, ENTITY_PERMISSION[entity]);
-}
-
-function cleanupSessions() {
-  const cutoff = Date.now() - SESSION_TTL;
-  for (const [token, session] of sessions) {
-    if (session.createdAt < cutoff) sessions.delete(token);
-  }
-  while (sessions.size > 40) {
-    const oldest = [...sessions.values()].sort((a, b) => a.createdAt - b.createdAt)[0];
-    if (!oldest) break;
-    sessions.delete(oldest.token);
-  }
-}
-
-function getSession(token: string, userId: string): ImportSession {
-  cleanupSessions();
-  const session = sessions.get(String(token || ""));
-  if (!session) throw bad("Dieser Import ist abgelaufen. Bitte die CSV-Datei erneut hochladen.", 410, "IMPORT_EXPIRED");
-  if (session.userId !== userId) throw bad("Dieser Import gehört zu einer anderen Sitzung.", 403, "FORBIDDEN");
-  return session;
-}
 
 function normalizeHeader(value: string): string {
   return String(value || "")
@@ -370,7 +244,7 @@ function detectDelimiter(text: string): string {
   return Object.entries(counts).sort((a, b) => b[1] - a[1])[0]?.[0] || ",";
 }
 
-function parseDelimited(text: string): { columns: string[]; rows: { line: number; cells: string[] }[]; delimiter: string } {
+export function parseDelimited(text: string): { columns: string[]; rows: { line: number; cells: string[] }[]; delimiter: string } {
   const source = String(text || "").replace(/^\uFEFF/, "");
   if (!source.trim()) throw bad("Die CSV-Datei ist leer.", 400, "EMPTY_CSV");
   const delimiter = detectDelimiter(source);
@@ -450,24 +324,33 @@ function parseDelimited(text: string): { columns: string[]; rows: { line: number
   };
 }
 
-function suggestedMapping(entity: ImportEntity, columns: string[]) {
+export function suggestedMapping(entity: ImportEntity, columns: string[]) {
   const mapping: Record<string, string> = {};
+  const used = new Set<string>();
   const byNormalized = new Map(columns.map((column) => [normalizeHeader(column), column]));
   for (const field of IMPORT_FIELDS[entity]) {
     const candidates = [normalizeHeader(field.key), normalizeHeader(field.label), ...field.aliases.map(normalizeHeader)];
-    const match = candidates.map((candidate) => byNormalized.get(candidate)).find(Boolean);
-    if (match) mapping[field.key] = match;
+    const match = candidates.map((candidate) => byNormalized.get(candidate)).find((column) => Boolean(column) && !used.has(column!));
+    if (match) {
+      mapping[field.key] = match;
+      used.add(match);
+    }
   }
   return mapping;
 }
 
-function resolveMapping(entity: ImportEntity, raw: any, columns: string[]) {
+export function resolveMapping(entity: ImportEntity, raw: any, columns: string[]) {
   const mapping: Record<string, string> = {};
+  const used = new Map<string, string>();
   for (const field of IMPORT_FIELDS[entity]) {
     const value = raw && typeof raw[field.key] === "string" ? String(raw[field.key]) : "";
     if (!value) continue;
     if (!columns.includes(value)) throw bad(`Die zugeordnete Spalte „${value}“ fehlt in der CSV-Datei.`, 400, "UNKNOWN_COLUMN");
+    if (used.has(value)) {
+      throw bad(`Die Spalte „${value}“ ist mehreren Feldern zugeordnet (${used.get(value)} und ${field.label}). Bitte je Spalte nur ein Feld zuordnen.`, 400, "DUPLICATE_MAPPING");
+    }
     mapping[field.key] = value;
+    used.set(value, field.label);
   }
   const missing = IMPORT_FIELDS[entity].filter((field) => field.required && !mapping[field.key]);
   if (missing.length) {
@@ -609,7 +492,7 @@ function roleValue(raw: string): string | null {
   return map[value] || null;
 }
 
-function tempPassword(): string {
+export function tempPassword(): string {
   // Avoid ambiguous characters and guarantee the policy requirements:
   // lowercase, uppercase, digit and symbol, with length above the minimum.
   const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
@@ -664,7 +547,7 @@ function remarkDuplicate(
   return null;
 }
 
-function validateRows(session: ImportSession, mapping: Record<string, string>, actor?: any) {
+export function validateRows(session: ImportDataset, mapping: Record<string, string>, actor?: any) {
   const entity = session.entity;
   const columns = new Map(session.columns.map((column, index) => [column, index]));
   const storageLookup = existingStorageMap();
@@ -735,6 +618,9 @@ function validateRows(session: ImportSession, mapping: Record<string, string>, a
       const seats = parseNumber(raw.seats, issues, "Sitzplätze", { integer: true, min: 0, max: 5000 });
       const planX = parseNumber(raw.plan_x, issues, "Plan X");
       const planY = parseNumber(raw.plan_y, issues, "Plan Y");
+      if (actor && actor.role !== "admin" && (clean(raw.plan_x) || clean(raw.plan_y))) {
+        issues.push({ field: "Planposition", message: "Nur Administratorinnen und Administratoren dürfen Planpositionen setzen." });
+      }
       values.name = name;
       values.building = building || null;
       values.floor = nullable(raw.floor);
@@ -842,7 +728,7 @@ function validateRows(session: ImportSession, mapping: Record<string, string>, a
   return { rows, summary };
 }
 
-function createStorageLookup() {
+export function createStorageLookup() {
   const map = existingStorageMap();
   const created: string[] = [];
   return {
@@ -867,404 +753,3 @@ function createStorageLookup() {
   };
 }
 
-POST(
-  "/api/imports/analyze",
-  async (ctx) => {
-    const form = await parseForm(ctx.req);
-    const entity = assertEntity(form.fields.entity);
-    requireEntityPermission(ctx.user, entity);
-    const file = form.files.find((entry) => entry.field === "file") || form.files[0];
-    if (!file) throw bad("Bitte eine CSV-Datei zum Importieren wählen.", 400, "NO_FILE");
-    if (file.file.size > MAX_FILE_BYTES) throw bad("CSV-Dateien dürfen höchstens 3 MB groß sein.", 413, "FILE_TOO_LARGE");
-    const name = file.file.name || "import.csv";
-    if (!/\.(csv|txt)$/i.test(name)) {
-      throw bad("Bitte eine .csv- oder .txt-Datei hochladen. Excel-Tabellen vorher als CSV exportieren.", 415, "UNSUPPORTED_TYPE");
-    }
-    const parsed = parseDelimited(await file.file.text());
-    if (entity === "users" && parsed.rows.length > MAX_USER_ROWS) {
-      throw bad(`Es können höchstens ${MAX_USER_ROWS} Benutzer auf einmal importiert werden, da jedes Passwort gehasht wird.`, 413, "TOO_MANY_USERS");
-    }
-
-    cleanupSessions();
-    for (const [token, session] of sessions) {
-      if (session.userId === ctx.user.id && session.entity === entity) sessions.delete(token);
-    }
-    const token = randomBytes(24).toString("base64url");
-    const session: ImportSession = {
-      token,
-      entity,
-      userId: ctx.user.id,
-      fileName: name,
-      columns: parsed.columns,
-      rows: parsed.rows,
-      delimiter: parsed.delimiter,
-      createdAt: Date.now(),
-    };
-    sessions.set(token, session);
-
-    return ctx.json({
-      token,
-      entity,
-      entity_label: ENTITY_LABELS[entity],
-      file_name: name,
-      columns: parsed.columns,
-      row_count: parsed.rows.length,
-      delimiter: parsed.delimiter === "\t" ? "tab" : parsed.delimiter,
-      sample_rows: parsed.rows.slice(0, 3).map((row) => row.cells),
-      fields: IMPORT_FIELDS[entity],
-      suggested_mapping: suggestedMapping(entity, parsed.columns),
-    });
-  }
-);
-
-POST(
-  "/api/imports/preview",
-  async (ctx) => {
-    const body = await ctx.body();
-    const session = getSession(String(body.token || ""), ctx.user.id);
-    requireEntityPermission(ctx.user, session.entity);
-    const mapping = resolveMapping(session.entity, body.mapping, session.columns);
-    const report = validateRows(session, mapping, ctx.user);
-    return ctx.json({
-      token: session.token,
-      entity: session.entity,
-      entity_label: ENTITY_LABELS[session.entity],
-      columns: session.columns,
-      mapping,
-      ...report,
-      can_commit: report.summary.ready > 0,
-    });
-  }
-);
-
-POST(
-  "/api/imports/commit",
-  async (ctx) => {
-    const body = await ctx.body();
-    const token = String(body.token || "");
-    const session = getSession(token, ctx.user.id);
-    requireEntityPermission(ctx.user, session.entity);
-    const mapping = resolveMapping(session.entity, body.mapping, session.columns);
-    let report = validateRows(session, mapping, ctx.user);
-
-    const checkAllowed = () => {
-      if (report.summary.errors > 0 && !body.allow_partial) {
-        throw bad(
-          `${report.summary.errors} row${report.summary.errors === 1 ? " has" : "s have"} validation errors. Fix them or import only the valid rows.`,
-          409,
-          "IMPORT_HAS_ERRORS",
-          { summary: report.summary }
-        );
-      }
-      if (report.summary.ready === 0) throw bad("Es gibt keine gültigen Zeilen zum Importieren.", 409, "NOTHING_TO_IMPORT", { summary: report.summary });
-    };
-    checkAllowed();
-
-    const passwordHashes = new Map<number, { password: string; hash: string }>();
-    if (session.entity === "users") {
-      for (const row of report.rows.filter((row) => row.status === "ready")) {
-        const password = tempPassword();
-        passwordHashes.set(row.line, { password, hash: await hashPassword(password) });
-      }
-    }
-
-    // Revalidate after the asynchronous password hashing. This catches a
-    // duplicate created by another request while the passwords were hashed.
-    report = validateRows(session, mapping, ctx.user);
-    checkAllowed();
-
-    const readyRows = report.rows.filter((row) => row.status === "ready");
-    const storageLookup = createStorageLookup();
-    const ts = now();
-    const batchId = uid();
-    let result: {
-      created: number;
-      skipped: number;
-      item_ids: string[];
-      credentials: { username: string; display_name: string; password: string }[];
-      batch_id: string;
-    };
-    try {
-      result = tx(() => {
-        const created = {
-          created: 0,
-          skipped: report.summary.total - readyRows.length,
-          item_ids: [] as string[],
-          credentials: [] as { username: string; display_name: string; password: string }[],
-          batch_id: batchId,
-        };
-        const ledger: { table: string; itemId: string }[] = [];
-        for (const row of readyRows) {
-          const values = row.values;
-          if (session.entity === "users") {
-            const prepared = passwordHashes.get(row.line);
-            if (!prepared) continue;
-            const userId = uid();
-            q(
-              `INSERT INTO users (id, username, display_name, email, role, password_hash, must_change_password, active, permissions,
-                denied_permissions, auto_logout_exempt, idle_minutes, subject, class_code, card_code, avatar_color, created_at)
-               VALUES (?,?,?,?,?,?,1,?,?,'[]',0,NULL,?,?,?,?,?)`
-            ).run(
-              userId,
-              values.username,
-              values.display_name,
-              values.email,
-              values.role,
-              prepared.hash,
-              values.active ? 1 : 0,
-              "[]",
-              values.subject,
-              values.class_code,
-              values.card_code,
-              "#5be3a6",
-              ts
-            );
-            ledger.push({ table: "users", itemId: userId });
-            created.credentials.push({ username: values.username, display_name: values.display_name, password: prepared.password });
-          } else if (session.entity === "rooms") {
-            const roomId = uid();
-            q(
-              `INSERT INTO rooms (id, name, building, floor, plan_x, plan_y, seats, tech, connections, status, notes, gateway_ip, requires_adapter, created_at, updated_at)
-               VALUES (?,?,?,?,?,?,?,?,?,'ok',?,?,?,?,?)`
-            ).run(
-              roomId,
-              values.name,
-              values.building,
-              values.floor,
-              values.plan_x,
-              values.plan_y,
-              values.seats,
-              JSON.stringify(values.tech || []),
-              JSON.stringify(values.connections || []),
-              values.notes,
-              values.gateway_ip,
-              values.requires_adapter,
-              ts,
-              ts
-            );
-            ledger.push({ table: "rooms", itemId: roomId });
-          } else if (session.entity === "devices") {
-            const id = uid();
-            const invNo = values.inv_no || nextCode("INV", 4);
-            const storageId = storageLookup.ensure(values);
-            q(
-              `INSERT INTO items (id, inv_no, name, category, manufacturer, model, serial, barcode, nfc_uid, status, condition,
-                storage_id, value_cents, purchase_date, warranty_end, notes, requires_charge, archived, created_at, updated_at)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,?)`
-            ).run(
-              id,
-              invNo,
-              values.name,
-              values.category,
-              values.manufacturer,
-              values.model,
-              values.serial,
-              values.barcode || invNo.toUpperCase(),
-              values.nfc_uid,
-              values.status,
-              values.condition,
-              storageId,
-              values.value_cents || 0,
-              values.purchase_date,
-              values.warranty_end,
-              values.notes,
-              values.requires_charge ? 1 : 0,
-              ts,
-              ts
-            );
-            ledger.push({ table: "items", itemId: id });
-            created.item_ids.push(id);
-          } else if (session.entity === "consumables") {
-            const id = uid();
-            const storageId = storageLookup.ensure(values);
-            q(
-              `INSERT INTO consumables (id, name, category, unit, qty, min_qty, reorder_qty, supplier, storage_id, price_cents, notes, active, created_at)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,1,?)`
-            ).run(
-              id,
-              values.name,
-              values.category,
-              values.unit,
-              values.qty,
-              values.min_qty,
-              values.reorder_qty,
-              values.supplier,
-              storageId,
-              values.price_cents || 0,
-              values.notes,
-              ts
-            );
-            ledger.push({ table: "consumables", itemId: id });
-            if (Number(values.qty) > 0) {
-              q(
-                "INSERT INTO consumable_moves (id, consumable_id, ts, delta, reason, user_id, balance) VALUES (?,?,?,?,?,?,?)"
-              ).run(uid(), id, ts, Number(values.qty), "CSV import", ctx.user.id, Number(values.qty));
-            }
-          }
-          created.created += 1;
-        }
-        for (const storageId of storageLookup.created) ledger.push({ table: "storages", itemId: storageId });
-        q(
-          "INSERT INTO import_batches (id, entity, filename, user_id, status, summary, created_at) VALUES (?,?,?,?,'done',?,?)"
-        ).run(batchId, session.entity, session.fileName, ctx.user.id, JSON.stringify({ ...report.summary, created: created.created, skipped: created.skipped }), ts);
-        for (const entry of ledger) {
-          q(
-            "INSERT INTO import_batch_rows (id, batch_id, table_name, item_id, action, previous) VALUES (?,?,?,?,?,?)"
-          ).run(uid(), batchId, entry.table, entry.itemId, "created", null);
-        }
-        return created;
-      });
-    } catch (err: any) {
-      if (String(err?.message || "").includes("UNIQUE constraint")) {
-        throw bad("Die Daten haben sich während des Imports geändert. Bitte die CSV-Datei erneut hochladen, damit Duplikate geprüft werden.", 409, "IMPORT_CONFLICT");
-      }
-      throw err;
-    }
-
-    if (session.entity === "users") changed("users");
-    if (session.entity === "rooms") changed("rooms");
-    if (session.entity === "devices") changed("inventory");
-    if (session.entity === "consumables") changed("consumables");
-
-    audit(
-      ctx.user.id,
-      "import.completed",
-      session.entity,
-      null,
-      {
-        created: result.created,
-        skipped: result.skipped,
-        errors: report.summary.errors,
-        duplicates: report.summary.duplicates,
-        file: session.fileName,
-      },
-      ctx.ip
-    );
-    log("info", "CSV import completed", {
-      entity: session.entity,
-      created: result.created,
-      skipped: result.skipped,
-      by: ctx.user.username,
-    });
-    sessions.delete(token);
-
-    return ctx.json({
-      ok: true,
-      entity: session.entity,
-      entity_label: ENTITY_LABELS[session.entity],
-      created: result.created,
-      skipped: result.skipped,
-      duplicates: report.summary.duplicates,
-      errors: report.summary.errors,
-      item_ids: result.item_ids,
-      credentials: result.credentials,
-      batch_id: result.batch_id,
-      summary: report.summary,
-    });
-  }
-);
-
-GET(
-  "/api/imports/batches",
-  async (ctx) => {
-    const allowed = (Object.keys(ENTITY_PERMISSION) as ImportEntity[]).filter((entity) => canImport(ctx.user, entity));
-    if (!allowed.length) throw bad("Für diese Aktion fehlt die Berechtigung.", 403, "FORBIDDEN");
-    const rows = q<any>(
-      `SELECT b.*, u.display_name AS user_name FROM import_batches b LEFT JOIN users u ON u.id = b.user_id
-       WHERE b.entity IN (${allowed.map(() => "?").join(",")}) ORDER BY b.created_at DESC LIMIT 30`
-    ).all(...allowed);
-    return ctx.json({
-      batches: rows.map((row) => ({ ...row, summary: parseJsonSafe(row.summary, null), entity_label: ENTITY_LABELS[row.entity as ImportEntity] || row.entity })),
-    });
-  }
-);
-
-POST(
-  "/api/imports/batches/:id/undo",
-  async (ctx) => {
-    const batch = q<any>("SELECT * FROM import_batches WHERE id = ?").get(ctx.params.id);
-    if (!batch) throw bad("Importvorgang nicht gefunden.", 404, "NOT_FOUND");
-    const entity = batch.entity as ImportEntity;
-    if (!ENTITY_PERMISSION[entity]) throw bad("Importvorgang nicht gefunden.", 404, "NOT_FOUND");
-    requirePerm(ctx.user, ENTITY_PERMISSION[entity]);
-    if (batch.status === "undone") throw bad("Dieser Import wurde bereits rückgängig gemacht.", 409, "ALREADY_UNDONE");
-    const rows = q<any>("SELECT * FROM import_batch_rows WHERE batch_id = ?").all(batch.id);
-    const checkEmpty = (sql: string, args: any[], message: string) => {
-      if (q<any>(sql).get(...args)) throw bad(message, 409, "IMPORT_IN_USE");
-    };
-    let removed = 0;
-    tx(() => {
-      for (const entry of rows.filter((row) => row.table_name === "items")) {
-        if (!q<any>("SELECT id FROM items WHERE id = ?").get(entry.item_id)) continue;
-        checkEmpty("SELECT 1 FROM loan_items WHERE item_id = ? LIMIT 1", [entry.item_id], "Ein importiertes Gerät ist bereits in einer Ausleihe verwendet. Bitte zuerst die Ausleihe entfernen.");
-        checkEmpty("SELECT 1 FROM repairs WHERE item_id = ? LIMIT 1", [entry.item_id], "Ein importiertes Gerät hat bereits eine Reparaturmeldung. Bitte zuerst die Meldung entfernen.");
-        checkEmpty("SELECT 1 FROM kit_items WHERE item_id = ? LIMIT 1", [entry.item_id], "Ein importiertes Gerät ist bereits in einem Set verwendet. Bitte zuerst aus dem Set entfernen.");
-        checkEmpty("SELECT 1 FROM event_equipment WHERE item_id = ? LIMIT 1", [entry.item_id], "Ein importiertes Gerät ist bereits einer Veranstaltung zugeordnet.");
-        checkEmpty("SELECT 1 FROM tickets WHERE item_id = ? LIMIT 1", [entry.item_id], "Ein importiertes Gerät ist bereits mit einem Ticket verknüpft.");
-        q("DELETE FROM comments WHERE entity_type = 'item' AND entity_id = ?").run(entry.item_id);
-        q("DELETE FROM attachments WHERE entity_type = 'item' AND entity_id = ?").run(entry.item_id);
-        q("DELETE FROM item_events WHERE item_id = ?").run(entry.item_id);
-        q("DELETE FROM items WHERE id = ?").run(entry.item_id);
-        removed += 1;
-      }
-      for (const entry of rows.filter((row) => row.table_name === "consumables")) {
-        if (!q<any>("SELECT id FROM consumables WHERE id = ?").get(entry.item_id)) continue;
-        q("DELETE FROM consumable_moves WHERE consumable_id = ?").run(entry.item_id);
-        q("DELETE FROM consumables WHERE id = ?").run(entry.item_id);
-        removed += 1;
-      }
-      for (const entry of rows.filter((row) => row.table_name === "storages")) {
-        if (!q<any>("SELECT id FROM storages WHERE id = ?").get(entry.item_id)) continue;
-        checkEmpty("SELECT 1 FROM items WHERE storage_id = ? LIMIT 1", [entry.item_id], "Ein durch den Import angelegter Lagerort wird noch von Geräten verwendet.");
-        q("DELETE FROM storages WHERE id = ?").run(entry.item_id);
-        removed += 1;
-      }
-      for (const entry of rows.filter((row) => row.table_name === "rooms")) {
-        if (!q<any>("SELECT id FROM rooms WHERE id = ?").get(entry.item_id)) continue;
-        for (const table of ["storages", "loans", "tickets", "events", "network_samples", "outages"]) {
-          checkEmpty(`SELECT 1 FROM ${table} WHERE room_id = ? LIMIT 1`, [entry.item_id], "Ein importierter Raum wird bereits verwendet und kann nicht automatisch entfernt werden.");
-        }
-        q("DELETE FROM rooms WHERE id = ?").run(entry.item_id);
-        removed += 1;
-      }
-      for (const entry of rows.filter((row) => row.table_name === "users")) {
-        const importedUser = q<any>("SELECT id, role, active FROM users WHERE id = ?").get(entry.item_id);
-        if (!importedUser) continue;
-        if (importedUser.role === "admin" && importedUser.active) {
-          const admins = q<any>("SELECT count(*) AS c FROM users WHERE role = 'admin' AND active = 1").get()?.c || 0;
-          if (admins <= 1) throw bad("Mindestens ein aktiver Administrator muss erhalten bleiben.", 409, "LAST_ADMIN");
-        }
-        for (const [sql, label] of [
-          ["SELECT 1 FROM loans WHERE teacher_id = ? LIMIT 1", "Ausleihen"],
-          ["SELECT 1 FROM tickets WHERE created_by = ? OR assigned_to = ? LIMIT 1", "Tickets"],
-          ["SELECT 1 FROM comments WHERE author_id = ? LIMIT 1", "Kommentare"],
-        ]) {
-          const args = sql.includes("OR assigned_to") ? [entry.item_id, entry.item_id] : [entry.item_id];
-          const existing = q<any>(sql).get(...args);
-          if (existing) throw bad(`Ein importierter Benutzer hat bereits ${label} und kann nicht automatisch entfernt werden.`, 409, "IMPORT_IN_USE");
-        }
-        for (const table of ["sessions", "webauthn_credentials", "two_factor_challenges", "user_recovery_codes"]) q(`DELETE FROM ${table} WHERE user_id = ?`).run(entry.item_id);
-        q("DELETE FROM notifications WHERE user_id = ?").run(entry.item_id);
-        q("DELETE FROM users WHERE id = ?").run(entry.item_id);
-        removed += 1;
-      }
-      q("UPDATE import_batches SET status = 'undone', undone_at = ?, undone_by = ? WHERE id = ?").run(now(), ctx.user.id, batch.id);
-    });
-    if (entity === "users") changed("users");
-    if (entity === "rooms") changed("rooms");
-    if (entity === "devices") changed("inventory");
-    if (entity === "consumables") changed("consumables");
-    audit(ctx.user.id, "import.undone", entity, batch.id, { removed, file: batch.filename }, ctx.ip);
-    return ctx.json({ ok: true, removed, batch_id: batch.id });
-  }
-);
-
-GET(
-  "/api/imports/template/:entity",
-  async (ctx) => {
-    const entity = assertEntity(ctx.params.entity);
-    requireEntityPermission(ctx.user, entity);
-    const rows = TEMPLATE_ROWS[entity];
-    return csvResponse(rows, `${entity}-template.csv`);
-  }
-);

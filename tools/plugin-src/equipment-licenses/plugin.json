@@ -1,10 +1,12 @@
 {
   "id": "equipment-licenses",
-  "name": "Geräteführerscheine & Einweisungen",
+  "name": "Nachweise",
   "version": "1.0.0",
   "description": "Geräteführerscheine und Einweisungen für Inventargeräte verwalten: Gültigkeit prüfen, Fristen im Blick behalten und schnell nachsehen, wer ein Gerät bedienen darf.",
   "author": "TEC Station",
+  "docs": "https://github.com/Gewinnernoah/tecstation-plugin-equipment-licenses#readme",
   "permission": "inventory.view",
   "server": "server.js",
-  "client": "client.js"
+  "client": "client.js",
+  "repository": "https://github.com/Gewinnernoah/tecstation-plugin-equipment-licenses"
 }

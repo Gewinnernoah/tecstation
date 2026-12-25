@@ -5,6 +5,7 @@ import { backupPassphraseStatus, config } from "../config";
 import { log } from "../logger";
 import { backupKeyPath } from "../backup-verification";
 import { createBackupBundle, pruneBackups } from "../backup-bundle";
+import { hasExternalArchiveFor, mirrorBackupBundle } from "../backup-external";
 import { state } from "./state";
 
 /**
@@ -65,6 +66,15 @@ export async function dailyBackup() {
   // usable passphrase is configured: add a new restorable backup right away.
   if (now() - newest < 20 * 3600000 && (!passphraseUsable || newestHasKey)) {
     state.lastDailyBackup = now();
+    // A newly configured second target or a missed mirror is filled from the
+    // fresh local bundle without waiting for a new daily backup.
+    if (config.backupExternalDir && newestPath && !hasExternalArchiveFor(newestPath)) {
+      try {
+        await mirrorBackupBundle(newestPath);
+      } catch (error) {
+        log("error", "automatic external backup mirror failed", { error: String((error as any)?.message || error) });
+      }
+    }
     return "fresh";
   }
 

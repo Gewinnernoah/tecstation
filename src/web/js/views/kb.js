@@ -157,7 +157,7 @@ page("/kb/:slug", {
           <div class="row between mt-1"><span class="faint small">Veröffentlicht</span><b>${article.published ? "ja" : "Entwurf"}</b></div>
           ${canManage ? `<div class="divider"></div><button class="btn btn--danger btn--sm" id="delete-article">${icon("trash", 13)} Artikel löschen</button>` : ""}
           <div class="divider"></div>
-          <a class="btn btn--soft btn--sm" href="#/tickets?new=1">${icon("ticket", 13)} Frage nicht beantwortet? Ticket erstellen</a>
+          ${ctx.has("tickets.view") ? `<a class="btn btn--soft btn--sm" href="#/tickets?new=1">${icon("ticket", 13)} Frage nicht beantwortet? Ticket erstellen</a>` : ""}
           <div class="divider"></div>
           <div class="section-title">Verwandte Artikel</div>
           ${(data.related || []).map((related) => `<a class="card-link" style="display:block;padding:3px 0" href="#/kb/${esc(related.slug)}">${esc(related.title)}</a>`).join("") || `<span class="faint small">—</span>`}

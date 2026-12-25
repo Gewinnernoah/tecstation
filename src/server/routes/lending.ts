@@ -7,3 +7,4 @@
 import "./lending/loans";
 import "./lending/checkout";
 import "./lending/lookup";
+import "./lending/series";

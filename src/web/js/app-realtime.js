@@ -13,8 +13,9 @@ export function timeAgoShort(ts) {
   return `${Math.round(diff / 86400000)} Tg.`;
 }
 
-export function createRealtimeController({ state }) {
+export function createRealtimeController({ state, refreshRefs, refreshPermissions }) {
   let pluginReloadTimer = null;
+  let permissionsReloadTimer = null;
   async function refreshBadges() {
     try {
       const badges = await api.get("/api/badges");
@@ -29,9 +30,10 @@ export function createRealtimeController({ state }) {
       });
       document.getElementById("notif-dot")?.classList.toggle("hidden", !badges.notifications);
       const period = state.me?.schedule?.current_period;
+      const currentBreak = state.me?.schedule?.current_break;
       const sidebarPeriod = document.getElementById("sidebar-period");
       if (sidebarPeriod)
-        sidebarPeriod.textContent = period?.label || "Außerhalb des Unterrichts";
+        sidebarPeriod.textContent = period?.label || currentBreak?.label || "Außerhalb des Unterrichts";
     } catch {}
   }
 
@@ -57,6 +59,7 @@ export function createRealtimeController({ state }) {
         return;
       }
       if (message.type === "data:changed") {
+        window.dispatchEvent(new CustomEvent("tec:data:changed", { detail: message.payload || {} }));
         if (message.payload?.resource === "plugins") {
           // Reloading re-runs plugin registration cleanly: pages, navigation
           // and client modules always match the server's current plugin set.
@@ -64,10 +67,37 @@ export function createRealtimeController({ state }) {
           pluginReloadTimer = setTimeout(() => location.reload(), 500);
           return;
         }
+        if (message.payload?.resource === "users") {
+          // Refresh the session; only reload when this account's own rights changed.
+          // Admins editing another user keep their open dialog and page state.
+          const permissionSignature = () => JSON.stringify((state.me?.user?.permissions || []).slice().sort());
+          const previousSignature = permissionSignature();
+          const previousRole = state.me?.user?.role || "";
+          clearTimeout(permissionsReloadTimer);
+          permissionsReloadTimer = setTimeout(() => {
+            Promise.resolve(refreshPermissions?.()).then(() => {
+              if (permissionSignature() !== previousSignature || (state.me?.user?.role || "") !== previousRole) {
+                location.reload();
+                return;
+              }
+              refreshBadges();
+              router.realtime(message.payload || {});
+            }).catch(() => {});
+          }, 300);
+          return;
+        }
+        if (message.payload?.resource === "settings") {
+          Promise.resolve(refreshRefs?.()).finally(() => {
+            refreshBadges();
+            router.realtime(message.payload || {});
+          });
+          return;
+        }
         refreshBadges();
         router.realtime(message.payload || {});
       } else if (message.type === "notification") {
         refreshBadges();
+        window.dispatchEvent(new CustomEvent("tec:notification"));
       }
     });
     socket.addEventListener("close", () => {

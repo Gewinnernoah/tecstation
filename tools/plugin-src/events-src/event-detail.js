@@ -1,8 +1,7 @@
-import { api } from "../api.js";
-import { page } from "../router.js";
-import { badge, confirmDialog, esc, fmtDate, fmtDateTime, fmtTime, icon, toast } from "../ui.js";
-import { openFormModal } from "../form-modal.js";
-import { openReturnLoan, pageHeader } from "./shared.js";
+import { api } from "./plugin-api.js";
+import { badge, confirmDialog, esc, fmtDate, fmtDateTime, fmtTime, icon, toast } from "/js/ui.js";
+import { openFormModal } from "/js/form-modal.js";
+import { openReturnLoan, pageHeader } from "/js/views/shared.js";
 import {
   openBudgetModal,
   openCrewModal,
@@ -62,7 +61,7 @@ function renderReview(event, canManage) {
   </div>`;
 }
 
-page("/events/:id", {
+const eventDetailView = {
   permission: "events.view",
   title: "Veranstaltung",
   refreshOn: ["events"],
@@ -77,14 +76,14 @@ page("/events/:id", {
     const activeTab = TABS.some(([key]) => key === tab) ? tab : "overview";
     const percent = progress(tasks);
     const openTasks = tasks.filter((task) => taskStatus(task) !== "done");
-    const tabHref = (key) => `#/events/${event.id}${key === "overview" ? "" : `?tab=${key}`}`;
+    const tabHref = (key) => `#/plugins/events/${event.id}${key === "overview" ? "" : `?tab=${key}`}`;
     const tabCount = { tasks: tasks.length, tech: event.equipment?.length || 0, crew: event.crew?.length || 0, materials: event.materials?.length || 0, docs: event.attachments?.length || 0, protocol: event.logs?.length || 0 };
-    const actions = `<a class="btn" href="#/events">${icon("arrow-left", 15)} Veranstaltungen</a>
+    const actions = `<a class="btn" href="#/plugins/events">${icon("arrow-left", 15)} Veranstaltungen</a>
       <button class="btn btn--soft" id="print-event">${icon("printer", 15)} Ablaufplan</button>
       ${canManage ? `<button class="btn btn--soft" id="save-template">${icon("layers", 15)} Als Vorlage</button><button class="btn btn--soft" id="copy-event">${icon("copy", 15)} Kopieren</button><button class="btn btn--soft" id="edit-event">${icon("edit", 15)} Bearbeiten</button>` : ""}
       ${canManage ? `<button class="btn btn--soft" id="delete-event">${icon("trash", 15)} Löschen</button>` : ""}`;
     return `<div class="page">
-      ${pageHeader({ title: esc(event.title), sub: `${esc(eventTypeLabel(event.event_type))} · ${esc(fmtDate(event.starts_at))} ${esc(fmtTime(event.starts_at))}–${esc(fmtTime(event.ends_at))} · ${esc(event.room_name || "ohne Raum")} · ${esc(event.organizer_name || "")}`, actions, back: "/events" })}
+      ${pageHeader({ title: esc(event.title), sub: `${esc(eventTypeLabel(event.event_type))} · ${esc(fmtDate(event.starts_at))} ${esc(fmtTime(event.starts_at))}–${esc(fmtTime(event.ends_at))} · ${esc(event.room_name || "ohne Raum")} · ${esc(event.organizer_name || "")}`, actions, back: "/plugins/events" })}
       <div class="row row--wrap" style="gap:6px">${eventBadges(event)}
         ${event.rehearsal_at ? `<span class="chip">${icon("calendar", 12)} Probe ${esc(fmtDateTime(event.rehearsal_at))}</span>` : ""}
         ${event.approval_status === "approved" ? badge("Freigegeben", "ok") : event.approval_status === "rejected" ? badge("Abgelehnt", "crit") : badge("Freigabe offen", "warn")}
@@ -138,7 +137,7 @@ page("/events/:id", {
       try {
         const result = await api.post(`/api/events/${event.id}/copy`, {});
         toast(result.conflicts?.length ? `Kopie angelegt – ${result.conflicts.length} Konflikt(e) prüfen` : "Veranstaltung kopiert", result.conflicts?.length ? "warn" : "ok");
-        location.hash = `#/events/${result.id}`;
+        location.hash = `#/plugins/events/${result.id}`;
       } catch (err) {
         toast(err.message, "error");
       }
@@ -164,7 +163,7 @@ page("/events/:id", {
       if (!(await confirmDialog({ title: "Veranstaltung löschen?", text: `„${event.title}“ und alle zugehörigen Aufgaben, Materialien und Protokolle werden entfernt.`, confirmLabel: "Veranstaltung löschen", danger: true }))) return;
       try {
         await api.del(`/api/events/${event.id}`);
-        location.hash = "#/events";
+        location.hash = "#/plugins/events";
       } catch (err) {
         toast(err.message, "error");
       }
@@ -371,4 +370,6 @@ page("/events/:id", {
       }
     });
   },
-});
+};
+
+export { eventDetailView };

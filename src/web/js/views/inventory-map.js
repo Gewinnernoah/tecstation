@@ -2,6 +2,7 @@ import { api } from "../api.js";
 import { refresh } from "../router.js";
 import { badge, confirmDialog, emptyState, esc, icon, ITEM_STATUS, openModal, scanFeedback, toast } from "../ui.js";
 import { openFormModal } from "../form-modal.js";
+import { printStorageLabels } from "./shared.js";
 
 export function mapHtml(map, kits, ctx) {
   const buildings = map?.buildings || [];
@@ -12,8 +13,9 @@ export function mapHtml(map, kits, ctx) {
                 ${building.rooms.map((room) => `<div class="card card--soft"><div class="card-head"><h3>${esc(room.room)}</h3></div><div class="card-body" style="padding:12px">
                       ${room.cabinets.map((cabinet) => `<div class="mb-2"><div class="section-title" style="margin-bottom:4px">${esc(cabinet.cabinet)}</div>
                             ${cabinet.shelves.map((shelf) => `<div style="padding:7px 0;border-bottom:1px solid var(--border-soft)">
-                                  <div class="row between"><span class="small"><b>${esc(shelf.storage.shelf || "—")}</b></span>
-                                    <span class="faint tiny">${shelf.items.length} Gerät${shelf.items.length === 1 ? "" : "e"}</span></div>
+                                  <div class="row between" style="gap:6px;align-items:center"><span class="small"><b>${esc(shelf.storage.shelf || "—")}</b></span>
+                                    <span class="row" style="gap:5px;align-items:center"><span class="faint tiny">${shelf.items.length} Gerät${shelf.items.length === 1 ? "" : "e"}</span>
+                                      <button class="btn btn--sm btn--ghost" type="button" data-print-storage="${esc(shelf.storage.id)}" title="Standort-Etikett drucken" aria-label="Standort-Etikett für ${esc(shelf.label)} drucken">${icon("qr", 13)} Etikett</button></span></div>
                                   <div class="tags mt-1">${shelf.items.slice(0, 8).map((item) => `<a class="chip chip--button" href="#/inventory/${esc(item.id)}" title="${esc(item.category)}">${esc(item.name)}</a>`).join("")}${shelf.items.length > 8 ? `<span class="chip">+${shelf.items.length - 8}</span>` : ""}</div>
                                 </div>`).join("")}</div>`).join("")}
                     </div></div>`).join("")}
@@ -241,6 +243,8 @@ export const mapTab = {
     }
     root.querySelector("#add-storage")?.addEventListener("click", () => openNewStorage());
     root.querySelector("#add-storage-empty")?.addEventListener("click", () => openNewStorage());
+    root.querySelectorAll("[data-print-storage]").forEach((button) =>
+      button.addEventListener("click", () => void printStorageLabels([button.getAttribute("data-print-storage") || ""])));
     root.querySelector("#add-kit")?.addEventListener("click", () => openKitEditor(null, data.kits?.kits || [], ctx));
     root.querySelectorAll("[data-edit-kit]").forEach((button) => button.addEventListener("click", () => {
       const kit = (data.kits?.kits || []).find((entry) => entry.id === button.getAttribute("data-edit-kit"));

@@ -45,12 +45,12 @@ afterAll(() => {
 
 describe("API client", () => {
   test("makes one default GET retry", async () => {
-    expect(await api.get(`${base}/retry-once`, undefined, { timeoutMs: 1000 })).toEqual({ ok: true });
+    expect((await api.get(`${base}/retry-once`, undefined, { timeoutMs: 1000 })) as any).toEqual({ ok: true });
     expect(hits["retry-once"]).toBe(2);
   });
 
   test("honors a higher configured GET retry count", async () => {
-    expect(await api.get(`${base}/retry-success`, undefined, { timeoutMs: 1000, retries: 2 })).toEqual({ ok: true });
+    expect((await api.get(`${base}/retry-success`, undefined, { timeoutMs: 1000, retries: 2 })) as any).toEqual({ ok: true });
     expect(hits["retry-success"]).toBe(3);
   });
 

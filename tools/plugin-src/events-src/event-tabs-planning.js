@@ -1,12 +1,12 @@
-import { badge, esc, fmtDate, fmtDateTime, fmtTime, icon, PRIORITY } from "../ui.js";
-import { APPROVAL_LABELS, EVENT_TASK_STATUS_LABELS } from "../../../shared/domain.js";
+import { badge, esc, fmtDate, fmtDateTime, fmtTime, icon, PRIORITY } from "/js/ui.js";
+import { APPROVAL_LABELS, EVENT_TASK_STATUS_LABELS } from "/shared/domain.js";
 import { euro, priorityKind, progress, scheduleRows, taskCard, taskStatus } from "./event-shared.js";
 
 function renderOverview(event, data, ctx, canManage, openTasks) {
   const summary = event.summary || {};
   return `<div class="widgets mt-2">
     <div class="card w-8">
-      <div class="card-head">${icon("clock", 17)}<h3>Ablauf am Veranstaltungstag</h3><span class="grow"></span><a class="btn btn--sm btn--ghost" href="#/events/${event.id}?tab=timeline">${icon("arrow-right", 14)} Zeitplan</a></div>
+      <div class="card-head">${icon("clock", 17)}<h3>Ablauf am Veranstaltungstag</h3><span class="grow"></span><a class="btn btn--sm btn--ghost" href="#/plugins/events/${event.id}?tab=timeline">${icon("arrow-right", 14)} Zeitplan</a></div>
       <div class="card-body"><div class="event-timeline">${scheduleRows((event.schedule || []).slice(0, 8))}</div>${(event.schedule || []).length > 8 ? `<div class="faint tiny mt-1">Weitere Programmpunkte im Zeitplan.</div>` : ""}</div>
     </div>
     <div class="card w-4">

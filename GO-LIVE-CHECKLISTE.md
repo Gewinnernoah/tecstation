@@ -1,13 +1,13 @@
-# Go-live-Checkliste: Live-Datenbank von Schema 13 auf 16
+# Go-live-Checkliste: Live-Datenbank von Schema 13 auf 27
 
-Diese Checkliste führt durch das Wartungsfenster für die Umstellung der Live-Datenbank von Schema 13 auf Schema 16. Sie enthält die Sicherung, den Trockenlauf an einer Kopie, den Start der neuen Version, die Prüfung danach und den Rückfallweg.
+Diese Checkliste führt durch das Wartungsfenster für die Umstellung der Live-Datenbank von Schema 13 auf Schema 27. Sie enthält die Sicherung, den Trockenlauf an einer Kopie, den Start der neuen Version, die Prüfung danach und den Rückfallweg.
 
 - Technischer Hintergrund: [DATENBANK.md](DATENBANK.md), Abschnitte 5 und 6
 - Betrieb und Wiederherstellung: [BETRIEB.md](BETRIEB.md), Abschnitte 2, 3, 11 und 12
 - Einrichtung und Diensteinrichtung: [INSTALLATION.md](INSTALLATION.md), [README.md](README.md)
 - API für Diagnose und Sicherung: [API.md](API.md), Abschnitt 14
 
-Die Migrationen 14–16 laufen beim ersten Start der neuen Version automatisch. Vorher erzeugt TEC Station eine verifizierte Sicherung. Schlägt eine Migration fehl, wird sie zurückgerollt und der Start bricht ab. Es gibt **keinen automatischen Rückweg auf Schema 13**: Die alte Programmversion lehnt eine Datenbank mit Schema 16 ab. Für einen Rückfall brauchen Sie die kalte Vollsicherung und die alte Programmversion (Abschnitt 7).
+Die Migrationen 14–27 laufen beim ersten Start der neuen Version automatisch. Vorher erzeugt TEC Station eine verifizierte Sicherung. Schlägt eine Migration fehl, wird sie zurückgerollt und der Start bricht ab. Es gibt **keinen automatischen Rückweg auf Schema 13**: Die alte Programmversion lehnt eine Datenbank mit Schema 27 ab. Für einen Rückfall brauchen Sie die kalte Vollsicherung und die alte Programmversion (Abschnitt 7).
 
 ## 0. Einsatzdaten und Grundregeln
 
@@ -145,15 +145,15 @@ Erwartete Ausgabe für Schema 13 vor der Migration:
 - `counts`: die Ausgangszahlen der Kerntabellen. Die Ausgabe als Baseline aufbewahren.
 
 - [ ] **Abbruch bei Abweichung.** Ist `user_version` nicht `13` oder ist `integrity` nicht `ok`, nicht mit der Migration beginnen. Ursache klären. (Bei einem schon früher migrated Stand ist diese Checkliste nicht die richtige.)
-- [ ] **Dateibestand notieren.** Anzahl Dateien in Uploads und Signaturen notieren, zum Vergleich nach der Migration:
+- [ ] **Dateibestand notieren.** Anzahl Dateien in Uploads notieren, zum Vergleich nach der Migration. `signatures/` wird beim Start der neuen Version planmäßig geleert und daher nicht verglichen:
 
 ```bash
-find "$KALT/uploads" "$KALT/signatures" -type f 2>/dev/null | wc -l
+find "$KALT/uploads" -type f 2>/dev/null | wc -l
 ```
 
 ## 4. Trockenlauf an einer Kopie (dringend empfohlen)
 
-Dieser Schritt verändert die Live-Daten nicht. Er beweist im selben Wartungsfenster, dass die neue Version genau diesen Datenstand fehlerfrei auf Schema 16 bringt. Alle Befehle im neuen Programmordner ausführen. Der Probeordner enthält echte Daten und den Schlüssel und wird nach der Prüfung sicher gelöscht.
+Dieser Schritt verändert die Live-Daten nicht. Er beweist im selben Wartungsfenster, dass die neue Version genau diesen Datenstand fehlerfrei auf Schema 27 bringt. Alle Befehle im neuen Programmordner ausführen. Der Probeordner enthält echte Daten und den Schlüssel und wird nach der Prüfung sicher gelöscht.
 
 - [ ] **Probeordner anlegen:** `cp -a "$KALT" "/tmp/tec-probe-$STAMP"` (Windows: temporären Pfad verwenden, z. B. `C:\Temp\tec-probe-$STAMP`).
 - [ ] **Neue Version nur gegen den Probeordner starten**, auf einem freien Port (z. B. `8899`) und mit denselben Produktionsvariablen, aber `TEC_DATA_DIR` = Probeordner:
@@ -168,7 +168,7 @@ bun run start
 ```
 
 - [ ] **Probe-Server prüfen:** `curl -sS -i http://127.0.0.1:8899/healthz` liefert HTTP 200 mit `"ok":true`, `"database":"ok"` und der erwarteten neuen Version. Danach den Probe-Server mit `Strg+C` beenden und prüfen, dass Port `8899` frei ist.
-- [ ] **Probe-Datenbank mit demselben Prüfbefehl wie in Abschnitt 6 prüfen**, aber mit `"/tmp/tec-probe-$STAMP/tecstation.sqlite"` als Pfad. Erwartet: `user_version: 16`, `integrity: ["ok"]`, `foreign_key_violations: 0`, 16 Einträge in der Historie (zuletzt 14, 15, 16), fünf `report_*`-Sichten, die drei geprüften Indizes vorhanden, alle Kernzahlen identisch zur Baseline. Im Probeordner unter `backups/pre-migration/` liegt `pre-migration-v13-to-v16-….sqlite`, `.key` und `.json` mit `"verified": true` und `"key_included": true`.
+- [ ] **Probe-Datenbank mit demselben Prüfbefehl wie in Abschnitt 6 prüfen**, aber mit `"/tmp/tec-probe-$STAMP/tecstation.sqlite"` als Pfad. Erwartet: `user_version: 27`, `integrity: ["ok"]`, `foreign_key_violations: 0`, 27 Einträge in der Historie (neu ab 14: 14 bis 27), fünf `report_*`-Sichten, die drei geprüften Indizes vorhanden, alle Kernzahlen identisch zur Baseline. Im Probeordner unter `backups/pre-migration/` liegt `pre-migration-v13-to-v27-….sqlite`, `.key` und `.json` mit `"verified": true` und `"key_included": true`.
 - [ ] **Abbruch, falls der Trockenlauf scheitert.** Die Live-Datenbank bleibt unberührt. Ursache zuerst beheben; nicht mit der Live-Migration beginnen.
 - [ ] **Probeordner nach dem Test sicher löschen** (er enthält eine Kopie von Daten und Schlüssel): `rm -rf "/tmp/tec-probe-$STAMP"`. Unter Windows den Ordner erst nach dem Stoppen des Probe-Servers löschen. Die Baseline-Datei und die Erkenntnisse bleiben erhalten.
 
@@ -187,11 +187,11 @@ Vor dem Start letzte Kontrolle der Umgebung. Die Variablen müssen für den spä
 
 Ablauf des ersten Starts der neuen Version:
 
-1. Die neue Version startet. Beim Start prüft sie die Datenbank, legt in `<TEC_DATA_DIR>/backups/pre-migration/` eine verifizierte Pre-Migration-Sicherung an und führt die Migrationen 14, 15 und 16 nacheinander in eigenen Transaktionen aus.
+1. Die neue Version startet. Beim Start prüft sie die Datenbank, legt in `<TEC_DATA_DIR>/backups/pre-migration/` eine verifizierte Pre-Migration-Sicherung an und führt die Migrationen 14 bis 27 nacheinander in eigenen Transaktionen aus.
 2. Jede Migration schreibt ihre Version in `schema_migrations` und `PRAGMA user_version`. Scheitert eine Migration, bleibt der Stand der letzten erfolgreichen Migration erhalten (z. B. Schema 14, wenn Migration 15 fehlschlägt).
 3. Erst danach öffnet der Server den HTTP-Port.
 
-**Wichtig:** Der erste Start muss manuell im Vordergrund laufen, ohne Supervisor und ohne automatischen Neustart. `bun run service`, systemd (`Restart=on-failure`), NSSM und Task Scheduler würden den Server nach einem Fehler sofort neu starten. Bei einem Fehler nach Migration 14 oder 15 entstehen dadurch weitere Sicherungen, und die automatische Aufbewahrung (fünf neueste) löscht nach wenigen Versuchen die ursprüngliche `v13-to-v16`-Sicherung. Deshalb zusätzlich die geprüfte Sicherung sofort extern kopieren.
+**Wichtig:** Der erste Start muss manuell im Vordergrund laufen, ohne Supervisor und ohne automatischen Neustart. `bun run service`, systemd (`Restart=on-failure`), NSSM und Task Scheduler würden den Server nach einem Fehler sofort neu starten. Bei einem Fehler nach einer der ersten Migrationen (z. B. 14, 15 oder 16) entstehen dadurch weitere Sicherungen, und die automatische Aufbewahrung (fünf neueste) löscht nach wenigen Versuchen die ursprüngliche `v13-to-v27`-Sicherung. Deshalb zusätzlich die geprüfte Sicherung sofort extern kopieren.
 
 - [ ] **Ersten Start manuell im Vordergrund ausführen** (im neuen Programmordner; `HOST`/`PORT` an die Einsatzdaten anpassen):
   ```bash
@@ -204,30 +204,30 @@ Ablauf des ersten Starts der neuen Version:
   ```
   Das Fenster geöffnet lassen und den Prozess nicht automatisch neu starten. Ein Supervisor oder Dienst startet erst in Abschnitt 6.1 nach erfolgreicher Prüfung.
 - [ ] **Startprotokoll ansehen.** In `$DATA/logs/app.log` (bei Bedarf `tail -n 100 "$DATA/logs/app.log"`, Windows: Editor oder Admin → Diagnose) stehen:
-  - `pre-migration backup created` mit `"from":13`, `"to":16`, `"key_included":true` und `"verification":"key-sidecar"`
-  - dreimal `schema migration applied` mit Version 14, 15 und 16
+  - `pre-migration backup created` mit `"from":13`, `"to":27`, `"key_included":true` und `"verification":"key-sidecar"`
+  - vierzehnmal `schema migration applied` mit Version 14 bis 27
   - keine `[ERROR]`-Zeile zu Backup oder Migration
 - [ ] **Pre-Migration-Sicherung auf der Platte prüfen:**
   ```bash
-  ls -l "$DATA/backups/pre-migration"/pre-migration-v13-to-v16-*
+  ls -l "$DATA/backups/pre-migration"/pre-migration-v13-to-v27-*
   ```
-  Es müssen drei Dateien mit gleichem Basisnamen existieren: `.sqlite`, `.key` und `.json`. Die `.json`-Datei prüfen: `"from_version": 13`, `"to_version": 16`, `"verified": true`, `"key_included": true`, `"error": null`. Die Dateien nicht löschen. Sie enthalten Datenbank und Schlüssel-Sidecar, aber **keine** Uploads, Signaturen oder Manifestdaten.
+  Es müssen drei Dateien mit gleichem Basisnamen existieren: `.sqlite`, `.key` und `.json`. Die `.json`-Datei prüfen: `"from_version": 13`, `"to_version": 27`, `"verified": true`, `"key_included": true`, `"error": null`. Die Dateien nicht löschen. Sie enthalten Datenbank und Schlüssel-Sidecar, aber **keine** Uploads, Signaturen oder Manifestdaten.
 - [ ] **Pre-Migration-Sicherung sofort zusätzlich nach `$SICHERUNG` kopieren** (unabhängig von der automatischen Aufbewahrung im Datenverzeichnis):
   ```bash
-  PRE=$(ls -t "$DATA/backups/pre-migration"/pre-migration-v13-to-v16-*.sqlite | head -n 1)
+  PRE=$(ls -t "$DATA/backups/pre-migration"/pre-migration-v13-to-v27-*.sqlite | head -n 1)
   PRE="${PRE%.sqlite}"
   mkdir -p "$SICHERUNG/pre-migration-$STAMP"
   cp -a "${PRE}.sqlite" "${PRE}.key" "${PRE}.json" "$SICHERUNG/pre-migration-$STAMP/"
   ```
-  Wenn mehrere `v13-to-v16`-Sicherungen vorhanden sind, den Namen aus der eben geprüften JSON-Datei verwenden.
+  Wenn mehrere `v13-to-v27`-Sicherungen vorhanden sind, den Namen aus der eben geprüften JSON-Datei verwenden.
 - [ ] **Startfehler einordnen.** Endet der manuelle Start mit Fehler oder bleibt er vor dem Healthcheck hängen, zuerst den Prozess mit `Strg+C` beenden (falls er noch läuft), Port prüfen und die Datenbank nur lesend abfragen:
   ```bash
   bun -e 'import { Database } from "bun:sqlite"; const db = new Database(process.argv[1], { readonly: true }); console.log(JSON.stringify(db.query("PRAGMA user_version").get())); db.close();' "$DATA/tecstation.sqlite"
   ```
   Zusätzlich das Log lesen (`pre-migration backup failed` oder `schema migration failed` mit Versionsnummer). Dann gezielt entscheiden:
   - `user_version` = 13: Die Datenbank ist unverändert. Das gilt bei einem Fehler der Pre-Migration-Sicherung, beim Abbruch der Migration 14 vor dem Commit und bei Startfehlern vor der Migration (z. B. Port belegt). Ursache beheben (Passphrase, Rechte, Speicherplatz, Port), Sicherung prüfen und erneut manuell starten. Kein Rückfall nötig; bei Unsicherheit Variante A oder B aus Abschnitt 7.
-  - `user_version` = 14 oder 15: Die Migration ist teilweise abgeschlossen. Die alte Programmversion kann auch diesen Zwischenstand nicht öffnen. Nicht weiter starten, sondern Variante A oder B aus Abschnitt 7 ausführen (die Sicherung nach `$SICHERUNG` kopieren, falls noch nicht geschehen).
-  - `user_version` = 16: Die Migrationen sind abgeschlossen; der Fehler liegt danach (z. B. Port belegt oder Anmeldeproblem). Ursache beheben und erneut manuell starten. Es gibt keine neue Migration und keine neue Pre-Migration-Sicherung.
+  - `user_version` = 14 bis 26 (Zwischenstand): Die Migration ist teilweise abgeschlossen. Die alte Programmversion kann auch diesen Zwischenstand nicht öffnen. Nicht weiter starten, sondern Variante A oder B aus Abschnitt 7 ausführen (die Sicherung nach `$SICHERUNG` kopieren, falls noch nicht geschehen).
+  - `user_version` = 27: Die Migrationen sind abgeschlossen; der Fehler liegt danach (z. B. Port belegt oder Anmeldeproblem). Ursache beheben und erneut manuell starten. Es gibt keine neue Migration und keine neue Pre-Migration-Sicherung.
 
 ## 6. Prüfung nach dem Start (Go/No-Go)
 
@@ -264,24 +264,24 @@ Erwartete Werte nach der Migration:
 
 | Prüfung | Erwartung |
 | --- | --- |
-| `user_version` | `16` |
+| `user_version` | `27` |
 | `integrity` | `["ok"]` |
 | `foreign_key_violations` | `0` (oder der dokumentierte Ausgangswert) |
-| `history` | 16 Einträge, Versionen 1–16; neu: `14 feature-pack-maintenance-printing-ux`, `15 database-report-views`, `16 database-query-indexes` |
+| `history` | 27 Einträge, Versionen 1–27; neu: `14 feature-pack-maintenance-printing-ux`, `15 database-report-views`, `16 database-query-indexes`, `17 user-permission-preset`, `18 user-avatar-file`, `19 notification-read-state`, `20 password-min-length-8`, `21 device-requirements-room-number-role-permissions`, `22 teacher-task-page-opt-in`, `23 ticket-view-permission`, `24 multi-permission-presets`, `25 remove-stored-signatures`, `26 loan-self-service-recurring-series-and-maintenance`, `27 user-privacy-anonymized-at` |
 | `views` | genau `report_inventory_items`, `report_loans`, `report_print_jobs`, `report_rooms`, `report_tickets` |
 | `new_indexes` | `idx_items_maintenance`, `idx_loans_open_due`, `idx_print_jobs_pickup` sind vorhanden |
 | `counts` | alle Kernzahlen identisch mit `baseline-vorher-<STAMP>.json` |
 | `report_counts` | `report_inventory_items` = `counts.items`, `report_loans` = `counts.loans`, `report_tickets` = `counts.tickets`, `report_print_jobs` = `counts.print_jobs`, `report_rooms` = `counts.rooms` |
 
 - [ ] **Admin → Diagnose öffnen und prüfen:**
-  - Schema: `current: 16`, `latest: 16`, `pending: 0`; die Historie zeigt alle 16 Migrationen.
-  - Letzte Pre-Migration-Sicherung: Pfad/Name `pre-migration-v13-to-v16-….sqlite`, `from_version: 13`, `to_version: 16`, `verified: true`, `key_included: true`.
+  - Schema: `current: 27`, `latest: 27`, `pending: 0`; die Historie zeigt alle 27 Migrationen.
+  - Letzte Pre-Migration-Sicherung: Pfad/Name `pre-migration-v13-to-v27-….sqlite`, `from_version: 13`, `to_version: 27`, `verified: true`, `key_included: true`.
   - Datenbank: `integrity_ok: true`, `foreign_key_violations: 0`, `orphan_records: 0` (oder unverändert zum vorher notierten Ausgangsstand).
   - Keine neuen Fehler in den letzten Logzeilen (`recent_errors`). Der Scheduler läuft.
-- [ ] **Systemcheck öffnen:** keine roten Punkte. Schema-Version 16, Datenbank-Integrität grün, keine ausstehenden Migrationen, Backup-Passphrase grün. Gelbe Punkte prüfen und akzeptieren oder beheben; neue rote Punkte sind ein No-Go.
-- [ ] **Auf den endgültigen Dienst umstellen:** Im Vordergrundfenster `Strg+C` drücken, warten bis der Prozess beendet ist, und prüfen, dass der Port frei ist. Danach den endgültigen Dienst/Supervisor (systemd, NSSM, Task Scheduler oder `bun run service`) mit denselben Umgebungsvariablen starten. Erneut prüfen: `/healthz` liefert HTTP 200 mit `"database":"ok"` und der neuen Version; Admin → Diagnose zeigt `current: 16`, `latest: 16`, `pending: 0`, dieselbe Pre-Migration-Sicherung und keine neue Sicherung; die Anmeldung funktioniert. Der Dienst bleibt jetzt dauerhaft aktiv und startet bei Absturz neu.
+- [ ] **Systemcheck öffnen:** keine roten Punkte. Schema-Version 27, Datenbank-Integrität grün, keine ausstehenden Migrationen, Backup-Passphrase grün. Gelbe Punkte prüfen und akzeptieren oder beheben; neue rote Punkte sind ein No-Go.
+- [ ] **Auf den endgültigen Dienst umstellen:** Im Vordergrundfenster `Strg+C` drücken, warten bis der Prozess beendet ist, und prüfen, dass der Port frei ist. Danach den endgültigen Dienst/Supervisor (systemd, NSSM, Task Scheduler oder `bun run service`) mit denselben Umgebungsvariablen starten. Erneut prüfen: `/healthz` liefert HTTP 200 mit `"database":"ok"` und der neuen Version; Admin → Diagnose zeigt `current: 27`, `latest: 27`, `pending: 0`, dieselbe Pre-Migration-Sicherung und keine neue Sicherung; die Anmeldung funktioniert. Der Dienst bleibt jetzt dauerhaft aktiv und startet bei Absturz neu.
 - [ ] **Neue vollständige Sicherung erstellen.** Unter **Admin → Diagnose** eine Sicherung auslösen und warten, bis die Wiederherstellungsprüfung grün ist. Danach prüfen, dass unter `$DATA/backups/` vier Teile mit gleichem Basisnamen liegen: `backup-….sqlite`, `backup-….key`, `backup-….manifest.json` und `backup-….files/`. Dateinamen notieren. Schlägt die Prüfung fehl, ist das ein No-Go; Passphrase, Schlüssel und Schreibrechte prüfen und die Sicherung wiederholen.
-- [ ] **Dateibestand vergleichen:** Die Anzahl der Dateien in `uploads/` und `signatures/` entspricht der notierten Zahl aus Abschnitt 3. (Die App kann durch Benutzung neue Dateien anlegen; direkt nach der Migration muss die Zahl gleich sein.)
+- [ ] **Dateibestand vergleichen:** Die Anzahl der Dateien in `uploads/` entspricht der notierten Zahl aus Abschnitt 3. (Die App kann durch Benutzung neue Dateien anlegen; direkt nach der Migration muss die Zahl gleich sein.) `signatures/` wird durch Migration 25 und die Aufräumroutine planmäßig geleert und nicht verglichen.
 
 ### 6.2 Fachliche Stichproben mit vorhandenen Daten
 
@@ -292,13 +292,13 @@ In der Produktion keine Testdatensätze anlegen und keine vorhandenen Datensätz
 - [ ] **Passkey (falls verwendet):** Anmeldung per Passkey funktioniert unter der endgültigen Adresse. Bei neuer Adresse wurden die Passkeys vor der Freigabe neu eingerichtet.
 - [ ] **Dashboard und Suche:** Dashboard lädt ohne Fehlermeldung; die globale Suche findet einen vorhandenen Geräte- oder Ticketnamen.
 - [ ] **Inventar:** Geräteliste und ein vorhandenes Gerät öffnen; Foto/Bild wird angezeigt (falls vorhanden), Lagerort/Raum ist verknüpft, die neuen Wartungsfelder werden ohne Fehler dargestellt. Ein QR-Etikett wird angezeigt.
-- [ ] **Ausleihe:** Liste und ein vorhandener Ausleihvorgang öffnen; Geräte, Frist und Zuständigkeit sind korrekt; vorhandene Rückgabe-Signatur bzw. Fotos sind sichtbar (falls vorhanden). Die Ausleihübersicht zeigt keine unerwarteten Konflikte.
+- [ ] **Ausleihe:** Liste und ein vorhandener Ausleihvorgang öffnen; Geräte, Frist und Zuständigkeit sind korrekt; vorhandene Zustandsfotos sind sichtbar (falls vorhanden). Die Ausleihübersicht zeigt keine unerwarteten Konflikte.
 - [ ] **Tickets:** Liste und ein vorhandenes Ticket öffnen; Kommentare und ein vorhandener Anhang werden angezeigt.
 - [ ] **3D-Druck:** Druckauftragsliste und ein vorhandener Auftrag öffnen; eine vorhandene Modelldatei lädt herunter; Drucker- und Filamentdaten werden angezeigt. Falls Drucker Heartbeats senden, kommen sie wieder an (Drucker nicht offline).
-- [ ] **Räume und Netzwerk:** Raumliste, ein Raumdetail und die Überwachungsansicht laden; ein vorhandener Etagenplan wird angezeigt (falls vorhanden).
+- [ ] **Räume und Netzwerk:** Raumliste, ein Raumdetail und die Überwachungsansicht laden (für die Überwachungsansicht die mitgelieferte Erweiterung **Netzwerkdiagnose** unter **Einstellungen → Erweiterungen** installieren; ohne sie zeigt `#/monitoring` den Installationshinweis); ein vorhandener Etagenplan wird angezeigt (falls vorhanden).
 - [ ] **Veranstaltungen und Aufgaben:** Vorhandene Veranstaltungen und Aufgaben (falls vorhanden) öffnen ohne Fehler; Aufgabenprojekt und Board laden.
 - [ ] **Hilfe und Wissensbasis:** Ein vorhandener Hilfeartikel öffnet sich (falls vorhanden).
-- [ ] **Passwortmanager (falls Einträge vorhanden):** Ein Eintrag lässt sich mit Kontopasswort (und 2FA-Code, falls aktiv) anzeigen. Notizen sind erst nach dem Entsperren lesbar. Der Vorgang wird im Audit-Protokoll als `vault.revealed` geführt.
+- [ ] **Passwortmanager (falls Einträge vorhanden):** Die Erweiterung `password-manager` ist unter **Einstellungen → Erweiterungen** aktiv und die Seite **Passwörter** erscheint unter **Erweiterungen**. Ein Eintrag lässt sich mit Kontopasswort (und 2FA-Code, falls aktiv) anzeigen. Notizen sind erst nach dem Entsperren lesbar. Der Vorgang wird im Audit-Protokoll als `vault.revealed` geführt.
 - [ ] **Browserkonsole:** In der Browser-Entwicklerkonsole (F12) erscheinen beim Laden der Hauptseiten keine roten Fehler. Offene alte Browser-Tabs einmal neu laden, damit die neue Oberfläche geladen wird.
 
 ### 6.3 Go/No-Go-Entscheidung
@@ -312,7 +312,7 @@ In der Produktion keine Testdatensätze anlegen und keine vorhandenen Datensätz
 - `integrity_check` ist nicht `ok`, `foreign_key_violations` sind neu aufgetreten oder Kernzahlen weichen unerklärlich von der Baseline ab.
 - Die automatische Pre-Migration-Sicherung hat `"verified": false` oder `"key_included": false`.
 - Kein Administrator kann sich anmelden, 2FA funktioniert für bestehende Konten nicht, oder der Passwortmanager kann bestehende Einträge nicht lesen.
-- Zentrale Seiten oder vorhandene Dateien (Uploads, Signaturen) sind nicht nutzbar.
+- Zentrale Seiten oder vorhandene Upload-Dateien sind nicht nutzbar.
 - Die neue vollständige Sicherung lässt sich nicht erstellen oder besteht die Wiederherstellungsprüfung nicht.
 
 - [ ] **Entscheidung dokumentiert:** Go / No-Go (Zutreffendes eintragen).
@@ -320,9 +320,9 @@ In der Produktion keine Testdatensätze anlegen und keine vorhandenen Datensätz
 
 ## 7. Rückfallweg
 
-Ein Rückfall ist nur mit der **alten Programmversion (Schema 13)** und einer **Schema-13-Datenbank** möglich. Die neue Version hat kein automatisches Downgrade. Auch ein Zwischenstand mit Schema 14 oder 15 ist für die alte Version unbrauchbar. Niemals versuchen, `PRAGMA user_version` oder `schema_migrations` manuell zu ändern, und niemals die alte Version auf einer Datenbank mit Schema 14, 15 oder 16 starten.
+Ein Rückfall ist nur mit der **alten Programmversion (Schema 13)** und einer **Schema-13-Datenbank** möglich. Die neue Version hat kein automatisches Downgrade. Auch ein Zwischenstand zwischen Schema 14 und 26 ist für die alte Version unbrauchbar. Niemals versuchen, `PRAGMA user_version` oder `schema_migrations` manuell zu ändern, und niemals die alte Version auf einer Datenbank mit Schema 14 bis 26 starten.
 
-> **Wichtig zum Restore-Werkzeug:** Ein `bun run restore` aus dem **neuen** Programmordner spielt ein Schema-13-Bundle im Staging ein und führt dort mit dem neuen Code sofort die Migrationen 14–16 aus. Die Datenbank wäre danach wieder Schema 16, und die alte Version würde den Start verweigern. Für den Rückfall auf die alte Version deshalb die kalte Verzeichniskopie verwenden (Variante A), das Restore-Werkzeug der **alten** Programmversion nutzen oder Variante B befolgen.
+> **Wichtig zum Restore-Werkzeug:** Ein `bun run restore` aus dem **neuen** Programmordner spielt ein Schema-13-Bundle im Staging ein und führt dort mit dem neuen Code sofort die Migrationen 14–27 aus. Die Datenbank wäre danach wieder Schema 27, und die alte Version würde den Start verweigern. Für den Rückfall auf die alte Version deshalb die kalte Verzeichniskopie verwenden (Variante A), das Restore-Werkzeug der **alten** Programmversion nutzen oder Variante B befolgen.
 
 Merken Sie sich vor dem Rückfall: Alle Änderungen, die Benutzer nach dem Go-live in der neuen Version gespeichert haben (z. B. Tickets, Ausleihen, hochgeladene Dateien), fehlen in der kalten Sicherung und in der Pre-Migration-Sicherung. Wenn bereits produktiv gearbeitet wurde, verlieren diese Änderungen beim Rückfall. Entscheidung mit der verantwortlichen Person abstimmen und im Protokoll festhalten.
 
@@ -354,19 +354,19 @@ Diese Variante stellt Datenbank, Schlüssel, Uploads, Signaturen und Importe auf
 
 ### Variante B: Notfall-Rückfall nur mit der automatischen Pre-Migration-Sicherung
 
-Diese Variante ist für den Fall gedacht, dass der erste Start oder die Prüfung fehlschlägt, **bevor** produktiv mit der neuen Version gearbeitet wurde, und die kalte Sicherung gerade nicht erreichbar ist. Sie ersetzt nur Datenbank und Schlüssel. `uploads/`, `signatures/` und `imports/` bleiben im aktuellen Stand; die Migrationen ändern diese Dateien nicht. Wenn seit dem Start bereits Dateien geschrieben wurden oder die Sicherung nicht vollständig ist, Variante A verwenden.
+Diese Variante ist für den Fall gedacht, dass der erste Start oder die Prüfung fehlschlägt, **bevor** produktiv mit der neuen Version gearbeitet wurde, und die kalte Sicherung gerade nicht erreichbar ist. Sie ersetzt nur Datenbank und Schlüssel. `uploads/`, `signatures/` und `imports/` bleiben im aktuellen Stand (Signaturen werden beim Start der neuen Version planmäßig geleert); die Migrationen ändern diese Dateien nicht. Wenn seit dem Start bereits Dateien geschrieben wurden oder die Sicherung nicht vollständig ist, Variante A verwenden.
 
-Voraussetzungen: Die Datei `pre-migration-v13-to-v16-….sqlite` und die gleichnamige `.key`-Datei existieren, und die `.json`-Datei zeigt `"verified": true`, `"key_included": true`, `"from_version": 13`, `"to_version": 16`. Das gilt für die Sicherung im Datenverzeichnis (`$DATA/backups/pre-migration/`) oder für die sofort erstellte externe Kopie (`$SICHERUNG/pre-migration-$STAMP/`). Fehlt die `.key`-Datei oder ist `key_included` falsch, ist Variante B nicht zulässig.
+Voraussetzungen: Die Datei `pre-migration-v13-to-v27-….sqlite` und die gleichnamige `.key`-Datei existieren, und die `.json`-Datei zeigt `"verified": true`, `"key_included": true`, `"from_version": 13`, `"to_version": 27`. Das gilt für die Sicherung im Datenverzeichnis (`$DATA/backups/pre-migration/`) oder für die sofort erstellte externe Kopie (`$SICHERUNG/pre-migration-$STAMP/`). Fehlt die `.key`-Datei oder ist `key_included` falsch, ist Variante B nicht zulässig.
 
 - [ ] **Neuen Dienst vollständig stoppen** und prüfen, dass kein Prozess läuft.
 - [ ] **Fehlerstand kopieren** (wie in Variante A): `cp -a "$DATA" "$SICHERUNG/ausfall-stand-$STAMP"` (mit dem `$SICHERUNG`-Pfad aus dem Setup; in einer neuen Shell zuerst das Setup wiederholen).
 - [ ] **Namen der Pre-Migration-Sicherung ermitteln:**
   ```bash
-  ls -lt "$DATA/backups/pre-migration"/pre-migration-v13-to-v16-* "$SICHERUNG"/pre-migration-$STAMP/pre-migration-v13-to-v16-* 2>/dev/null
+  ls -lt "$DATA/backups/pre-migration"/pre-migration-v13-to-v27-* "$SICHERUNG"/pre-migration-$STAMP/pre-migration-v13-to-v27-* 2>/dev/null
   ```
   Die zusammengehörigen Dateien `.sqlite`, `.key` und `.json` mit demselben Basisnamen verwenden. Den vollständigen Pfad ohne Endung in die Variable `PRE` einsetzen (Beispiel unten; Datum, Uhrzeit und PID ersetzen; alternativ den Pfad in `$SICHERUNG/pre-migration-$STAMP/` verwenden):
   ```bash
-  PRE="$DATA/backups/pre-migration/pre-migration-v13-to-v16-2026-12-18T10-15-00-12345"
+  PRE="$DATA/backups/pre-migration/pre-migration-v13-to-v27-2026-12-18T10-15-00-12345"
   ```
 - [ ] **WAL- und SHM-Dateien der fehlgeschlagenen Datenbank entfernen** und die Pre-Migration-Datenbank als Live-Datenbank einsetzen:
   ```bash
@@ -402,8 +402,8 @@ Voraussetzungen: Die Datei `pre-migration-v13-to-v16-….sqlite` und die gleichn
 | --- | --- |
 | Kalte Vollsicherung erstellt und geprüft | |
 | Trockenlauf an Kopie erfolgreich | |
-| Migration 13 → 16 ohne Fehler | |
-| Schema 16, Integrität und Kernzahlen geprüft | |
+| Migration 13 → 27 ohne Fehler | |
+| Schema 27, Integrität und Kernzahlen geprüft | |
 | Neue vollständige Sicherung verifiziert | |
 | Fachliche Stichproben erfolgreich | |
 | Abweichungen / Vorfälle | |

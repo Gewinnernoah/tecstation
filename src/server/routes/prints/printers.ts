@@ -154,7 +154,7 @@ POST(
       ? String(b.status)
       : null;
     q("UPDATE printers SET last_seen_at = ?, status = coalesce(?, status) WHERE id = ?").run(now(), printerStatus, printer.id);
-    let job = null;
+    let job: any = null;
     // A printer may only report progress for the job that is assigned to it.
     const jobId = printer.current_job_id;
     if (jobId) {

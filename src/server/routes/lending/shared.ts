@@ -1,6 +1,6 @@
 import { can, now, q } from "../../db";
 import { type Ctx } from "../../http";
-import { loanDetail as baseLoanDetail, parseTs } from "../../domain";
+import { itemRequirementWarnings, loanDetail as baseLoanDetail, parseTs } from "../../domain";
 
 function parsePhotoList(value: any): string[] {
   if (Array.isArray(value)) return value;
@@ -27,6 +27,13 @@ export function loanDetail(loanId: string) {
       condition_photos_in: parsePhotoList(extra?.condition_photos_in),
     };
   });
+  const itemIds = loan.items.map((item: any) => item.id).filter(Boolean);
+  const requirementRows = itemIds.length
+    ? q<any>(
+        `SELECT id, name, requires_license, requires_instruction FROM items WHERE id IN (${itemIds.map(() => "?").join(",")})`,
+      ).all(...itemIds)
+    : [];
+  loan.license_warnings = itemRequirementWarnings(loan.teacher_id, requirementRows);
   return loan;
 }
 
@@ -52,7 +59,7 @@ export function findLoanConflicts(startsAt: number, dueAt: number, roomId: strin
     if (itemIds.length) {
       const reserved = q<any>(
         `SELECT DISTINCT i.id, i.name FROM loan_items li JOIN items i ON i.id = li.item_id
-         WHERE li.loan_id = ? AND li.item_id IN (${itemIds.map(() => "?").join(",")})`
+         WHERE li.loan_id = ? AND li.returned = 0 AND li.item_id IN (${itemIds.map(() => "?").join(",")})`
       ).all(loan.id, ...itemIds);
       if (reserved.length) {
         conflicts.push({
@@ -83,7 +90,7 @@ function busyIntervals(start: number, end: number, itemIds: string[], roomId: st
     args.push(roomId);
   }
   if (itemIds.length) {
-    clauses.push(`id IN (SELECT loan_id FROM loan_items WHERE item_id IN (${itemIds.map(() => "?").join(",")}))`);
+    clauses.push(`id IN (SELECT loan_id FROM loan_items WHERE returned = 0 AND item_id IN (${itemIds.map(() => "?").join(",")}))`);
     args.push(...itemIds);
   }
   if (clauses.length) {
@@ -102,7 +109,7 @@ function busyIntervals(start: number, end: number, itemIds: string[], roomId: st
   }
   if (eventClauses.length) {
     const rows = q<any>(
-      `SELECT starts_at, ends_at AS due_at FROM events WHERE starts_at < ? AND ends_at > ? AND (${eventClauses.join(" OR ")})`
+      `SELECT starts_at, ends_at AS due_at FROM events WHERE status != 'cancelled' AND starts_at < ? AND ends_at > ? AND (${eventClauses.join(" OR ")})`
     ).all(...eventArgs);
     for (const row of rows) intervals.push({ starts_at: row.starts_at, due_at: row.due_at });
   }

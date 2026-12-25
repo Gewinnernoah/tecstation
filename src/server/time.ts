@@ -13,6 +13,18 @@ export function endOfDay(ts: number, timezone: string): number {
   return startOfDay(ts, timezone) + 24 * 3600 * 1000 - 1;
 }
 
+/** Local midnight boundaries for the school timezone, stable across DST changes. */
+export function localCalendarBounds(ts: number, timezone: string) {
+  const parts = zonedParts(ts, timezone);
+  const baseDay = Date.UTC(parts.year, parts.month - 1, parts.day);
+  const start = zonedTimeToUtc(parts.year, parts.month, parts.day, 0, 0, timezone);
+  const next = new Date(baseDay + 86400000);
+  const week = new Date(baseDay + 7 * 86400000);
+  const end = zonedTimeToUtc(next.getUTCFullYear(), next.getUTCMonth() + 1, next.getUTCDate(), 0, 0, timezone);
+  const weekEnd = zonedTimeToUtc(week.getUTCFullYear(), week.getUTCMonth() + 1, week.getUTCDate(), 0, 0, timezone);
+  return { start, end, weekEnd };
+}
+
 export function zonedParts(ts: number, timezone: string) {
   const fmt = new Intl.DateTimeFormat("en-GB", {
     timeZone: timezone,
@@ -143,9 +155,30 @@ export function currentPeriod(schedule: ScheduleSettings, ts: number) {
   const parts = zonedParts(ts, schedule.timezone);
   if (!schedule.school_days.includes(parts.weekday)) return { period: null, parts, schoolDay: false };
   const period = schedule.periods.find(
-    (p) => parts.minutes >= parseTimeToMinutes(p.start) && parts.minutes < parseTimeToMinutes(p.end)
+    (p) => !p.break && parts.minutes >= parseTimeToMinutes(p.start) && parts.minutes < parseTimeToMinutes(p.end)
   );
   return { period: period || null, parts, schoolDay: true };
+}
+
+/** Next upcoming break window (strictly after `from`), including the next school day. */
+export function nextBreakWindow(schedule: ScheduleSettings, from: number) {
+  const breaks = schedule.periods
+    .filter((p) => p.break)
+    .map((p) => ({ key: p.key, label: p.label, start: p.start, end: p.end, startMin: parseTimeToMinutes(p.start) }))
+    .sort((a, b) => a.startMin - b.startMin);
+  if (!breaks.length) return null;
+  for (let day = 0; day < 8; day++) {
+    const base = startOfDay(from + day * 86400000, schedule.timezone);
+    const parts = zonedParts(base, schedule.timezone);
+    if (!schedule.school_days.includes(parts.weekday)) continue;
+    for (const b of breaks) {
+      const start = zonedTimeToUtc(parts.year, parts.month, parts.day, Math.floor(b.startMin / 60), b.startMin % 60, schedule.timezone);
+      if (start > from) {
+        return { key: b.key, label: b.label, start: b.start, end: b.end, tomorrow: day === 1, next_school_day: day > 1 };
+      }
+    }
+  }
+  return null;
 }
 
 /** Next moment in the future that falls inside a break window on a school day. */

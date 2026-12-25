@@ -18,15 +18,46 @@ export function createSessionController({ state }) {
     const idleMs = idleMinutes * 60000;
     let lastActivity = Date.now();
     let warningOpen = false;
-    let warningModal = null;
+    let warning = null;
+    let warningInterval = null;
     let deadlineText = null;
-    const markActive = () => {
-      lastActivity = Date.now();
-      if (warningOpen && warningModal) {
-        warningModal.close();
-        warningOpen = false;
-        warningModal = null;
+    const clearWarningInterval = () => {
+      if (warningInterval) {
+        clearInterval(warningInterval);
+        warningInterval = null;
       }
+    };
+    const closeWarning = () => {
+      clearWarningInterval();
+      const current = warning;
+      warning = null;
+      warningOpen = false;
+      deadlineText = null;
+      try {
+        current?.close?.();
+      } catch {
+        /* already closed */
+      }
+    };
+    const heartbeat = async () => {
+      try {
+        await api.post("/api/auth/heartbeat", {});
+      } catch {
+        /* the unauthorized handler or the next tick reacts to an expired session */
+      }
+    };
+    const markActive = (event) => {
+      if (warningOpen) {
+        const target = event?.target;
+        // Pointer and key events inside the warning belong to its buttons.
+        if (warning?.modal && target instanceof Node && warning.modal.contains(target))
+          return;
+        closeWarning();
+        lastActivity = Date.now();
+        void heartbeat();
+        return;
+      }
+      lastActivity = Date.now();
     };
     const activityEvents = ["pointerdown", "keydown", "wheel", "touchstart"];
     for (const eventName of activityEvents)
@@ -45,7 +76,7 @@ export function createSessionController({ state }) {
       if (remaining < 70000 && !warningOpen) {
         warningOpen = true;
         let seconds = Math.round(remaining / 1000);
-        warningModal = openModal({
+        warning = openModal({
           title: "Sitzung läuft bald ab",
           size: "narrow",
           dismissable: false,
@@ -53,30 +84,27 @@ export function createSessionController({ state }) {
           footer: `<button class="btn" id="idle-out">Jetzt abmelden</button><button class="btn btn--primary" id="idle-stay">${icon("refresh", 16)} Angemeldet bleiben</button>`,
           onMount: (modal, close) => {
             deadlineText = modal.querySelector("#idle-count");
-            const interval = setInterval(() => {
+            clearWarningInterval();
+            warningInterval = setInterval(() => {
               seconds -= 1;
               if (deadlineText && seconds >= 0)
                 deadlineText.textContent = String(Math.max(0, seconds));
             }, 1000);
-            modal.querySelector("#idle-stay").addEventListener("click", async () => {
-              clearInterval(interval);
-              await api.post("/api/auth/heartbeat", {});
+            modal.querySelector("#idle-stay")?.addEventListener("click", async () => {
+              await heartbeat();
               lastActivity = Date.now();
-              warningOpen = false;
-              warningModal = null;
               close();
             });
-            modal.querySelector("#idle-out").addEventListener("click", () => {
-              clearInterval(interval);
+            modal.querySelector("#idle-out")?.addEventListener("click", () => {
               close();
-              logout();
+              void logout();
             });
-            modal.addEventListener("remove", () => clearInterval(interval));
-            modal._idleInterval = interval;
           },
           onClose: () => {
+            clearWarningInterval();
             warningOpen = false;
-            warningModal = null;
+            warning = null;
+            deadlineText = null;
           }
         });
       }
@@ -86,8 +114,7 @@ export function createSessionController({ state }) {
       clearInterval(interval);
       for (const eventName of activityEvents)
         window.removeEventListener(eventName, markActive);
-      if (warningModal?._idleInterval)
-        clearInterval(warningModal._idleInterval);
+      closeWarning();
     };
     state.idle = { stop, interval };
   }

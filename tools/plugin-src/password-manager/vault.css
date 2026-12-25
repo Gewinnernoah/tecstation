@@ -1,0 +1,36 @@
+/* ---------------------------------------------------------- password vault */
+
+.vault-search { max-width: 320px; }
+.vault-list { display: flex; flex-direction: column; }
+.vault-entry {
+  display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(240px, 1fr);
+  gap: 16px; align-items: center; padding: 14px 16px; border-bottom: 1px solid var(--border-soft);
+}
+.vault-entry:last-child { border-bottom: 0; }
+.vault-entry-main { min-width: 0; }
+.vault-entry-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-weight: 650; }
+.vault-entry-title > svg { color: var(--accent); flex: none; }
+.vault-entry-meta { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 5px; font-size: 12px; color: var(--text-dim); overflow-wrap: anywhere; }
+.vault-entry-meta a { color: var(--accent-2); text-decoration: none; display: inline-flex; align-items: center; gap: 4px; overflow-wrap: anywhere; }
+.vault-entry-meta a:hover { text-decoration: underline; }
+.vault-entry-note { margin-top: 5px; font-size: 11.5px; line-height: 1.45; color: var(--text-faint); overflow-wrap: anywhere; }
+.vault-entry-side { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+.vault-entry-actions { display: flex; align-items: center; justify-content: flex-end; gap: 4px; flex-wrap: wrap; }
+.vault-reveal { text-align: left; }
+.vault-reveal-name { font-weight: 650; font-size: 16px; margin: 2px 0 12px; }
+.vault-secret {
+  display: block; padding: 14px 16px; border: 1px solid var(--accent-soft); border-radius: 10px;
+  background: #0a100e; color: var(--accent); font-family: var(--mono); font-size: 15px;
+  line-height: 1.55; white-space: pre-wrap; word-break: break-all; user-select: all;
+}
+.vault-secret:focus { outline: 2px solid rgba(var(--accent-rgb), .35); outline-offset: 2px; }
+.vault-details { margin-top: 6px; }
+.vault-details summary { cursor: pointer; color: var(--text-dim); font-size: 11.5px; }
+.vault-details p { margin: 6px 0 0; color: var(--text-faint); font-size: 11.5px; line-height: 1.5; }
+
+@media (max-width: 760px) {
+  .vault-search { max-width: none; width: 100%; }
+  .vault-entry { grid-template-columns: minmax(0, 1fr); gap: 10px; align-items: start; }
+  .vault-entry-side { align-items: flex-start; }
+  .vault-entry-actions { justify-content: flex-start; }
+}

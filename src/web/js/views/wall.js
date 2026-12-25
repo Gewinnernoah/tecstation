@@ -1,12 +1,13 @@
 import { api } from "../api.js";
 import { page } from "../router.js";
-import { esc, fmtDateTime, fmtTime, icon, PRINT_STATUS, timeAgo, traffic } from "../ui.js";
+import { esc, fmtDateTime, fmtTime, fmtUptime, icon, PRINT_STATUS, timeAgo, traffic } from "../ui.js";
+import { brandMarkHtml } from "../../../shared/branding.js";
 
 page("/wall", {
   permission: "monitoring.view",
   title: "TEC-Wandanzeige",
   fullscreen: true,
-  refreshOn: ["loans", "prints", "tickets", "network", "rooms"],
+  refreshOn: ["loans", "prints", "tickets", "network", "rooms", "settings"],
   async load(ctx) {
     if (!ctx.has("monitoring.view"))
       return { forbidden: true };
@@ -30,11 +31,15 @@ page("/wall", {
     const stats = dash.stats || {};
     const period = dash.schedule?.current_period;
     const urgent = [...data.insights || []].filter((i) => i.severity === "critical").slice(0, 3);
+    const branding = ctx.refs?.branding || {};
+    const schoolName = ctx.schoolName();
+    const wallTitle = String(branding.wall_title || "").trim() || schoolName;
+    const wallSub = [wallTitle === schoolName ? "" : schoolName, "Technik", "Ausstattung", "Support"].filter(Boolean).join(" · ");
     return `<div class="wall">
       <header class="wall-head">
-        <div class="row" style="gap:16px"><div class="brand-mark brand-mark--lg">TEC</div>
-          <div><div class="wall-school">${esc(ctx.schoolName())}</div>
-            <div class="wall-sub">Technik · Ausstattung · Support</div></div></div>
+        <div class="row" style="gap:16px">${brandMarkHtml(branding, ctx.refs?.school, "brand-mark--lg")}
+          <div><div class="wall-school">${esc(wallTitle)}</div>
+            <div class="wall-sub">${esc(wallSub)}</div></div></div>
         <div class="wall-now"><div class="wall-clock" id="wall-clock">${esc(fmtTime(Date.now()))}</div>
           <div class="wall-sub">${esc(new Date().toLocaleDateString("de-DE", { weekday: "long", day: "numeric", month: "long" }))} · ${esc(period?.label || "Zwischen den Stunden")}${dash.schedule?.current_break ? ` · ${esc(dash.schedule.current_break.label)}` : ""}</div></div>
         <div class="wall-status">
@@ -94,7 +99,7 @@ page("/wall", {
       </div>
 
       <footer class="wall-foot">
-        <span>${esc(dash.system?.version ? `TEC Station ${dash.system.version}` : "TEC Station")} · Server online · ${esc(Math.floor((dash.system?.uptime_seconds || 0) / 3600))} Std. · ${dash.system?.ws_clients ?? 0} aktive Verbindungen</span>
+        <span>${esc(dash.system?.version ? `TEC Station ${dash.system.version}` : "TEC Station")} · Server online · ${esc(fmtUptime(dash.system?.uptime_seconds))} · ${dash.system?.ws_clients ?? 0} aktive Verbindungen</span>
         <span>Aktualisiert automatisch · ${esc(fmtDateTime(Date.now()))}</span>
       </footer>
     </div>`;

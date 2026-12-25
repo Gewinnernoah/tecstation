@@ -8,7 +8,7 @@ TEC Station nutzt eine lokale SQLite-Datenbank. Es gibt keinen separaten Datenba
 
 - **Datei:** `tecstation.sqlite` im Datenverzeichnis `TEC_DATA_DIR` (Standard: `data/`).
 - **Modus:** WAL (Write-Ahead Log). Dadurch können Leser während eines Schreibvorgangs weiterarbeiten.
-- **Schema-Version:** aktuell **16** (gespeichert in `PRAGMA user_version` und in der Tabelle `schema_migrations`).
+- **Schema-Version:** aktuell **27** (gespeichert in `PRAGMA user_version` und in der Tabelle `schema_migrations`).
 - **Zugriff:** ausschließlich lokaler Dateizugriff. Ein Datenverzeichnis darf nur von einem TEC-Station-Prozess gleichzeitig geöffnet werden.
 - **Basisschema:** `src/server/schema.ts`; Basistabellen (`SCHEMA_TABLES`) werden vor den Migrationen angelegt, Basisindizes (`SCHEMA_INDEXES`) erst danach. Änderungen an bestehenden Installationen laufen über `src/server/migrations.ts`.
 
@@ -23,9 +23,10 @@ TEC Station nutzt eine lokale SQLite-Datenbank. Es gibt keinen separaten Datenba
 | `vault.keys/` | Schlüsselring mit alten Schlüsseln nach einem Schlüsselwechsel | Für alte Ciphertexte und Rotation nötig |
 | `backups/` | vollständige Sicherungen | Bestehen aus vier zusammengehörigen Teilen |
 | `backups/pre-migration/` | geprüfte Schnappschüsse vor Schemaänderungen | Maximal die fünf neuesten werden aufbewahrt |
-| `uploads/`, `signatures/` | Dateien, Fotos und Unterschriften | Gehören logisch zur Datenbank und werden mitgesichert |
+| `uploads/` | Dateien und Fotos | Gehören logisch zur Datenbank und werden mitgesichert |
+| `signatures/` | alte Unterschriftsdateien früherer Versionen | Werden nicht mehr geschrieben oder ausgeliefert; Housekeeping entfernt sie. Alte Sicherungen können sie noch enthalten |
 | `logs/app.log` | Anwendungsprotokoll | Enthält keine Passwörter oder Vault-Geheimnisse |
-| `plugins/` | Plugin-Ordner: Eingang, installierte Erweiterungen, abgelehnte Pakete, Laufzeitkopien und Sicherungen bei fehlgeschlagenem Rollback (`recovery/`) | Nicht Teil des Backup-Bundles; ZIP-Pakete separat aufbewahren. Erweiterungsdaten liegen in `meta` und sind in der Datenbank gesichert |
+| `plugins/` | Plugin-Ordner: Eingang, installierte Erweiterungen direkt unter `<id>/`, abgelehnte Pakete (`failed/`), temporäre Pakete (`tmp/`), Laufzeitkopien (`.runs/`) und Sicherungen bei fehlgeschlagenem Rollback (`recovery/`); alte `installed/`-Ordner werden beim Start automatisch verschoben | Installierte Erweiterungen unter `<id>/` sind mit ihren erlaubten Dateien im Backup-Bundle unter `plugins/<id>/` enthalten; Verwaltungsordner (`failed/`, `tmp/`, `recovery/`, `.runs/`, `installed/`) und ZIP-Eingang nicht. Erweiterungsdaten liegen in `meta` und sind in der Datenbank gesichert; ein Restore ersetzt die installierten Erweiterungsordner |
 
 ## 2. Schutz- und Betriebseinstellungen
 
@@ -66,6 +67,7 @@ Die zentralen Beziehungen:
 ```mermaid
 erDiagram
   users ||--o{ loans : "leiht / gibt aus"
+  loan_series ||--o{ loans : "enthält Termine"
   loans ||--|{ loan_items : "enthält"
   items ||--o{ loan_items : "wird gebucht"
   rooms ||--o{ storages : "Standort"
@@ -85,6 +87,8 @@ erDiagram
   task_boards ||--o{ task_columns : "Spalten"
   task_columns ||--o{ tasks : "ordnet zu"
   users ||--o{ vault_entries : "verwaltet"
+  maintenance_tasks ||--o{ maintenance_evidence : "Nachweise"
+  users ||--o{ maintenance_tasks : "zuständig"
 ```
 
 Verknüpfungen erfolgen über ID-Spalten (`user_id`, `item_id`, `room_id`, `loan_id`, …). Die Anwendung validiert Referenzen vor dem Schreiben und führt Aufräumaktionen in Transaktionen aus. `PRAGMA foreign_keys` ist eingeschaltet, damit künftige `FOREIGN KEY`-Constraints sofort greifen; die bestehende Basistabelle wurde historisch ohne deklarative Fremdschlüssel angelegt. Zusätzlich prüft `databaseHealth()` die wichtigsten logischen Beziehungen auf verwaiste Verweise (z. B. `loan_items.item_id`, `tickets.room_id`, `tasks.project_id`); Systemcheck und Diagnose warnen bei Treffern. `PRAGMA foreign_key_check` bleibt Teil jeder Integritäts- und Backup-Prüfung. Echte `FOREIGN KEY`- und `CHECK`-Constraints per Tabellen-Neubau-Migration sind als langfristige Verbesserung vorgesehen; bis dahin bleiben anwendungsseitige Validierung und Orphan-Prüfung maßgeblich.
@@ -96,7 +100,7 @@ Verknüpfungen erfolgen über ID-Spalten (`user_id`, `item_id`, `room_id`, `loan
 | Tabelle | Zweck |
 | --- | --- |
 | `meta` | kleine Schlüssel/Wert-Ablage der Anwendung |
-| `settings` | runtime-editierbare Einstellungsgruppen als JSON (Schule, Sicherheit, Lending, Monitoring, Tickets, Druck, Aufbewahrung) |
+| `settings` | Einstellungsgruppen als JSON (Schule, Erscheinungsbild, Anmeldeseite und Sicherheit in der Oberfläche; Stundenplan, Lending, Monitoring, Druck, Inventar, Aufbewahrung, Benachrichtigungen, Tickets und Räume nur per CLI; Plugin-Konfigurationen wie `plugin:baukasten:config` liegen ebenfalls als JSON in dieser Tabelle) |
 | `schema_migrations` | angewendete Migrationen mit Version, Name, Zeitpunkt und Dauer |
 | `counters` | fortlaufende Nummern für Codes wie `LOAN-2026-0001` |
 | `audit_log` | Audit-Spur aller Änderungen (Benutzer, Aktion, Entität, Details, IP, Zeit) |
@@ -106,13 +110,14 @@ Verknüpfungen erfolgen über ID-Spalten (`user_id`, `item_id`, `room_id`, `loan
 
 | Tabelle | Zweck |
 | --- | --- |
-| `users` | Konten, Rolle, Passwort-Hash, Berechtigungen, Sperrstatus, 2FA-Felder |
+| `users` | Konten, Rolle, Passwort-Hash, Berechtigungen, Spiegel der ersten Berechtigungsgruppe (`permission_preset_id`), Avatar-Farbe und Profilbild (`avatar_file`), Sperrstatus, 2FA-Felder, Zeitpunkt der Anonymisierung (`anonymized_at`) |
 | `sessions` | serverseitige Sitzungen (Token nur als Hash) |
 | `webauthn_credentials` | Passkeys / Windows Hello je Benutzer |
 | `webauthn_challenges` | kurzlebige WebAuthn-Challenges |
 | `two_factor_challenges` | ausstehende 2FA-Anmeldungen mit Ablauf und Fehlversuchen |
 | `user_recovery_codes` | gehashte Einmal-Wiederherstellungscodes |
 | `permission_presets` | benannte Berechtigungsvorlagen |
+| `user_permission_presets` | Zuordnung von Benutzern zu mehreren Berechtigungsgruppen (`user_id`, `preset_id`, `assigned_at`) |
 | `calendar_tokens` | persönliche Kalender-Feeds |
 
 #### Passwort-Tresor
@@ -134,14 +139,17 @@ Verknüpfungen erfolgen über ID-Spalten (`user_id`, `item_id`, `room_id`, `loan
 | `item_events` | Gerätehistorie (Wartung, Defekt, Hinweise, Fotos) |
 | `repairs` | Reparaturaufträge mit Schweregrad, Status, Kosten und Fotos |
 | `inventory_audits`, `audit_entries` | Inventurläufe und gescannte Erwartungswerte |
-| `import_batches`, `import_batch_rows` | CSV/JSON-Importe mit Rückgängig-Daten |
+| `import_batches`, `import_batch_rows` | CSV-Importe per CLI mit Rückgängig-Daten (keine HTTP-Endpunkte) |
 
 #### Ausleihen
 
 | Tabelle | Zweck |
 | --- | --- |
-| `loans` | Ausleihvorgang mit Code, Status, Zeitraum, Unterschriften, Zustand und Erinnerungsstatus |
-| `loan_items` | einzelne Geräte einer Ausleihe inkl. Zustand und Foto-Listen |
+| `loans` | Ausleihvorgang mit Code, Status, Zeitraum, Zustand, Erinnerungsstatus und optionaler `series_id` für Serienbuchungen; die Felder `signature_issue` und `signature_return` bleiben aus Kompatibilitätsgründen leer (Migration 25) |
+| `loan_items` | einzelne Geräte einer Ausleihe inkl. Zustand, Foto-Listen und Angaben zur gemeldeten/bestätigten Teilrückgabe (`return_requested_at/by/note`, `return_confirmed_at/by`) |
+| `loan_series` | wöchentliche Serienbuchung mit Lehrkraft, Zeitraum, Wochenanzahl und optionalem Raum; die zugehörigen Einzelausleihen verweisen über `loans.series_id` darauf |
+| `maintenance_tasks` | wiederkehrende Prüf- und Wartungsaufgaben mit Intervall, Fälligkeit, zuständiger Person und Aktivstatus |
+| `maintenance_evidence` | Abschlussnachweise je Wartungsaufgabe mit Person, Zeit, Notiz, optionalem Foto und nächster Fälligkeit |
 
 #### Räume und Netzwerk
 
@@ -209,7 +217,8 @@ Verknüpfungen erfolgen über ID-Spalten (`user_id`, `item_id`, `room_id`, `loan
 | --- | --- |
 | `knowledge_articles` | Hilfeartikel mit Kategorie, Tags, Video und Veröffentlichungsstatus |
 | `notifications` | interne Benachrichtigungen für Benutzer oder Rollen |
-| `external_notifications` | Warteschlange für Webhook- und E-Mail-Zustellung |
+| `notification_reads` | gelesener Stand je Benachrichtigung und Benutzer (getrennt für Rollen-Benachrichtigungen) |
+| `external_notifications` | Warteschlange für Webhook-, E-Mail- und Erweiterungszustellung (z. B. schul.cloud über `stashcat` oder E-Mail über `email-notify`); speichert Status, Versuche und letzten Fehler für die Anzeige und das erneute Senden in **Admin → Diagnose** |
 
 ### Sichten für Auswertungen
 
@@ -282,7 +291,7 @@ ORDER BY due_at DESC;
 - Neue Tabellen und Spalten immer mit `IF NOT EXISTS` bzw. Spaltenprüfung anlegen, damit Migrationen auf älteren Datenbeständen wiederholbar und ausfallsicher sind.
 - Nach einer Schemaänderung: `bun run check` ausführen und diesen Leitfaden sowie bei Bedarf `report_*`-Sichten aktualisieren.
 
-Version 15 ergänzt die lesenden `report_*`-Sichten; Version 16 legt die zusätzlichen Indizes für häufige Filter, Joins und Aufbewahrungsabfragen an.
+Version 15 ergänzt die lesenden `report_*`-Sichten; Version 16 legt die zusätzlichen Indizes für häufige Filter, Joins und Aufbewahrungsabfragen an; Version 17 ergänzt in `users` die Spalte `permission_preset_id` für die Zuordnung zu einer Berechtigungsgruppe; Version 18 ergänzt in `users` die Spalte `avatar_file` für das eigene Profilbild; Version 19 legt `notification_reads` für den gelesenen Stand je Benutzer an und übernimmt bestehende Lesestände; Version 20 senkt die gespeicherte Standard-Passwortmindestlänge von 10 auf 8 Zeichen und hebt gespeicherte Werte unter 8 auf 8 an, ohne andere Einstellungen zu verändern. Version 24 legt `user_permission_presets` für die gleichzeitige Zuordnung mehrerer Berechtigungsgruppen an und übernimmt bestehende Einzelzuordnungen aus `users.permission_preset_id`; die Spalte bleibt als Spiegel der ersten Gruppe erhalten. Version 25 entfernt gespeicherte Unterschriftsverweise. Version 26 ergänzt `loans.series_id`, die Teilrückgabe-Felder in `loan_items` sowie die Tabellen `loan_series`, `maintenance_tasks` und `maintenance_evidence`. Version 27 ergänzt `users.anonymized_at` als Zeitstempel für anonymisierte Konten; die Benutzer-ID bleibt dabei erhalten, damit Verlaufs- und Auditbezüge gültig bleiben.
 
 ## 6. Sicherung, Wiederherstellung und Notfallschutz
 
@@ -293,7 +302,7 @@ Eine vollständige Sicherung besteht aus vier Teilen mit gleichem Basisnamen:
 1. `backup-….sqlite` – konsistenter Datenbankschnappschuss über `VACUUM INTO`
 2. `backup-….key` – mit der Backup-Passphrase verschlüsselter Vault-Schlüssel
 3. `backup-….manifest.json` – Größen, SHA-256-Prüfsummen und Metadaten
-4. `backup-….files/` – Uploads und Signaturen
+4. `backup-….files/` – Uploads (bei alten Sicherungen ggf. noch Signaturen)
 
 Die Sicherung schreibt die Datenbank zuerst in eine verborgene temporäre Datei, synchronisiert sie auf das Dateisystem und benennt sie erst danach um. So entsteht bei einem Absturz keine halbe Datei, die wie eine gültige Sicherung aussieht. Das Manifest wird ebenso atomar geschrieben. Neue Sicherungen erhalten bei Namenskollision einen Zähler (`-2`, `-3`, …).
 
@@ -303,7 +312,7 @@ Jede Sicherung wird direkt nach dem Erstellen mit `verifyBackupBundle` geprüft.
 - SQLite-`integrity_check` bestanden
 - `PRAGMA foreign_key_check` ohne Verletzungen
 - alle Vault-Werte und alle TOTP-Seeds lassen sich mit dem Sidecar-Schlüssel entschlüsseln
-- Manifest, SHA-256-Prüfsummen der Datenbank und des Schlüssels sowie alle Upload- und Signaturdateien stimmen
+- Manifest, SHA-256-Prüfsummen der Datenbank und des Schlüssels sowie alle Upload-Dateien (bei alten Sicherungen auch Signaturen) stimmen
 
 ### Wiederherstellung
 
@@ -311,7 +320,7 @@ Jede Sicherung wird direkt nach dem Erstellen mit `verifyBackupBundle` geprüft.
 TEC_BACKUP_PASSPHRASE="…" bun run restore -- data/backups/backup-….sqlite
 ```
 
-Der Server muss vorher gestoppt sein. Der Restore prüft Manifest und alle Prüfsummen, legt eine Sicherheitskopie an, spielt Datenbank, Schlüssel, Uploads und Signaturen in ein Staging-Verzeichnis, führt dort Migrationen aus und entschlüsselt alle Vault-Werte und TOTP-Seeds. Erst wenn das gelingt, werden die Live-Dateien gemeinsam getauscht. Bei einem Fehler wird die Sicherheitskopie automatisch zurückgespielt. Details stehen in `BETRIEB.md` und `backup-pruefen-und-wiederherstellen.md`.
+Der Server muss vorher gestoppt sein. Der Restore prüft Manifest und alle Prüfsummen, legt eine Sicherheitskopie an, spielt Datenbank, Schlüssel und Uploads (bei alten Sicherungen auch Signaturen) in ein Staging-Verzeichnis, führt dort Migrationen aus und entschlüsselt alle Vault-Werte und TOTP-Seeds. Erst wenn das gelingt, werden die Live-Dateien gemeinsam getauscht. Bei einem Fehler wird die Sicherheitskopie automatisch zurückgespielt. Details stehen in `BETRIEB.md` und `backup-pruefen-und-wiederherstellen.md`.
 
 ### Absturz- und Ausfallschutz
 
@@ -320,7 +329,7 @@ Der Server muss vorher gestoppt sein. Der Restore prüft Manifest und alle Prüf
 - Der Start prüft `PRAGMA quick_check` und bricht bei einem Fehler ab, statt beschädigte Daten zu bedienen.
 - Die Admin-Seite **Diagnose** zeigt Integritätsstatus, Schema-Version, Migrationen, WAL-Größe, Tabellenstände und Sicherungsprüfung. Dort stehen auch Wartungsaktionen bereit: WAL-Checkpoint, `ANALYZE`/`PRAGMA optimize`, vollständige Integritätsprüfung, `VACUUM` und Aufbewahrungsbereinigung.
 - **Systemcheck** prüft zusätzlich Datenbank-Integrität, ausstehende Migrationen, Backup-Passphrase inklusive Dateirechten, Produktionskonfiguration (`NODE_ENV`, `TEC_VAULT_KEY`, SQLite-Synchronität), 2FA-Pflicht und Administratorkonten, letzte Sicherung und Scheduler-Fehler.
-- Aufbewahrungsfristen: konfigurierbar unter **Admin → Einstellungen → Aufbewahrung**; Audit-Log folgt `security.audit_retention_days`.
+- Aufbewahrungsfristen: konfigurierbar per CLI (`bun run settings -- show retention`); Audit-Log folgt `security.audit_retention_days` (Admin → Einstellungen → Sicherheit).
 
 ## 7. Sicherheit im Betrieb
 
@@ -329,7 +338,7 @@ Der Server muss vorher gestoppt sein. Der Restore prüft Manifest und alle Prüf
 - **Kein direkter Schreibzugriff.** Externe Auswertungen öffnen die Datenbank nur lesend und am besten eine Kopie oder ein Backup, nicht die Live-Datei während des Betriebs.
 - **Verschlüsselung der Datenträger.** Die SQLite-Datei ist nicht vollständig verschlüsselt. Für Produktionssysteme Betriebssystem-Verschlüsselung (BitLocker/LUKS/FileVault) oder verschlüsselte Datenträger nutzen.
 - **Backup-Passphrase.** `TEC_BACKUP_PASSPHRASE` oder `TEC_BACKUP_PASSPHRASE_FILE` vor dem ersten Produktivstart setzen und offline aufbewahren. Ohne Passphrase fehlt der geschützte Schlüssel im Backup.
-- **Backups getrennt aufbewahren.** Alle vier Teile einer Sicherung zusammen kopieren. `.sqlite` allein enthält keine Uploads, Signaturen und keinen Schlüssel.
+- **Backups getrennt aufbewahren.** Alle vier Teile einer Sicherung zusammen kopieren. `.sqlite` allein enthält keine Uploads und keinen Schlüssel; alte Sicherungen können noch Unterschriftsdateien enthalten.
 - **Schlüssel regelmäßig wechseln.** Nach Verlust eines Geräts oder Vorfall `bun run rotate-key --yes` mit Backup-Passphrase ausführen; alte Schlüssel bleiben im Schlüsselring, bis alte Backups außer Betrieb sind.
 - **Keine Geheimnisse in Abfragen oder Berichten.** Vault-Werte, TOTP-Seeds, Passwort-Hashes und Sitzungstoken nie in Tickets, Logs oder Chats kopieren.
 - **Produktionsmodus.** `NODE_ENV=production` aktivieren; der Server warnt dann bei fehlender Backup-Passphrase oder unsicherem Bind außerhalb von Loopback.

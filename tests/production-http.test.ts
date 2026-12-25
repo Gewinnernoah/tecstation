@@ -44,7 +44,7 @@ beforeAll(async () => {
     }
     await Bun.sleep(250);
   }
-  const diagnostics = server.exitCode === null ? "" : (await new Response(server.stderr).text()).slice(-800);
+  const diagnostics = server.exitCode === null ? "" : (await new Response(server.stderr as any).text()).slice(-800);
   throw new Error(`server did not become ready on ${base}: ${diagnostics}`);
 });
 
@@ -116,6 +116,7 @@ describe("production HTTP contract", () => {
       expect(response.headers.get("x-content-type-options")).toBe("nosniff");
       expect(response.headers.get("content-security-policy")).toContain("script-src 'self'");
       expect(response.headers.get("content-security-policy")).toContain("object-src 'none'");
+      expect(response.headers.get("content-security-policy")).toContain("frame-src 'self'");
       // Plain HTTP must not advertise HSTS.
       expect(response.headers.get("strict-transport-security")).toBeNull();
     }
@@ -162,7 +163,7 @@ describe("production HTTP contract", () => {
       }),
     });
     expect(setup.status).toBe(200);
-    const cookie = setup.headers.get("set-cookie")?.split(";", 1)[0];
+    const cookie = setup.headers.get("set-cookie")?.split(";", 1)[0] || "";
     expect(cookie).toContain("tec_session=");
     adminCookie = cookie ?? null;
 
@@ -257,7 +258,7 @@ describe("production HTTP contract", () => {
         display_name: "Archive Viewer",
         role: "teacher",
         password: "ViewerArchive2026!",
-        permissions: ["monitoring.view"],
+        permissions: ["members.view"],
         must_change_password: false,
       }),
     });
@@ -461,7 +462,7 @@ describe("production HTTP contract", () => {
       return response.headers.get("set-cookie")?.split(";", 1)[0] || "";
     };
 
-    await createUser("network.owner", "teacher", ["tickets.create"]);
+    await createUser("network.owner", "teacher", ["tickets.view"]);
     await createUser("network.manager", "teacher", ["monitoring.view", "monitoring.manage"]);
     const ownerCookie = await login("network.owner");
     const managerCookie = await login("network.manager");

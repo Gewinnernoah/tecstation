@@ -9,7 +9,11 @@ export function ticketAutomation() {
   ).all(ts - escalationAfter);
   let escalated = 0;
   for (const ticket of stale) {
-    const nextLevel = (ticket.escalation_level || 0) + 1;
+    // Each level waits for a full elapsed interval from creation, so two
+    // consecutive scheduler ticks cannot advance a ticket twice.
+    const elapsedLevels = Math.floor((ts - Number(ticket.created_at)) / escalationAfter);
+    const nextLevel = Math.min(2, elapsedLevels);
+    if (nextLevel <= (ticket.escalation_level || 0)) continue;
     q("UPDATE tickets SET escalation_level = ?, priority = CASE WHEN priority = 'normal' THEN 'high' WHEN priority = 'high' THEN 'urgent' ELSE priority END, updated_at = ? WHERE id = ?").run(
       nextLevel,
       ts,

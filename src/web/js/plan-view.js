@@ -90,6 +90,7 @@ export function mountPlan(root, data, ctx) {
   const active = plans.find((plan) => plan.key === (data.active_floor || "")) || plans[0] || null;
   if (!active)
     return;
+  const canEditPlan = ctx.user?.role === "admin";
 
   const allRooms = data.rooms || [];
   const floorKey = active.key;
@@ -361,6 +362,8 @@ export function mountPlan(root, data, ctx) {
   }
 
   function selectPlacing(roomId) {
+    if (!canEditPlan)
+      return;
     state.placing = roomId;
     canvas.classList.add("plan-canvas--placing");
     renderUnplaced();
@@ -370,6 +373,8 @@ export function mountPlan(root, data, ctx) {
   }
 
   function setEdit(on) {
+    if (on && !canEditPlan)
+      return;
     state.edit = on;
     canvas.classList.toggle("plan-canvas--editing", on);
     if (editbar)
@@ -393,6 +398,10 @@ export function mountPlan(root, data, ctx) {
     const room = roomById.get(roomId);
     if (!room)
       return false;
+    if (!canEditPlan) {
+      toast("Nur Administratorinnen und Administratoren dürfen Raumpositionen bearbeiten.", "error");
+      return false;
+    }
     try {
       await api.patch(`/api/rooms/${roomId}`, { plan_x: x, plan_y: y });
       room.plan_x = x;

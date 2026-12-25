@@ -4,6 +4,10 @@ import { chmodSync } from "node:fs";
 import { config, ensureDirs } from "./config";
 import { DEFAULT_SETTINGS, ROLE_PERMISSIONS, PERMISSIONS } from "./defaults";
 import { vaultScopesImplyView } from "./vault-access";
+import { activePluginPermissions, isKnownPermission, isPluginPermission } from "./plugin-permissions";
+import { isTicketNotificationKind } from "./ticket-scope";
+import { pluginNotificationChannels } from "./plugin-notify";
+import { notificationAllowed, resolveChannelRule } from "./notification-rules";
 import { runMigrations } from "./migrations";
 
 ensureDirs();
@@ -56,6 +60,8 @@ restrictDatabaseFiles();
 const ORPHAN_RELATIONS: { table: string; column: string; parent: string }[] = [
   { table: "sessions", column: "user_id", parent: "users" },
   { table: "webauthn_credentials", column: "user_id", parent: "users" },
+  { table: "user_permission_presets", column: "user_id", parent: "users" },
+  { table: "user_permission_presets", column: "preset_id", parent: "permission_presets" },
   { table: "storages", column: "room_id", parent: "rooms" },
   { table: "items", column: "storage_id", parent: "storages" },
   { table: "kit_items", column: "kit_id", parent: "kits" },
@@ -272,20 +278,96 @@ export function nextCode(prefix: string, width = 4): string {
 
 /* ------------------------------------------------------------ permissions */
 
+function parsePermissionJson(value: any): string[] {
+  try {
+    const parsed = typeof value === "string" ? JSON.parse(value || "[]") : value;
+    return Array.isArray(parsed) ? parsed.filter((entry): entry is string => typeof entry === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+export function rolePermissionsFor(role: string): string[] {
+  if (role === "admin") return [...(ROLE_PERMISSIONS.admin || [])];
+  try {
+    const row = q<{ permissions: string }>("SELECT permissions FROM role_permissions WHERE role = ?").get(String(role));
+    if (row) {
+      // A stored row is authoritative, including an explicit empty list.
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(row.permissions || "[]");
+      } catch {
+        parsed = null;
+      }
+      if (Array.isArray(parsed))
+        return parsed.filter((entry): entry is string => typeof entry === "string" && isKnownPermission(entry));
+    }
+  } catch {
+    /* table missing during an early startup state */
+  }
+  return [...(ROLE_PERMISSIONS[role] || [])];
+}
+
+export function saveRolePermissions(role: string, permissions: string[], updatedBy: string | null): void {
+  if (role === "admin") return;
+  q(
+    `INSERT INTO role_permissions (role, permissions, updated_by, updated_at) VALUES (?, ?, ?, ?)
+     ON CONFLICT(role) DO UPDATE SET permissions = excluded.permissions, updated_by = excluded.updated_by, updated_at = excluded.updated_at`
+  ).run(role, JSON.stringify(permissions), updatedBy, now());
+}
+
+export function permissionPresetIdsForUser(userId: string): string[] {
+  if (!userId) return [];
+  try {
+    return q<{ preset_id: string }>(
+      "SELECT preset_id FROM user_permission_presets WHERE user_id = ? ORDER BY assigned_at, preset_id",
+    )
+      .all(String(userId))
+      .map((row) => String(row.preset_id))
+      .filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
 export function effectivePermissions(user: any): string[] {
   if (!user) return [];
-  const base = new Set(ROLE_PERMISSIONS[user.role] || []);
-  const parseList = (value: any): string[] => {
+  const base = new Set(user.role === "admin" ? [...(ROLE_PERMISSIONS.admin || [])] : rolePermissionsFor(user.role));
+  // The admin role always passes can(); expose active extension permissions in
+  // the session payload as well so navigation and route guards match that.
+  if (user.role === "admin") for (const pluginPermission of activePluginPermissions()) base.add(pluginPermission);
+  const grants = parsePermissionJson(user.permissions);
+  const denied = parsePermissionJson(user.denied_permissions);
+  // Rights of all assigned permission groups are read live from the presets, so
+  // editing a template immediately affects every assigned user.
+  const presetIds = Array.isArray(user.permission_preset_ids)
+    ? user.permission_preset_ids.map(String).filter(Boolean)
+    : user.id
+      ? (() => {
+          const assigned = permissionPresetIdsForUser(String(user.id));
+          return assigned.length || !user.permission_preset_id ? assigned : [String(user.permission_preset_id)];
+        })()
+      : user.permission_preset_id
+        ? [String(user.permission_preset_id)]
+        : [];
+  if (presetIds.length) {
     try {
-      const parsed = typeof value === "string" ? JSON.parse(value || "[]") : value;
-      return Array.isArray(parsed) ? parsed.filter((entry): entry is string => typeof entry === "string") : [];
+      const placeholders = presetIds.map(() => "?").join(",");
+      const presets = q<{ permissions: string }>(
+        `SELECT permissions FROM permission_presets WHERE id IN (${placeholders})`,
+      ).all(...presetIds);
+      for (const preset of presets) {
+        for (const g of parsePermissionJson(preset?.permissions)) if (isKnownPermission(g)) base.add(g);
+      }
     } catch {
-      return [];
+      /* table missing during an early startup state */
     }
-  };
-  const grants = parseList(user.permissions);
-  const denied = parseList(user.denied_permissions);
-  for (const g of grants) if ((PERMISSIONS as string[]).includes(g)) base.add(g);
+  }
+  for (const g of grants) if (isKnownPermission(g)) base.add(g);
+  // Managing projects always includes opening the task page.
+  if (base.has("tasks.manage")) base.add("tasks.view");
+  // Team-wide ticket rights always include the ticket page itself.
+  if (base.has("tickets.view_all") || base.has("tickets.manage") || base.has("tickets.configure")) base.add("tickets.view");
   if (vaultScopesImplyView(base)) base.add("passwords.view");
   for (const d of denied) base.delete(d);
   return [...base];
@@ -297,11 +379,53 @@ export function can(user: any, perm: string): boolean {
   return effectivePermissions(user).includes(perm);
 }
 
+/** Remove a permission owned by a removed extension from users and presets. */
+export function removePluginPermissionGrants(permission: string): void {
+  if (!isPluginPermission(permission)) return;
+  tx(() => {
+    for (const row of q<{ id: string; permissions: string; denied_permissions: string }>(
+      "SELECT id, permissions, denied_permissions FROM users",
+    ).all()) {
+      const grants = parsePermissionJson(row.permissions);
+      const denied = parsePermissionJson(row.denied_permissions);
+      const nextGrants = grants.filter((entry) => entry !== permission);
+      const nextDenied = denied.filter((entry) => entry !== permission);
+      if (nextGrants.length !== grants.length || nextDenied.length !== denied.length) {
+        q("UPDATE users SET permissions=?, denied_permissions=? WHERE id=?").run(
+          JSON.stringify(nextGrants),
+          JSON.stringify(nextDenied),
+          row.id,
+        );
+      }
+    }
+    for (const row of q<{ id: string; permissions: string }>("SELECT id, permissions FROM permission_presets").all()) {
+      const list = parsePermissionJson(row.permissions);
+      const next = list.filter((entry) => entry !== permission);
+      if (next.length !== list.length) {
+        q("UPDATE permission_presets SET permissions=?, updated_at=? WHERE id=?").run(
+          JSON.stringify(next),
+          Date.now(),
+          row.id,
+        );
+      }
+    }
+  });
+}
+
 export function requirePerm(user: any, perm: string) {
   if (!can(user, perm)) {
     const err: any = new Error(`Fehlende Berechtigung: ${perm}`);
     err.status = 403;
     err.code = "FORBIDDEN";
+    throw err;
+  }
+}
+
+export function requireAdmin(user: any) {
+  if (user?.role !== "admin") {
+    const err: any = new Error("Nur Administratorinnen und Administratoren dürfen diese Aktion ausführen.");
+    err.status = 403;
+    err.code = "ADMIN_REQUIRED";
     throw err;
   }
 }
@@ -336,8 +460,16 @@ export function notify(input: {
   link?: string;
   dedupeKey?: string;
   dedupeHours?: number;
-}) {
+}, options: { external?: boolean } = {}) {
   try {
+    if (isTicketNotificationKind(input.kind)) {
+      const recipient = input.userId
+        ? q<any>("SELECT * FROM users WHERE id = ?").get(input.userId)
+        : input.role
+          ? { role: input.role }
+          : null;
+      if (!can(recipient, "tickets.view")) return null;
+    }
     if (input.dedupeKey) {
       const windowMs = (input.dedupeHours ?? 12) * 3600000;
       const existing = q("SELECT id FROM notifications WHERE dedupe_key = ? AND created_at > ?").get(input.dedupeKey, now() - windowMs);
@@ -349,39 +481,63 @@ export function notify(input: {
     q(
       "INSERT INTO notifications (id, user_id, role, kind, title, body, level, link, read, created_at, dedupe_key) VALUES (?,?,?,?,?,?,?,?,0,?,?)"
     ).run(id, input.userId || null, input.role || null, input.kind, input.title, input.body || null, level, input.link || null, createdAt, input.dedupeKey || null);
-    try {
-      const settings = getSetting("notifications") || {};
+    if (options.external !== false) {
       const rank: Record<string, number> = { info: 0, success: 1, warn: 2, crit: 3 };
-      const minRank = rank[settings.webhook_min_level || "warn"] ?? 2;
-      if (settings.external_enabled && (rank[level] ?? 0) >= minRank) {
-        const payload = { id, kind: input.kind, title: input.title, body: input.body || "", level, link: input.link || "", role: input.role || null, created_at: createdAt };
-        if (String(settings.webhook_url || "").trim()) {
-          q("INSERT INTO external_notifications (id, notification_id, channel, target, payload, status, attempts, created_at) VALUES (?,?,?,?,?,'pending',0,?)").run(
-            uid(),
-            id,
-            "webhook",
-            String(settings.webhook_url).trim(),
-            JSON.stringify(payload),
-            createdAt
-          );
-        }
-        if (settings.email_enabled && String(settings.email_to || settings.smtp_from || "").trim()) {
-          let email = String(settings.email_to || "").trim();
-          if (!email && input.userId) email = q<any>("SELECT email FROM users WHERE id = ?").get(input.userId)?.email || "";
-          if (email) {
+      const payload = { id, kind: input.kind, title: input.title, body: input.body || "", level, link: input.link || "", role: input.role || null, created_at: createdAt };
+      const settings = getSetting("notifications") || {};
+      try {
+        const minRank = rank[settings.webhook_min_level || "warn"] ?? 2;
+        if (settings.external_enabled && (rank[level] ?? 0) >= minRank) {
+          const webhookRule = resolveChannelRule(settings.channel_rules, "webhook");
+          if (notificationAllowed(webhookRule, input.kind) && String(settings.webhook_url || "").trim()) {
             q("INSERT INTO external_notifications (id, notification_id, channel, target, payload, status, attempts, created_at) VALUES (?,?,?,?,?,'pending',0,?)").run(
               uid(),
               id,
-              "email",
-              email,
+              "webhook",
+              String(settings.webhook_url).trim(),
               JSON.stringify(payload),
               createdAt
             );
           }
+          const emailRule = resolveChannelRule(settings.channel_rules, "email");
+          if (notificationAllowed(emailRule, input.kind) && settings.email_enabled && String(settings.email_to || settings.smtp_from || "").trim()) {
+            let email = String(settings.email_to || "").trim();
+            if (!email && input.userId) email = q<any>("SELECT email FROM users WHERE id = ?").get(input.userId)?.email || "";
+            if (email) {
+              q("INSERT INTO external_notifications (id, notification_id, channel, target, payload, status, attempts, created_at) VALUES (?,?,?,?,?,'pending',0,?)").run(
+                uid(),
+                id,
+                "email",
+                email,
+                JSON.stringify(payload),
+                createdAt
+              );
+            }
+          }
         }
+      } catch {
+        /* external delivery is best effort and must never block notifications */
       }
-    } catch {
-      /* external delivery is best effort and must never block notifications */
+      try {
+        for (const channel of pluginNotificationChannels()) {
+          if (!channel.isEnabled()) continue;
+          if ((rank[level] ?? 0) < (rank[channel.minLevel()] ?? 2)) continue;
+          const rule = resolveChannelRule(settings.channel_rules, `plugin:${channel.id}`);
+          if (!notificationAllowed(rule, input.kind)) continue;
+          const target = channel.target();
+          if (!target) continue;
+          q("INSERT INTO external_notifications (id, notification_id, channel, target, payload, status, attempts, created_at) VALUES (?,?,?,?,?,'pending',0,?)").run(
+            uid(),
+            id,
+            `plugin:${channel.id}`,
+            target,
+            JSON.stringify(payload),
+            createdAt
+          );
+        }
+      } catch {
+        /* extension channels are best effort and must never block notifications */
+      }
     }
     return id;
   } catch (err) {
@@ -399,7 +555,9 @@ export function notifyStaff(
   dedupeKey?: string
 ) {
   notify({ role: "staff", kind, title, body, link, level, dedupeKey });
-  notify({ role: "admin", kind, title, body, link, level, dedupeKey: dedupeKey ? dedupeKey + ":admin" : undefined });
+  // The admin copy is for the in-app inbox only; one logical team alert must
+  // not produce duplicate external messages through webhook, e-mail or extensions.
+  notify({ role: "admin", kind, title, body, link, level, dedupeKey: dedupeKey ? dedupeKey + ":admin" : undefined }, { external: false });
 }
 
 export function parseJson<T>(value: string | null | undefined, fallback: T): T {

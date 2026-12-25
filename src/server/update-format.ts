@@ -66,7 +66,7 @@ export const UPDATE_MANAGED_PATHS = [
 ] as const;
 
 const RELEASE_TOP_LEVEL_DIRS = new Set(["src", "tools", "tests", ".github"]);
-const RELEASE_TOP_LEVEL_FILES = new Set(
+const RELEASE_TOP_LEVEL_FILES = new Set<string>(
   UPDATE_MANAGED_PATHS.filter((path) => !RELEASE_TOP_LEVEL_DIRS.has(path)),
 );
 const SKIPPED_RELEASE_FILES =

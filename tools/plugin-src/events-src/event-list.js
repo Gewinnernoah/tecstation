@@ -1,12 +1,11 @@
-import { api } from "../api.js";
-import { page } from "../router.js";
-import { badge, emptyState, esc, fmtTime, icon, PRIORITY } from "../ui.js";
-import { pageHeader } from "./shared.js";
+import { api } from "./plugin-api.js";
+import { badge, emptyState, esc, fmtTime, icon, PRIORITY } from "/js/ui.js";
+import { pageHeader } from "/js/views/shared.js";
 import { openEventModal, openTemplateList } from "./event-modals.js";
-import { openCalendarSubscribe } from "./calendar.js";
+import { openCalendarSubscribe } from "/js/views/calendar.js";
 import { euro, eventStatusLabel, eventTypeLabel, priorityKind, statusKind } from "./event-shared.js";
 
-page("/events", {
+const eventListView = {
   permission: "events.view",
   title: "Veranstaltungen",
   refreshOn: ["events"],
@@ -38,21 +37,21 @@ page("/events", {
         title: "Veranstaltungen & Technik",
         sub: "Technik, Personal, Zeitplan, Aufgaben, Budget und Sicherheit an einem Ort.",
         actions: `<button class="btn btn--soft" id="event-subscribe">${icon("calendar", 15)} Kalender</button><a class="btn btn--soft" href="/api/calendar/export.ics" download>${icon("download", 15)} ICS</a>
-          <a class="btn ${data.past ? "" : "btn--soft"}" href="#/events${data.past ? "" : "?past=1"}">${data.past ? "Kommende" : "Vergangene"}</a>
+          <a class="btn ${data.past ? "" : "btn--soft"}" href="#/plugins/events${data.past ? "" : "?past=1"}">${data.past ? "Kommende" : "Vergangene"}</a>
           <button class="btn" id="event-templates">${icon("layers", 15)} Vorlagen</button>
           ${ctx.has("export.data") ? `<a class="btn btn--soft" href="/api/events-export">${icon("download", 15)} CSV</a>` : ""}
           ${canManage ? `<button class="btn btn--primary" id="new-event">${icon("plus", 16)} Veranstaltung planen</button>` : ""}`,
       })}
       <div class="event-stats">${statCards.map(([label, value, iconName, tone]) => `<div class="event-stat event-stat--${tone}">${icon(iconName, 16)}<div><b>${value}</b><span>${label}</span></div></div>`).join("")}</div>
       <div class="row row--wrap mt-2" style="gap:6px">
-        <a class="chip chip--button ${!data.status ? "chip--accent" : ""}" href="#/events${data.past ? "?past=1" : ""}">Alle</a>
-        <a class="chip chip--button ${data.status === "planning,setup" ? "chip--accent" : ""}" href="#/events?status=planning,setup${data.past ? "&past=1" : ""}">In Planung</a>
-        <a class="chip chip--button ${data.status === "live,teardown" ? "chip--accent" : ""}" href="#/events?status=live,teardown${data.past ? "&past=1" : ""}">Durchführung</a>
-        <a class="chip chip--button ${data.status === "done" ? "chip--accent" : ""}" href="#/events?status=done${data.past ? "&past=1" : ""}">Abgeschlossen</a>
+        <a class="chip chip--button ${!data.status ? "chip--accent" : ""}" href="#/plugins/events${data.past ? "?past=1" : ""}">Alle</a>
+        <a class="chip chip--button ${data.status === "planning,setup" ? "chip--accent" : ""}" href="#/plugins/events?status=planning,setup${data.past ? "&past=1" : ""}">In Planung</a>
+        <a class="chip chip--button ${data.status === "live,teardown" ? "chip--accent" : ""}" href="#/plugins/events?status=live,teardown${data.past ? "&past=1" : ""}">Durchführung</a>
+        <a class="chip chip--button ${data.status === "done" ? "chip--accent" : ""}" href="#/plugins/events?status=done${data.past ? "&past=1" : ""}">Abgeschlossen</a>
       </div>
       ${events.length ? `<div class="grid grid--2 mt-2">${events.map((event) => {
         const taskPercent = event.task_count ? Math.round((event.task_done || 0) / event.task_count * 100) : 0;
-        return `<a class="event-card event-card--rich" href="#/events/${esc(event.id)}">
+        return `<a class="event-card event-card--rich" href="#/plugins/events/${esc(event.id)}">
           <div class="event-date"><b>${new Date(event.starts_at).getDate()}</b><span>${new Date(event.starts_at).toLocaleDateString("de-DE", { month: "short" })}</span></div>
           <div class="grow">
             <div class="row between" style="gap:8px"><b>${esc(event.title)}</b>${badge(eventStatusLabel(event.status), statusKind(event.status))}</div>
@@ -79,4 +78,6 @@ page("/events", {
     root.querySelector("#event-templates")?.addEventListener("click", () => openTemplateList(data.templates, ctx));
     root.querySelector("#event-subscribe")?.addEventListener("click", () => openCalendarSubscribe());
   },
-});
+};
+
+export { eventListView };

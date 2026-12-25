@@ -6,6 +6,8 @@ import { log } from "./logger";
 import { copyVaultKeyTo } from "./secrets";
 import { backupKeyPath, listBackupFiles, recordBackupVerification, verifyBackupFiles } from "./backup-verification";
 import { backupBundlePaths, hashFile, manifestFiles, verifyBackupBundle, type BackupManifest } from "./backup-format";
+import { mirrorBackupBundle, type ExternalMirrorResult } from "./backup-external";
+import { snapshotInstalledPlugins, type BackupPluginInfo } from "./backup-plugins";
 
 export type BackupBundleResult = {
   name: string;
@@ -14,7 +16,9 @@ export type BackupBundleResult = {
   manifestPath: string;
   filesDir: string;
   fileCount: number;
+  plugins: BackupPluginInfo[];
   verification: ReturnType<typeof verifyBackupFiles>;
+  external: ExternalMirrorResult;
 };
 
 function syncPath(path: string) {
@@ -88,18 +92,39 @@ export async function createBackupBundle(): Promise<BackupBundleResult> {
   const temporaryDb = join(config.backupDir, `.${name}.partial-${process.pid}`);
   const temporarySql = temporaryDb.replace(/\\/g, "/").replace(/'/g, "''");
   rmSync(temporaryDb, { force: true });
+
+  let pluginSnapshot: { plugins: BackupPluginInfo[]; skipped: string[] } = { plugins: [], skipped: [] };
   try {
-    db.exec(`VACUUM INTO '${temporarySql}'`);
-    try {
-      chmodSync(temporaryDb, 0o600);
-    } catch {
-      /* Windows uses the ACL of the backup directory */
-    }
-    syncPath(temporaryDb);
-    renameSync(temporaryDb, backupPath);
+    // Hold the plugin runtime lock across the database snapshot and the plugin
+    // copy so an update/removal cannot mix an older database with newer code.
+    const runtime = await import("./plugins");
+    await runtime.withPluginBackupLock(async () => {
+      db.exec(`VACUUM INTO '${temporarySql}'`);
+      try {
+        chmodSync(temporaryDb, 0o600);
+      } catch {
+        /* Windows uses the ACL of the backup directory */
+      }
+      syncPath(temporaryDb);
+      renameSync(temporaryDb, backupPath);
+
+      // Signatures are no longer stored. New backups copy uploads and installed
+      // extension code; restore still accepts legacy bundles without plugins or
+      // with signatures/ from older versions.
+      rmSync(paths.filesDir, { recursive: true, force: true });
+      copyTree(config.uploadDir, join(paths.filesDir, "uploads"));
+      pluginSnapshot = snapshotInstalledPlugins(config.pluginsDir, join(paths.filesDir, "plugins"));
+    });
   } catch (error) {
     rmSync(temporaryDb, { force: true });
+    rmSync(paths.filesDir, { recursive: true, force: true });
+    rmSync(backupPath, { force: true });
+    rmSync(keyPath, { force: true });
+    rmSync(paths.manifestPath, { force: true });
     throw error;
+  }
+  if (pluginSnapshot.skipped.length) {
+    log("warn", "backup skipped invalid extension folders", { folders: pluginSnapshot.skipped });
   }
 
   let keyIncluded = false;
@@ -118,18 +143,6 @@ export async function createBackupBundle(): Promise<BackupBundleResult> {
     } else {
       log("error", "vault key backup failed", { error: message });
     }
-  }
-
-  rmSync(paths.filesDir, { recursive: true, force: true });
-  try {
-    copyTree(config.uploadDir, join(paths.filesDir, "uploads"));
-    copyTree(config.signatureDir, join(paths.filesDir, "signatures"));
-  } catch (error) {
-    rmSync(paths.filesDir, { recursive: true, force: true });
-    rmSync(backupPath, { force: true });
-    rmSync(keyPath, { force: true });
-    rmSync(paths.manifestPath, { force: true });
-    throw error;
   }
 
   let manifest: BackupManifest;
@@ -163,6 +176,36 @@ export async function createBackupBundle(): Promise<BackupBundleResult> {
 
   const bundle = await verifyBackupBundle(backupPath);
   const verification = recordBackupVerification(bundle.verification ?? verifyBackupFiles(backupPath));
+  let external: ExternalMirrorResult;
+  if (!config.backupExternalDir) {
+    external = { configured: false, ok: true, skipped: true, archive: null, pruned: 0, error: null, checked_at: Date.now() };
+  } else if (!verification.ok) {
+    external = {
+      configured: true,
+      ok: false,
+      skipped: false,
+      archive: null,
+      pruned: 0,
+      error: "Lokale Sicherung wurde nicht verifiziert; keine externe Kopie erstellt.",
+      checked_at: Date.now(),
+    };
+    log("error", "external backup skipped because local verification failed", { name, error: verification.error });
+  } else {
+    try {
+      external = await mirrorBackupBundle(backupPath, { assumeVerified: true });
+    } catch (error: any) {
+      external = {
+        configured: true,
+        ok: false,
+        skipped: false,
+        archive: null,
+        pruned: 0,
+        error: String(error?.message || error).slice(0, 400),
+        checked_at: Date.now(),
+      };
+      log("error", "external backup mirror failed", { name, error: external.error });
+    }
+  }
   return {
     name,
     path: backupPath,
@@ -170,7 +213,9 @@ export async function createBackupBundle(): Promise<BackupBundleResult> {
     manifestPath: paths.manifestPath,
     filesDir: paths.filesDir,
     fileCount: manifest.files.length,
+    plugins: pluginSnapshot.plugins,
     verification,
+    external,
   };
 }
 

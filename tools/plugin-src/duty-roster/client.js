@@ -231,13 +231,40 @@ export default function register(host) {
     if (entry.substitute_user_id) parts.push(`Aktuelle Vertretung: ${effective.name}`);
     return parts.join(" · ");
   };
+  const selectableUsers = (users) =>
+    (Array.isArray(users) ? users : []).filter(
+      (user) => user && user.id && String(user.role || "").toLowerCase() !== "teacher"
+    );
   const userOptionsHtml = (users) =>
-    users
+    selectableUsers(users)
       .map(
         (user) =>
           `<option value="${esc(user.id)}">${esc(user.display_name)} · ${esc(ROLE_LABELS[user.role] || user.role || "Mitglied")}</option>`
       )
       .join("");
+  const breakSuggestionsFor = (schedule) => {
+    const out = [];
+    const seen = new Set();
+    const add = (label, start, end) => {
+      const from = String(start || "");
+      const to = String(end || "");
+      if (!TIME_PATTERN.test(from) || !TIME_PATTERN.test(to) || to <= from) return;
+      const key = `${from}|${to}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      out.push({ label: String(label || "Pause"), start: from, end: to });
+    };
+    const periods = Array.isArray(schedule?.periods) ? schedule.periods : [];
+    for (const period of periods) {
+      if (period && period.break) add(period.label, period.start, period.end);
+    }
+    if (!out.length) {
+      for (const entry of Array.isArray(schedule?.breaks) ? schedule.breaks : []) {
+        if (entry) add(entry.label, entry.start, entry.end);
+      }
+    }
+    return out;
+  };
 
   host.registerNav({ label: "TEC-Dienstplan", icon: "calendar" });
   host.registerPage({
@@ -255,11 +282,22 @@ export default function register(host) {
         fetch("/api/refs", options),
       ]);
       const refs = await readJsonResponse(refsResponse, "Die Benutzerliste konnte nicht geladen werden.");
+      const cleanWindows = (value) =>
+        (Array.isArray(value) ? value : [])
+          .filter((entry) => entry && typeof entry === "object")
+          .map((entry) => ({
+            label: String(entry.label || ""),
+            start: String(entry.start || ""),
+            end: String(entry.end || ""),
+            break: Boolean(entry.break),
+          }));
       const refsSchedule = refs?.schedule && typeof refs.schedule === "object"
         ? {
             timezone: String(refs.schedule.timezone || ""),
             local_date: String(refs.schedule.local_date || ""),
             local_time: String(refs.schedule.local_time || ""),
+            periods: cleanWindows(refs.schedule.periods),
+            breaks: cleanWindows(refs.schedule.breaks),
             received_at: Date.now(),
           }
         : null;
@@ -299,6 +337,20 @@ export default function register(host) {
         })
         .join("");
       const usersOptions = userOptionsHtml(users);
+      const breakSuggestions = breakSuggestionsFor(data?.schedule);
+      const breakSuggestionsHtml = breakSuggestions.length
+        ? `<div class="field span-all" id="duty-break-suggestions">
+            <span class="faint tiny">Vorschlag Pausen laut Schulplan (Zeiten bleiben frei änderbar):</span>
+            <div class="row" style="gap:6px;flex-wrap:wrap;margin-top:5px">
+              ${breakSuggestions
+                .map(
+                  (entry) =>
+                    `<button class="btn btn--sm btn--ghost" type="button" data-duty-time-start="${esc(entry.start)}" data-duty-time-end="${esc(entry.end)}">${esc(entry.label)} · ${esc(entry.start)}–${esc(entry.end)}</button>`
+                )
+                .join("")}
+            </div>
+          </div>`
+        : "";
       const uniquePeople = new Set(
         weekEntries.map((entry) =>
           entry.substitute_user_id ? String(entry.substitute_user_id) : String(entry.user_id)
@@ -385,6 +437,7 @@ export default function register(host) {
                   <label for="duty-end">Ende</label>
                   <input class="input" id="duty-end" type="time" required />
                 </div>
+                ${breakSuggestionsHtml}
                 <div class="field">
                   <label for="duty-title">Bezeichnung <span class="faint tiny">(optional)</span></label>
                   <input class="input" id="duty-title" maxlength="${limits.max_title}" placeholder="z. B. Frühdienst, Pause" />
@@ -615,6 +668,14 @@ export default function register(host) {
         if (closestFromEvent(event, "#duty-substitute-entry")) syncSubstituteHint(true);
       };
       const onClick = async (event) => {
+        const timeChip = closestFromEvent(event, "[data-duty-time-start]");
+        if (timeChip) {
+          const startInput = page.querySelector("#duty-start");
+          const endInput = page.querySelector("#duty-end");
+          if (startInput) startInput.value = timeChip.getAttribute("data-duty-time-start") || "";
+          if (endInput) endInput.value = timeChip.getAttribute("data-duty-time-end") || "";
+          return;
+        }
         const refreshButton = closestFromEvent(event, "#duty-refresh");
         if (refreshButton) {
           ctx.refresh();

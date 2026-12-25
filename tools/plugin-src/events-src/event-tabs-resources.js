@@ -1,5 +1,5 @@
-import { badge, bytes, esc, fmtDate, fmtDateTime, icon, itemStatusBadge } from "../ui.js";
-import { MATERIAL_AREA_LABELS } from "../../../shared/domain.js";
+import { badge, bytes, esc, fmtDate, fmtDateTime, icon, itemStatusBadge } from "/js/ui.js";
+import { MATERIAL_AREA_LABELS } from "/shared/domain.js";
 import { euro, itemOptions, loanBadge } from "./event-shared.js";
 
 function renderTech(event, data, ctx, canManage) {

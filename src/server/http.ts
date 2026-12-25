@@ -14,7 +14,7 @@ export class HttpError extends Error {
   }
 }
 
-export const bad = (message: string, status = 400, code = "BAD_REQUEST") => new HttpError(status, message, code);
+export const bad = (message: string, status = 400, code = "BAD_REQUEST", details?: any) => new HttpError(status, message, code, details);
 
 export type Ctx = {
   req: Request;
@@ -38,6 +38,7 @@ type RouteDef = {
   handler: Handler;
   auth: boolean;
   permission?: string;
+  adminOnly?: boolean;
   label?: string;
   owner?: string;
 };
@@ -48,7 +49,7 @@ export function route(
   method: string,
   path: string,
   handler: Handler,
-  opts: { auth?: boolean; permission?: string; label?: string; owner?: string } = {}
+  opts: { auth?: boolean; permission?: string; adminOnly?: boolean; label?: string; owner?: string } = {}
 ) {
   const segments = path.split("/").filter(Boolean);
   routes.push({
@@ -57,6 +58,7 @@ export function route(
     handler,
     auth: opts.auth !== false,
     permission: opts.permission,
+    adminOnly: opts.adminOnly,
     label: opts.label,
     owner: opts.owner,
   });
@@ -105,7 +107,7 @@ export function matchRoute(method: string, pathname: string) {
 }
 
 export function listRoutes() {
-  return routes.map((r) => `${r.method} /${r.segments.join("/")}${r.permission ? ` [${r.permission}]` : ""}`);
+  return routes.map((r) => `${r.method} /${r.segments.join("/")}${r.adminOnly ? " [admin]" : r.permission ? ` [${r.permission}]` : ""}`);
 }
 
 /* ------------------------------------------------------------------ cookies */
@@ -174,6 +176,7 @@ const MIME: Record<string, string> = {
   ".woff2": "font/woff2",
   ".woff": "font/woff",
   ".txt": "text/plain; charset=utf-8",
+  ".md": "text/plain; charset=utf-8",
   ".webmanifest": "application/manifest+json",
   ".stl": "model/stl",
   ".obj": "text/plain; charset=utf-8",
@@ -187,6 +190,7 @@ export function mimeFor(path: string): string {
 
 export async function serveStatic(pathname: string): Promise<Response> {
   let rel = pathname.replace(/^\/+/, "");
+  // Version 2 of the interface uses the same app code with its own stylesheet.
   if (!rel || rel.endsWith("/")) rel = `${rel}index.html`;
   const safe = normalize(rel).replace(/^(\.\.[/\\])+/, "");
   if (safe.includes("..") || safe.startsWith(sep)) return new Response("Nicht gefunden", { status: 404 });
@@ -215,18 +219,145 @@ export async function serveStatic(pathname: string): Promise<Response> {
   });
 }
 
+/** Reject an upload early when the declared body size already exceeds a route limit. */
+export function requestBodyTooLarge(req: Request, maxBytes: number): boolean {
+  const raw = req.headers.get("content-length");
+  if (raw === null) return false;
+  const length = Number(raw);
+  return Number.isFinite(length) && length > maxBytes;
+}
+
 export async function parseForm(req: Request): Promise<{ fields: Record<string, any>; files: { field: string; file: File }[] }> {
   const form = await req.formData();
   const fields: Record<string, any> = {};
   const files: { field: string; file: File }[] = [];
   for (const [key, value] of form.entries()) {
-    if (value instanceof File) files.push({ field: key, file: value });
-    else fields[key] = value;
+    if (typeof value === "string") fields[key] = value;
+    else files.push({ field: key, file: value as File });
+  }
+  return { fields, files };
+}
+
+/** Parse a multipart form with a hard byte limit that also covers chunked uploads without Content-Length. */
+export async function parseFormLimited(
+  req: Request,
+  maxBytes: number,
+  tooLargeMessage = "Die Datei ist zu groß."
+): Promise<{ fields: Record<string, any>; files: { field: string; file: File }[] }> {
+  if (requestBodyTooLarge(req, maxBytes)) throw bad(tooLargeMessage, 413, "FILE_TOO_LARGE");
+  const contentType = req.headers.get("content-type") || "";
+  const reader = req.body?.getReader();
+  if (!reader) throw bad("Die Datei konnte nicht gelesen werden.", 400, "INVALID_UPLOAD");
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value?.byteLength) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw bad(tooLargeMessage, 413, "FILE_TOO_LARGE");
+      }
+      chunks.push(value);
+    }
+  } catch (err) {
+    if (err instanceof HttpError) throw err;
+    throw bad("Die Datei konnte nicht gelesen werden.", 400, "INVALID_UPLOAD");
+  }
+  let form: FormData;
+  try {
+    form = await new Response(Buffer.concat(chunks), { headers: { "content-type": contentType } }).formData();
+  } catch {
+    throw bad("Die Datei konnte nicht gelesen werden.", 400, "INVALID_UPLOAD");
+  }
+  const fields: Record<string, any> = {};
+  const files: { field: string; file: File }[] = [];
+  for (const [key, value] of form.entries()) {
+    if (typeof value === "string") fields[key] = value;
+    else files.push({ field: key, file: value as File });
   }
   return { fields, files };
 }
 
 /* --------------------------------------------------------------- file store */
+
+export function hasImageSignature(bytes: Uint8Array, ext: string): boolean {
+  const ascii = (start: number, end: number) => String.fromCharCode(...bytes.slice(start, end));
+  const u32be = (offset: number) => ((bytes[offset] << 24) | (bytes[offset + 1] << 16) | (bytes[offset + 2] << 8) | bytes[offset + 3]) >>> 0;
+  const u32le = (offset: number) => (bytes[offset] | (bytes[offset + 1] << 8) | (bytes[offset + 2] << 16) | (bytes[offset + 3] << 24)) >>> 0;
+  const u16be = (offset: number) => (bytes[offset] << 8) | bytes[offset + 1];
+  if (ext === "png") {
+    if (bytes.length < 33 || bytes[0] !== 0x89 || bytes[1] !== 0x50 || bytes[2] !== 0x4e || bytes[3] !== 0x47 ||
+      bytes[4] !== 0x0d || bytes[5] !== 0x0a || bytes[6] !== 0x1a || bytes[7] !== 0x0a) return false;
+    let offset = 8;
+    let sawHeader = false;
+    while (offset + 12 <= bytes.length) {
+      const length = u32be(offset);
+      const type = ascii(offset + 4, offset + 8);
+      const end = offset + 12 + length;
+      if (end > bytes.length) return false;
+      if (!sawHeader) {
+        if (type !== "IHDR" || length !== 13) return false;
+        const width = u32be(offset + 8);
+        const height = u32be(offset + 12);
+        if (!width || !height || width > 20000 || height > 20000) return false;
+        sawHeader = true;
+      }
+      if (type === "IEND") return sawHeader;
+      offset = end;
+    }
+    return false;
+  }
+  if (ext === "jpg" || ext === "jpeg") {
+    if (bytes.length < 32 || bytes[0] !== 0xff || bytes[1] !== 0xd8 || bytes[2] !== 0xff) return false;
+    if (bytes[bytes.length - 2] !== 0xff || bytes[bytes.length - 1] !== 0xd9) return false;
+    let offset = 2;
+    let sawFrame = false;
+    while (offset + 3 < bytes.length) {
+      if (bytes[offset] !== 0xff) return false;
+      let marker = bytes[offset + 1];
+      while (marker === 0xff) {
+        offset += 1;
+        marker = bytes[offset + 1];
+      }
+      if (marker === 0xd8 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
+        offset += 2;
+        continue;
+      }
+      if (marker === 0xd9) break;
+      if (offset + 4 > bytes.length) return false;
+      const length = u16be(offset + 2);
+      if (length < 2 || offset + 2 + length > bytes.length) return false;
+      if (marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker)) {
+        if (length < 7) return false;
+        const height = u16be(offset + 5);
+        const width = u16be(offset + 7);
+        if (!width || !height) return false;
+        sawFrame = true;
+        break;
+      }
+      offset += 2 + length;
+    }
+    return sawFrame && bytes[bytes.length - 2] === 0xff && bytes[bytes.length - 1] === 0xd9;
+  }
+  if (ext === "webp") {
+    if (bytes.length < 20 || ascii(0, 4) !== "RIFF" || ascii(8, 12) !== "WEBP") return false;
+    const riffSize = u32le(4);
+    if (riffSize < 12 || 8 + riffSize > bytes.length) return false;
+    const fourcc = ascii(12, 16);
+    const chunkSize = u32le(16);
+    if (!["VP8 ", "VP8L", "VP8X"].includes(fourcc)) return false;
+    if (chunkSize < 2 || 20 + chunkSize > 8 + riffSize) return false;
+    if (fourcc === "VP8X") return bytes.length >= 30 && chunkSize >= 10;
+    if (fourcc === "VP8L") return chunkSize >= 5 && bytes[20] === 0x2f;
+    if (bytes.length < 30 || chunkSize < 10) return false;
+    return bytes[23] === 0x9d && bytes[24] === 0x01 && bytes[25] === 0x2a &&
+      ((bytes[26] | (bytes[27] << 8)) & 0x3fff) > 0 && ((bytes[28] | (bytes[29] << 8)) & 0x3fff) > 0;
+  }
+  return false;
+}
 
 export function safeFileName(name: string): string {
   return String(name || "file")
@@ -273,9 +404,9 @@ export async function saveUpload(
 export async function serveStoredFile(rel: string): Promise<Response> {
   const safe = normalize(rel).replace(/\\/g, "/").replace(/^(\.\.[/\\])+/, "");
   if (safe.includes("..") || safe.startsWith(sep)) return new Response("Nicht gefunden", { status: 404 });
-  // Never serve the database, vault key, backups or logs. Only user uploads
-  // and signatures are valid file store entries.
-  if (!safe.startsWith("uploads/") && !safe.startsWith("signatures/"))
+  // Never serve the database, vault key, backups, logs or legacy signatures.
+  // Only user uploads are valid file store entries.
+  if (!safe.startsWith("uploads/"))
     return new Response("Nicht gefunden", { status: 404 });
   const filePath = resolve(config.dataDir, safe);
   if (!filePath.startsWith(config.dataDir + sep)) return new Response("Nicht gefunden", { status: 404 });
@@ -341,8 +472,8 @@ export function sameOrigin(req: Request): boolean {
   }
 }
 
-export function csvResponse(rows: Record<string, any>[], filename: string): Response {
-  const headers = rows.length ? Object.keys(rows[0]) : [];
+export function csvResponse(rows: Record<string, any>[], filename: string, columns?: string[]): Response {
+  const headers = columns?.length ? columns : rows.length ? Object.keys(rows[0]) : [];
   const escape = (v: any) => {
     const s = v === null || v === undefined ? "" : String(v);
     // A cell that starts with a formula marker would be executed by

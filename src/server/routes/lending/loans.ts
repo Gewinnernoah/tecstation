@@ -1,9 +1,23 @@
-import { audit, can, getSetting, nextCode, notify, now, q, requirePerm, uid } from "../../db";
+import { audit, can, getSetting, nextCode, notify, now, q, requirePerm, tx, uid } from "../../db";
 import { alternativeItems, findScheduleConflicts } from "../../conflicts";
 import { bad, GET, POST } from "../../http";
 import { changed } from "../../realtime";
 import { audienceAllows, checkAvailability, ensureTeacherActive, intParam, parseTs, refreshOverdueLoans, scheduleState } from "../../domain";
 import { loanDetail, findLoanConflicts, alternativeWindows, loanList } from "./shared";
+
+/** All booking conflicts for a loan window: event room/equipment reservations and other loans. */
+function findBookingConflicts(startsAt: number, dueAt: number, roomId: string | null, itemIds: string[], excludeLoanId: string | null) {
+  return [
+    ...findScheduleConflicts({
+      starts_at: startsAt,
+      ends_at: dueAt,
+      room_id: roomId,
+      item_ids: itemIds,
+      check_loans: false,
+    }),
+    ...findLoanConflicts(startsAt, dueAt, roomId, itemIds, excludeLoanId),
+  ];
+}
 
 GET(
   "/api/lending/loans",
@@ -88,7 +102,7 @@ GET(
       roomArgs.unshift(roomId);
     }
     roomSql += ` AND NOT EXISTS (SELECT 1 FROM loans l WHERE l.room_id = r.id AND l.status IN ('requested','approved','issued','overdue') AND l.starts_at < ? AND l.due_at > ?)
-      AND NOT EXISTS (SELECT 1 FROM events e WHERE e.room_id = r.id AND e.starts_at < ? AND e.ends_at > ?)
+      AND NOT EXISTS (SELECT 1 FROM events e WHERE e.room_id = r.id AND e.status != 'cancelled' AND e.starts_at < ? AND e.ends_at > ?)
       ORDER BY r.building, r.name LIMIT 5`;
     const alternativeRooms = q<any>(roomSql).all(...roomArgs);
     const alternative_windows = alternativeWindows({ starts_at: startsAt, due_at: dueAt, itemIds, roomId });
@@ -161,7 +175,75 @@ GET(
     if (!can(ctx.user, "lending.view_all") && loan.teacher_id !== ctx.user.id) {
       throw bad("Sie können nur Ihre eigenen Ausleihen ansehen.", 403, "FORBIDDEN");
     }
-    return ctx.json({ loan, school: getSetting("school"), schedule: scheduleState() });
+    const lending = getSetting("lending");
+    return ctx.json({
+      loan,
+      school: getSetting("school"),
+      schedule: scheduleState(),
+      signature_required: {
+        issue: Boolean(lending.require_signature_issue),
+        return: Boolean(lending.require_signature_return),
+      },
+    });
+  },
+  { permission: "lending.request" }
+);
+
+POST(
+  "/api/lending/loans/:id/extend",
+  async (ctx) => {
+    requirePerm(ctx.user, "lending.request");
+    const loan = q<any>("SELECT * FROM loans WHERE id = ?").get(ctx.params.id);
+    if (!loan) throw bad("Ausleihe nicht gefunden.", 404, "NOT_FOUND");
+    if (loan.teacher_id !== ctx.user.id) throw bad("Sie können nur eigene Ausleihen verlängern.", 403, "FORBIDDEN");
+    if (!["issued", "overdue"].includes(loan.status)) {
+      throw bad("Nur ausgegebene oder überfällige Ausleihen können verlängert werden.", 409, "INVALID_STATE");
+    }
+    const pendingReturn = q<any>(
+      "SELECT id FROM loan_items WHERE loan_id = ? AND returned = 0 AND return_requested_at IS NOT NULL LIMIT 1"
+    ).get(loan.id);
+    if (pendingReturn) {
+      throw bad("Solange eine Rückgabe gemeldet ist, kann die Ausleihe nicht verlängert werden.", 409, "RETURN_PENDING");
+    }
+    const body = await ctx.body();
+    let due: number;
+    if (body.due_at !== undefined && body.due_at !== null && body.due_at !== "") {
+      due = parseTs(body.due_at, NaN);
+      if (!Number.isFinite(due)) throw bad("Bitte eine gültige neue Rückgabe angeben.", 400, "INVALID_DUE");
+    } else if (body.minutes !== undefined && body.minutes !== null && body.minutes !== "") {
+      const minutes = Number(body.minutes);
+      if (!Number.isFinite(minutes) || minutes <= 0 || minutes > 31 * 24 * 60) {
+        throw bad("Die Verlängerung muss zwischen einer Minute und 31 Tagen liegen.", 400, "INVALID_DUE");
+      }
+      due = Math.max(now(), loan.due_at) + Math.round(minutes) * 60000;
+    } else {
+      throw bad("Bitte eine neue Rückgabe angeben.", 400, "INVALID_DUE");
+    }
+    const ts = now();
+    if (due <= loan.due_at) {
+      throw bad("Die neue Rückgabe muss nach der bisherigen Fälligkeit liegen.", 400, "INVALID_DUE");
+    }
+    if (due <= ts) throw bad("Die Rückgabe muss in der Zukunft liegen.", 400, "INVALID_DUE");
+    const itemIds = q<any>("SELECT item_id FROM loan_items WHERE loan_id = ? AND returned = 0")
+      .all(loan.id)
+      .map((row: any) => row.item_id);
+    if (!itemIds.length) throw bad("Für diese Ausleihe sind keine Geräte mehr offen.", 409, "INVALID_STATE");
+    const checkFrom = Math.max(ts, loan.due_at);
+    const availability = checkAvailability(itemIds, checkFrom, due, loan.id);
+    const conflicts = findBookingConflicts(checkFrom, due, loan.room_id || null, itemIds, loan.id);
+    const details = [
+      ...availability.conflicts.map((entry: any) => `${entry.name} (${entry.code})`),
+      ...conflicts.map((entry: any) => entry.detail || entry.title),
+    ].filter(Boolean);
+    if (details.length) {
+      throw bad(`Verlängerung nicht möglich: ${[...new Set(details)].join("; ")}`, 409, "DOUBLE_BOOKED");
+    }
+    q(
+      "UPDATE loans SET due_at = ?, status = 'issued', overdue_escalation = 0, last_overdue_notice_at = NULL, updated_at = ? WHERE id = ?"
+    ).run(due, ts, loan.id);
+    audit(ctx.user.id, "loan.extended", "loan", loan.id, { previous_due_at: loan.due_at, due_at: due }, ctx.ip);
+    changed("loans");
+    return ctx.json({ ok: true, loan: loanDetail(loan.id) });
   },
   { permission: "lending.request" }
 );
@@ -172,7 +254,7 @@ POST(
     requirePerm(ctx.user, "lending.request");
     const settings = getSetting("lending");
     const body = await ctx.body();
-    const itemIds: string[] = [...new Set((body.items || []).map((i: any) => (typeof i === "string" ? i : i.item_id)).filter(Boolean))];
+    const itemIds: string[] = [...new Set<string>((body.items || []).map((i: any) => (typeof i === "string" ? i : i?.item_id) || "").map(String).filter(Boolean))];
     if (!itemIds.length) throw bad("Bitte mindestens ein Gerät auswählen.", 400, "NO_ITEMS");
     const maxItems = Number(settings.max_items_per_request) || 12;
     if (itemIds.length > maxItems) throw bad(`Es können höchstens ${maxItems} Geräte pro Anfrage reserviert werden.`, 400, "TOO_MANY_ITEMS");
@@ -186,7 +268,8 @@ POST(
     const activeCount = q<any>(
       "SELECT count(*) AS c FROM loans WHERE teacher_id = ? AND status IN ('requested','approved','issued','overdue')"
     ).get(teacherId)?.c || 0;
-    if (activeCount >= (Number(settings.max_active_loans_per_teacher) || 15)) {
+    const maxOpenLoans = Number(settings.max_active_loans_per_teacher);
+    if (activeCount >= (Number.isFinite(maxOpenLoans) ? maxOpenLoans : 15)) {
       throw bad("Für diese Lehrkraft ist die maximale Zahl offener Ausleihen erreicht.", 409, "TOO_MANY_OPEN_LOANS");
     }
 
@@ -199,7 +282,8 @@ POST(
     const durationMinutes = intParam(body.duration_minutes, Number(settings.default_duration_minutes) || 90, 15, 60 * 24 * 30);
     const due = body.due_at ? parseTs(body.due_at) : start + durationMinutes * 60000;
     if (due <= start) throw bad("Die Rückgabe muss nach der Abholung liegen.", 400, "INVALID_WINDOW");
-    if (start > now() + (Number(settings.max_advance_days) || 30) * 86400000) {
+    const maxAdvanceDays = Number(settings.max_advance_days);
+    if (start > now() + (Number.isFinite(maxAdvanceDays) ? maxAdvanceDays : 30) * 86400000) {
       throw bad(`Reservierungen sind höchstens ${settings.max_advance_days} Tage im Voraus möglich.`, 400, "TOO_FAR_AHEAD");
     }
 
@@ -218,12 +302,13 @@ POST(
       );
     }
     const conflict = checkAvailability(itemIds, start, due);
-    if (!conflict.ok) {
-      throw bad(
-        `In diesem Zeitraum bereits reserviert: ${conflict.conflicts.map((c: any) => `${c.name} (${c.code})`).join(", ")}`,
-        409,
-        "DOUBLE_BOOKED"
-      );
+    const bookingConflicts = findBookingConflicts(start, due, roomId, itemIds, null);
+    if (!conflict.ok || bookingConflicts.length) {
+      const details = [
+        ...conflict.conflicts.map((c: any) => `${c.name} (${c.code})`),
+        ...bookingConflicts.map((c: any) => c.detail || c.title),
+      ];
+      throw bad(`In diesem Zeitraum bereits reserviert: ${[...new Set(details)].join("; ")}`, 409, "DOUBLE_BOOKED");
     }
 
     const autoApprove = can(ctx.user, "lending.approve") && body.auto_approve !== false;
@@ -231,28 +316,30 @@ POST(
     const id = uid();
     const ts = now();
     const status = needsApproval ? "requested" : "approved";
-    q(
-      `INSERT INTO loans (id, code, teacher_id, requested_by, approved_by, status, purpose, room_id, starts_at, due_at,
-        notes, overrides, created_at, updated_at)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,'[]',?,?)`
-    ).run(
-      id,
-      nextCode("L", 4),
-      teacherId,
-      ctx.user.id,
-      needsApproval ? null : ctx.user.id,
-      status,
-      String(body.purpose || "").trim() || null,
-      roomId,
-      start,
-      due,
-      String(body.notes || "").trim() || null,
-      ts,
-      ts
-    );
-    for (const itemId of itemIds) {
-      q("INSERT INTO loan_items (id, loan_id, item_id, returned) VALUES (?,?,?,0)").run(uid(), id, itemId);
-    }
+    tx(() => {
+      q(
+        `INSERT INTO loans (id, code, teacher_id, requested_by, approved_by, status, purpose, room_id, starts_at, due_at,
+          notes, overrides, created_at, updated_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,'[]',?,?)`
+      ).run(
+        id,
+        nextCode("L", 4),
+        teacherId,
+        ctx.user.id,
+        needsApproval ? null : ctx.user.id,
+        status,
+        String(body.purpose || "").trim() || null,
+        roomId,
+        start,
+        due,
+        String(body.notes || "").trim() || null,
+        ts,
+        ts
+      );
+      for (const itemId of itemIds) {
+        q("INSERT INTO loan_items (id, loan_id, item_id, returned) VALUES (?,?,?,0)").run(uid(), id, itemId);
+      }
+    });
 
     audit(ctx.user.id, "loan.requested", "loan", id, { items: itemIds, start, due, status }, ctx.ip);
     if (needsApproval) {
@@ -322,7 +409,18 @@ POST(
       );
     }
     const conflict = checkAvailability(itemIds, loan.starts_at, due, loan.id);
-    if (!conflict.ok) throw bad("Die Geräte sind in diesem Zeitraum nicht mehr verfügbar.", 409, "DOUBLE_BOOKED");
+    const bookingConflicts = findBookingConflicts(loan.starts_at, due, roomId, itemIds, loan.id);
+    if (!conflict.ok || bookingConflicts.length) {
+      const details = [
+        ...conflict.conflicts.map((c: any) => `${c.name} (${c.code})`),
+        ...bookingConflicts.map((c: any) => c.detail || c.title),
+      ];
+      throw bad(
+        `Die Geräte sind in diesem Zeitraum nicht mehr verfügbar: ${[...new Set(details)].join("; ")}`,
+        409,
+        "DOUBLE_BOOKED"
+      );
+    }
     q("UPDATE loans SET status = 'approved', approved_by = ?, due_at = ?, room_id = ?, updated_at = ? WHERE id = ?").run(
       ctx.user.id,
       due,

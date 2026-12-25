@@ -433,9 +433,9 @@ export default function register(host) {
     </div>`;
   };
 
-  host.registerNav({ label: "Heute im TEC", icon: "activity" });
-  host.registerPage({
-    title: "Heute im TEC",
+  host.registerNav({ label: "Tagesübersicht", icon: "activity" });
+  const overviewPage = {
+    title: "Tagesübersicht",
     refreshOn: [
       "plugin:today-overview",
       "plugin:duty-roster",
@@ -516,12 +516,13 @@ export default function register(host) {
       return `<div class="page" id="today-overview-page">
         <div class="page-head">
           <div class="page-head-main">
-            <div class="page-title">Heute im TEC</div>
+            <div class="page-title">Tagesübersicht</div>
             <div class="page-sub">Alles für heute auf einen Blick: Dienst, offene Übergaben, Nachweise mit Frist, Bestellungen und Checklisten aus allen Erweiterungen.</div>
           </div>
           <div class="page-actions">
             <span class="faint tiny">${esc(formatDateKey(vm.today))}</span>
             <a class="btn btn--soft" href="#/my-day">Mein Tag</a>
+            <a class="btn btn--soft" href="#/plugins/today-overview/display" target="_blank" rel="noopener">Auf eigenem Display öffnen</a>
             <button class="btn btn--soft" type="button" id="today-refresh">Aktualisieren</button>
           </div>
         </div>
@@ -570,5 +571,11 @@ export default function register(host) {
         page.removeEventListener("click", onClick);
       };
     },
+  };
+  host.registerPage(overviewPage);
+  host.registerPage({
+    ...overviewPage,
+    title: "Tagesübersicht (Display)",
+    path: "/plugins/today-overview/display",
   });
 }

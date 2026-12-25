@@ -356,40 +356,78 @@ export default function register(host) {
     KINDS.map(
       (kind) => `<option value="${esc(kind)}"${kind === selected ? " selected" : ""}>${esc(KIND_LABELS[kind])}</option>`
     ).join("");
-  const userOptionsHtml = (users, selectedId, fallbackRecord = null) => {
-    const selected = String(selectedId || "");
-    const exists = users.some((user) => user.id === selected);
-    let html = "";
-    if (selected && !exists) {
-      html += `<option value="${esc(selected)}" selected>${esc(fallbackRecord?.user_name || "Unbekannte Person")} (nicht in der Benutzerliste)</option>`;
+  const userCandidates = (users, fallbackRecord = null) => {
+    const candidates = users.map((user) => ({
+      id: user.id,
+      label: `${user.display_name} · ${roleLabel(user.role)}`,
+      sub: user.username ? `@${user.username}` : "",
+      search: `${user.display_name} ${user.username} ${roleLabel(user.role)}`,
+    }));
+    if (fallbackRecord?.user_id && !candidates.some((candidate) => candidate.id === fallbackRecord.user_id)) {
+      const label = `${fallbackRecord.user_name || "Unbekannte Person"} (nicht in der Benutzerliste)`;
+      candidates.unshift({
+        id: fallbackRecord.user_id,
+        label,
+        sub: "Gespeicherte Angabe",
+        search: `${fallbackRecord.user_name || ""} ${label}`,
+      });
     }
-    html += users
-      .map(
-        (user) =>
-          `<option value="${esc(user.id)}"${user.id === selected || (!selected && user.id === users[0]?.id) ? " selected" : ""}>${esc(user.display_name)} · ${esc(roleLabel(user.role))}</option>`
-      )
-      .join("");
-    return html;
+    return candidates;
   };
-  const itemOptionsHtml = (items, selectedId, fallbackRecord = null) => {
-    const selected = String(selectedId || "");
-    const active = items.filter((item) => !item.archived);
-    const exists = active.some((item) => item.id === selected);
-    let html = "";
-    if (selected && !exists) {
-      const live = items.find((item) => item.id === selected);
+  const itemCandidates = (items, fallbackRecord = null) => {
+    const candidates = items
+      .filter((item) => !item.archived)
+      .map((item) => ({
+        id: item.id,
+        label: itemLabel(item),
+        sub: item.category || "",
+        search: `${item.name} ${item.inv_no || ""} ${item.category || ""}`,
+      }));
+    if (fallbackRecord?.item_id && !candidates.some((candidate) => candidate.id === fallbackRecord.item_id)) {
+      const live = items.find((item) => item.id === fallbackRecord.item_id) || null;
       const label = live
         ? `${itemLabel(live)} (archiviert)`
-        : `${fallbackRecord?.item_name || "Unbekanntes Gerät"} (nicht im Inventar)`;
-      html += `<option value="${esc(selected)}" selected>${esc(label)}</option>`;
+        : `${fallbackRecord.item_name || "Unbekanntes Gerät"} (nicht im Inventar)`;
+      candidates.unshift({
+        id: fallbackRecord.item_id,
+        label,
+        sub: fallbackRecord.item_inv_no || "",
+        search: `${live?.name || fallbackRecord.item_name || ""} ${fallbackRecord.item_inv_no || ""} ${live?.category || fallbackRecord.item_category || ""} archiviert`,
+      });
     }
-    html += active
+    return candidates;
+  };
+  const selectedUserLabel = (users, userId, fallbackRecord = null) => {
+    const selected = String(userId || "");
+    if (!selected) return "";
+    const user = users.find((entry) => entry.id === selected) || null;
+    if (user) return `${user.display_name} · ${roleLabel(user.role)}`;
+    if (fallbackRecord?.user_id === selected) return `${fallbackRecord.user_name || "Unbekannte Person"} (nicht in der Benutzerliste)`;
+    return "";
+  };
+  const selectedItemLabel = (items, itemId, fallbackRecord = null) => {
+    const selected = String(itemId || "");
+    if (!selected) return "";
+    const item = items.find((entry) => entry.id === selected) || null;
+    if (item) return `${itemLabel(item)}${item.archived ? " (archiviert)" : ""}`;
+    if (fallbackRecord?.item_id === selected) return `${fallbackRecord.item_name || "Unbekanntes Gerät"} (nicht im Inventar)`;
+    return "";
+  };
+  const comboHtml = ({ hiddenId, inputId, candidates, selectedId = "", selectedLabel = "", placeholder, label }) => {
+    const listId = `${inputId}-list`;
+    const options = (candidates || [])
       .map(
-        (item) =>
-          `<option value="${esc(item.id)}"${item.id === selected || (!selected && item.id === active[0]?.id) ? " selected" : ""}>${esc(itemLabel(item))}</option>`
+        (candidate) => `<button type="button" class="combo-option" role="option" data-combo-option data-value="${esc(candidate.id)}" data-label="${esc(candidate.label)}" data-search="${esc(candidate.search || candidate.label)}" aria-selected="false" hidden>${esc(candidate.label)}${candidate.sub ? `<span class="combo-option-sub">${esc(candidate.sub)}</span>` : ""}</button>`
       )
       .join("");
-    return html;
+    return `<div class="combo" data-combo>
+      <input type="hidden" id="${esc(hiddenId)}" value="${esc(selectedId)}" data-combo-value data-selected-label="${esc(selectedLabel)}" />
+      <input class="input combo-input" id="${esc(inputId)}" type="text" value="${esc(selectedLabel)}" placeholder="${esc(placeholder)}" autocomplete="off" spellcheck="false" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="${esc(listId)}" aria-label="${esc(label)}" data-combo-search />
+      <div class="combo-list" id="${esc(listId)}" role="listbox" hidden>
+        ${options}
+        <div class="combo-empty" hidden>Keine Treffer vorhanden.</div>
+      </div>
+    </div>`;
   };
 
   const personKey = (record) => record.user_id || `name:${record.user_name}`;
@@ -470,7 +508,7 @@ export default function register(host) {
     return {
       title: `Nachweise ${name}`,
       body: `<div class="head">
-          <div><h1>Nachweisübersicht</h1><div class="school">Geräteführerscheine &amp; Einweisungen</div></div>
+          <div><h1>Nachweisübersicht</h1><div class="school">Nachweise</div></div>
           <div class="school" style="text-align:right"><b>${esc(name)}</b><br>Stand: ${esc(formatDateKey(vm.today))}</div>
         </div>
         <div class="meta">
@@ -506,7 +544,7 @@ export default function register(host) {
     return {
       title: "Nachweisübersicht",
       body: `<div class="head">
-          <div><h1>Nachweisübersicht</h1><div class="school">Geräteführerscheine &amp; Einweisungen</div></div>
+          <div><h1>Nachweisübersicht</h1><div class="school">Nachweise</div></div>
           <div class="school" style="text-align:right">Stand: ${esc(formatDateKey(vm.today))}<br>Filter: ${esc(filterLabel)}</div>
         </div>
         <p class="muted">${records.length} ${records.length === 1 ? "Nachweis" : "Nachweise"}${filter !== "all" ? ` · Status: ${esc(filterLabel)}` : ""}</p>
@@ -563,9 +601,9 @@ export default function register(host) {
       .join("");
   };
 
-  host.registerNav({ label: "Geräteführerscheine & Einweisungen", icon: "shield" });
+  host.registerNav({ label: "Nachweise", icon: "shield" });
   host.registerPage({
-    title: "Geräteführerscheine & Einweisungen",
+    title: "Nachweise",
     refreshOn: ["plugin:equipment-licenses", "users", "inventory"],
     async load(ctx) {
       const options = {
@@ -622,18 +660,8 @@ export default function register(host) {
       const tableHead = `<tr><th>Person</th><th>Gerät</th><th>Nachweis</th><th>Gültig bis</th><th>Status</th>${canManage ? "<th></th>" : ""}</tr>`;
 
       const quickCheckAvailable = users.length > 0 && activeItems.length > 0;
-      const quickUserOptions = users
-        .map(
-          (user, index) =>
-            `<option value="${esc(user.id)}"${index === 0 ? " selected" : ""}>${esc(user.display_name)} · ${esc(roleLabel(user.role))}</option>`
-        )
-        .join("");
-      const quickItemOptions = activeItems
-        .map(
-          (item, index) =>
-            `<option value="${esc(item.id)}"${index === 0 ? " selected" : ""}>${esc(itemLabel(item))}</option>`
-        )
-        .join("");
+      const quickUserId = quickCheckAvailable ? users[0].id : "";
+      const quickItemId = quickCheckAvailable ? activeItems[0].id : "";
       const quickCheckCard = `<div class="card" id="license-check-card">
         <div class="card-head"><h3>Schnellprüfung: Person und Gerät</h3><span class="grow"></span><span class="faint tiny">Prüft Geräteführerschein und Einweisung</span></div>
         <div class="card-body">
@@ -641,15 +669,31 @@ export default function register(host) {
             quickCheckAvailable
               ? `<div class="form-grid" style="margin-bottom:10px">
                   <div class="field">
-                    <label for="license-check-user">Person</label>
-                    <select class="select" id="license-check-user">${quickUserOptions}</select>
+                    <label for="license-check-user-search">Person</label>
+                    ${comboHtml({
+                      hiddenId: "license-check-user",
+                      inputId: "license-check-user-search",
+                      candidates: userCandidates(users),
+                      selectedId: quickUserId,
+                      selectedLabel: selectedUserLabel(users, quickUserId),
+                      placeholder: "Name eingeben und aus Treffern wählen…",
+                      label: "Person suchen",
+                    })}
                   </div>
                   <div class="field">
-                    <label for="license-check-item">Gerät</label>
-                    <select class="select" id="license-check-item">${quickItemOptions}</select>
+                    <label for="license-check-item-search">Gerät</label>
+                    ${comboHtml({
+                      hiddenId: "license-check-item",
+                      inputId: "license-check-item-search",
+                      candidates: itemCandidates(activeItems),
+                      selectedId: quickItemId,
+                      selectedLabel: selectedItemLabel(activeItems, quickItemId),
+                      placeholder: "Gerät suchen (Name, Inventarnr., Kategorie)…",
+                      label: "Gerät suchen",
+                    })}
                   </div>
                 </div>
-                <div id="license-check-result">${quickCheckHtml(vm, users[0].id, activeItems[0].id)}</div>`
+                <div id="license-check-result">${quickCheckHtml(vm, quickUserId, quickItemId)}</div>`
               : `<div class="note"><div>Für die Schnellprüfung werden mindestens ein aktives Gerät im Inventar und eine Person benötigt.</div></div>`
           }
         </div>
@@ -667,8 +711,8 @@ export default function register(host) {
           }
         : {
             kind: "license",
-            item_id: activeItems[0]?.id || "",
-            user_id: users[0]?.id || "",
+            item_id: "",
+            user_id: "",
             issued_on: today,
             valid_until: "",
             issuer: "",
@@ -676,7 +720,9 @@ export default function register(host) {
           };
       const formHasChoices = Boolean(editing) || (users.length > 0 && activeItems.length > 0);
       const formItem = items.find((item) => item.id === formDefaults.item_id) || null;
-      const formItemHint = itemHintText(formItem, editing);
+      const formItemHint = formDefaults.item_id
+        ? itemHintText(formItem, editing)
+        : "Bitte ein Gerät eingeben und aus den Treffern auswählen.";
       const formCard = !canManage
         ? ""
         : formHasChoices
@@ -699,13 +745,29 @@ export default function register(host) {
                     <input class="input" id="license-issued" type="date" value="${esc(formDefaults.issued_on)}" min="${MIN_DATE}" max="${MAX_DATE}" required />
                   </div>
                   <div class="field span-2">
-                    <label for="license-item">Gerät</label>
-                    <select class="select" id="license-item" required>${itemOptionsHtml(items, formDefaults.item_id, editing)}</select>
+                    <label for="license-item-search">Gerät</label>
+                    ${comboHtml({
+                      hiddenId: "license-item",
+                      inputId: "license-item-search",
+                      candidates: itemCandidates(items, editing),
+                      selectedId: formDefaults.item_id,
+                      selectedLabel: selectedItemLabel(items, formDefaults.item_id, editing),
+                      placeholder: "Gerät suchen (Name, Inventarnr., Kategorie)…",
+                      label: "Gerät suchen",
+                    })}
                     <div class="hint" id="license-item-hint">${esc(formItemHint)}</div>
                   </div>
                   <div class="field span-2">
-                    <label for="license-user">Person</label>
-                    <select class="select" id="license-user" required>${userOptionsHtml(users, formDefaults.user_id, editing)}</select>
+                    <label for="license-user-search">Person</label>
+                    ${comboHtml({
+                      hiddenId: "license-user",
+                      inputId: "license-user-search",
+                      candidates: userCandidates(users, editing),
+                      selectedId: formDefaults.user_id,
+                      selectedLabel: selectedUserLabel(users, formDefaults.user_id, editing),
+                      placeholder: "Name eingeben und aus Treffern wählen…",
+                      label: "Person suchen",
+                    })}
                   </div>
                   <div class="field">
                     <label for="license-valid-until">Gültig bis <span class="faint tiny">(optional)</span></label>
@@ -729,9 +791,19 @@ export default function register(host) {
           : `<div class="card" id="license-form-unavailable"><div class="card-body"><div class="note"><div>Zum Anlegen eines Nachweises werden mindestens ein aktives Gerät im Inventar und eine Person benötigt.</div></div></div></div>`;
 
       return `<div class="page" id="equipment-licenses-page">
+        <style>
+          #equipment-licenses-page .combo { position: relative; }
+          #equipment-licenses-page .combo-input { width: 100%; }
+          #equipment-licenses-page .combo-list { position: absolute; z-index: 40; left: 0; right: 0; top: calc(100% + 4px); max-height: 260px; overflow: auto; padding: 4px; background: var(--surface, #fff); border: 1px solid var(--border, #d0d7de); border-radius: 10px; box-shadow: 0 10px 28px rgba(15, 23, 42, 0.16); }
+          #equipment-licenses-page .combo-option { display: block; width: 100%; padding: 8px 10px; border: 0; border-radius: 8px; background: transparent; color: inherit; cursor: pointer; font: inherit; text-align: left; }
+          #equipment-licenses-page .combo-option:hover, #equipment-licenses-page .combo-option--active { background: var(--accent-soft, #eef2ff); }
+          #equipment-licenses-page .combo-option-sub { display: block; margin-top: 2px; color: var(--muted, #64748b); font-size: 11px; }
+          #equipment-licenses-page .combo-empty { padding: 8px 10px; color: var(--muted, #64748b); font-size: 12px; }
+          #equipment-licenses-page .combo-option[hidden], #equipment-licenses-page .combo-list[hidden], #equipment-licenses-page .combo-empty[hidden] { display: none !important; }
+        </style>
         <div class="page-head">
           <div class="page-head-main">
-            <div class="page-title">Geräteführerscheine &amp; Einweisungen</div>
+            <div class="page-title">Nachweise</div>
             <div class="page-sub">Nachweise für Geräte im Inventar: Wer ist eingewiesen, welcher Führerschein gilt, und welche Frist läuft bald ab?</div>
           </div>
           <div class="page-actions">
@@ -775,7 +847,7 @@ export default function register(host) {
           </div>
           ${
             !sortedRecords.length
-              ? `<div class="card-body card-body--flush"><div class="empty"><p class="faint">Noch keine Nachweise eingetragen.</p>${canManage ? `<p class="faint small">Legen Sie oben den ersten Geräteführerschein oder eine Einweisung an.</p>` : ""}</div></div>`
+              ? `<div class="card-body card-body--flush"><div class="empty"><p class="faint">Noch keine Nachweise eingetragen.</p>${canManage ? `<p class="faint small">Legen Sie oben den ersten Nachweis an.</p>` : ""}</div></div>`
               : !filteredRecords.length
                 ? `<div class="card-body card-body--flush"><div class="empty"><p class="faint">Keine Nachweise für diesen Filter.</p></div></div>`
                 : viewMode === "people"
@@ -808,6 +880,117 @@ export default function register(host) {
         const userId = String(page.querySelector("#license-check-user")?.value || "");
         const itemId = String(page.querySelector("#license-check-item")?.value || "");
         result.innerHTML = quickCheckHtml(vm, userId, itemId);
+      };
+      const refreshItemHint = () => {
+        const hint = page.querySelector("#license-item-hint");
+        if (!hint) return;
+        const selectedValue = String(page.querySelector("#license-item")?.value || "");
+        const selected = vm.itemsById.get(selectedValue) || null;
+        const editingRecord = editingId ? findRecord(editingId) : null;
+        hint.textContent = selectedValue
+          ? itemHintText(selected, editingRecord)
+          : "Bitte ein Gerät eingeben und aus den Treffern auswählen.";
+      };
+      const filterCombo = (combo, query) => {
+        if (!combo || typeof combo.querySelector !== "function") return;
+        const input = combo.querySelector("[data-combo-search]");
+        const list = combo.querySelector(".combo-list");
+        if (!input || !list) return;
+        const raw = String(query ?? "").trim().toLowerCase();
+        const options = [...list.querySelectorAll("[data-combo-option]")];
+        if (!raw) {
+          for (const option of options) {
+            option.hidden = true;
+            option.classList?.remove("combo-option--active");
+            option.setAttribute?.("aria-selected", "false");
+          }
+          list.hidden = true;
+          input.setAttribute("aria-expanded", "false");
+          return;
+        }
+        let matches = 0;
+        for (const option of options) {
+          const haystack = String(option.getAttribute("data-search") || option.getAttribute("data-label") || "").toLowerCase();
+          const matched = haystack.includes(raw);
+          option.hidden = !matched;
+          option.classList?.remove("combo-option--active");
+          option.setAttribute?.("aria-selected", "false");
+          if (matched) matches += 1;
+        }
+        const empty = list.querySelector(".combo-empty");
+        if (empty) empty.hidden = matches > 0;
+        list.hidden = false;
+        input.setAttribute("aria-expanded", "true");
+      };
+      const pickComboOption = (combo, option) => {
+        if (!combo || !option || typeof combo.querySelector !== "function") return;
+        const hidden = combo.querySelector("[data-combo-value]");
+        const input = combo.querySelector("[data-combo-search]");
+        const list = combo.querySelector(".combo-list");
+        if (!hidden || !input) return;
+        const label = String(option.getAttribute("data-label") || option.textContent || "").trim();
+        hidden.value = String(option.getAttribute("data-value") || "");
+        hidden.setAttribute("data-selected-label", label);
+        input.value = label;
+        input.setAttribute("aria-expanded", "false");
+        if (list) list.hidden = true;
+        if (hidden.id === "license-item") refreshItemHint();
+        if (hidden.id === "license-check-user" || hidden.id === "license-check-item") updateQuickCheck();
+        if (typeof input.focus === "function") input.focus();
+      };
+      const onComboInput = (event) => {
+        const input = closestFromEvent(event, "[data-combo-search]");
+        if (!input || typeof input.closest !== "function") return;
+        const combo = input.closest("[data-combo]");
+        if (!combo) return;
+        const hidden = combo.querySelector("[data-combo-value]");
+        const selectedLabel = hidden?.getAttribute("data-selected-label") || "";
+        if (hidden && input.value !== selectedLabel) {
+          hidden.value = "";
+          hidden.removeAttribute("data-selected-label");
+          if (hidden.id === "license-item") refreshItemHint();
+          if (hidden.id === "license-check-user" || hidden.id === "license-check-item") updateQuickCheck();
+        }
+        filterCombo(combo, input.value);
+      };
+      const onComboKeydown = (event) => {
+        const input = closestFromEvent(event, "[data-combo-search]");
+        if (!input || typeof input.closest !== "function") return;
+        const combo = input.closest("[data-combo]");
+        if (!combo) return;
+        const list = combo.querySelector(".combo-list");
+        if (!list) return;
+        if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+          let visible = [...list.querySelectorAll("[data-combo-option]")].filter((option) => !option.hidden);
+          if (!visible.length) {
+            filterCombo(combo, input.value);
+            visible = [...list.querySelectorAll("[data-combo-option]")].filter((option) => !option.hidden);
+          }
+          if (!visible.length) return;
+          event.preventDefault?.();
+          let index = visible.findIndex((option) => option.classList?.contains("combo-option--active"));
+          if (event.key === "ArrowDown") index = index < 0 ? 0 : (index + 1) % visible.length;
+          else index = index <= 0 ? visible.length - 1 : index - 1;
+          visible.forEach((option, optionIndex) => {
+            const active = optionIndex === index;
+            option.classList?.toggle("combo-option--active", active);
+            option.setAttribute?.("aria-selected", active ? "true" : "false");
+          });
+          if (typeof visible[index].scrollIntoView === "function") visible[index].scrollIntoView({ block: "nearest" });
+          return;
+        }
+        if (event.key === "Enter") {
+          const active = list.querySelector(".combo-option--active");
+          if (active && !active.hidden) {
+            event.preventDefault?.();
+            pickComboOption(combo, active);
+          }
+          return;
+        }
+        if (event.key === "Escape") {
+          list.hidden = true;
+          input.setAttribute("aria-expanded", "false");
+        }
       };
       const onSubmit = async (event) => {
         const form = event?.target;
@@ -920,17 +1103,23 @@ export default function register(host) {
           return;
         }
         const itemSelect = closestFromEvent(event, "#license-item");
-        if (itemSelect) {
-          const hint = page.querySelector("#license-item-hint");
-          if (hint) {
-            const selectedValue = String(page.querySelector("#license-item")?.value || "");
-            const selected = vm.itemsById.get(selectedValue) || null;
-            const editingRecord = editingId ? findRecord(editingId) : null;
-            hint.textContent = itemHintText(selected, editingRecord);
-          }
-        }
+        if (itemSelect) refreshItemHint();
       };
       const onClick = async (event) => {
+        const comboOption = closestFromEvent(event, "[data-combo-option]");
+        if (comboOption) {
+          const combo = typeof comboOption.closest === "function" ? comboOption.closest("[data-combo]") : null;
+          if (combo) {
+            pickComboOption(combo, comboOption);
+            return;
+          }
+        }
+        const clickedInsideCombo = Boolean(event?.target && typeof event.target.closest === "function" && event.target.closest("[data-combo]"));
+        if (!clickedInsideCombo && typeof page.querySelectorAll === "function") {
+          page.querySelectorAll(".combo-list").forEach((list) => {
+            list.hidden = true;
+          });
+        }
         const refreshButton = closestFromEvent(event, "#license-refresh");
         if (refreshButton) {
           ctx.refresh();
@@ -1033,6 +1222,8 @@ export default function register(host) {
       page.addEventListener("submit", onSubmit);
       page.addEventListener("change", onChange);
       page.addEventListener("click", onClick);
+      page.addEventListener("input", onComboInput);
+      page.addEventListener("keydown", onComboKeydown);
       let refreshRequested = false;
       const timer = setInterval(() => {
         if (refreshRequested) return;
@@ -1047,6 +1238,8 @@ export default function register(host) {
         page.removeEventListener("submit", onSubmit);
         page.removeEventListener("change", onChange);
         page.removeEventListener("click", onClick);
+        page.removeEventListener("input", onComboInput);
+        page.removeEventListener("keydown", onComboKeydown);
         if (editingResetTimer !== null) clearTimeout(editingResetTimer);
         editingResetTimer = setTimeout(() => {
           editingId = null;

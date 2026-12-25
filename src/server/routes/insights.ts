@@ -1,9 +1,11 @@
-import { can as canDo, dbStats, getSetting, now, q, requirePerm } from "../db";
+import { can as canDo, dbStats, getSetting, now, q, requireAdmin, requirePerm } from "../db";
 import { bad, GET, POST, DEL } from "../http";
 import { changed, hub } from "../realtime";
 import { config } from "../config";
 import { refreshOverdueLoans, scheduleState } from "../domain";
 import { roomNetworkState, scoreSample } from "../net";
+import { hiddenTicketNotificationsSql } from "../ticket-scope";
+import { maintenanceDueSummary } from "./maintenance";
 
 const startedAt = Date.now();
 
@@ -29,7 +31,7 @@ GET("/api/dashboard", async (ctx) => {
   const canViewInventory = canDo(ctx.user, "inventory.view");
   const canManageInventory = canDo(ctx.user, "inventory.manage");
   const canViewPrints = canDo(ctx.user, "prints.request") || canDo(ctx.user, "prints.manage");
-  const canDiagnose = canDo(ctx.user, "diagnostics.view");
+  const canDiagnose = ctx.user?.role === "admin";
   const ts = now();
   const todayStart = new Date(ts);
   todayStart.setHours(0, 0, 0, 0);
@@ -71,26 +73,31 @@ GET("/api/dashboard", async (ctx) => {
       ).get(...(canDo(ctx.user, "prints.manage") ? [] : [ctx.user.id]))?.c || 0
     : 0;
 
-  const viewAllTickets = canDo(ctx.user, "tickets.view_all");
+  const canViewTickets = canDo(ctx.user, "tickets.view");
+  const viewAllTickets = canViewTickets && canDo(ctx.user, "tickets.view_all");
   const ticketScope = viewAllTickets ? "1=1" : "(t.created_by = ? OR t.assigned_to = ?)";
   const ticketScopeArgs = viewAllTickets ? [] : [ctx.user.id, ctx.user.id];
-  const openTickets = q<any>(
-    `SELECT t.id, t.code, t.title, t.priority, t.status, t.created_at, t.assigned_to,
-            c.name AS category_name, c.icon AS category_icon, r.name AS room_name, u.display_name AS requester_name,
-            (SELECT count(*) FROM comments cm WHERE cm.entity_type='ticket' AND cm.entity_id=t.id) AS comment_count
-     FROM tickets t LEFT JOIN ticket_categories c ON c.key = t.category
-     LEFT JOIN rooms r ON r.id = t.room_id LEFT JOIN users u ON u.id = t.created_by
-     WHERE t.status IN ('open','in_progress','waiting') AND ${ticketScope}
-     ORDER BY CASE t.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'normal' THEN 2 ELSE 3 END, t.created_at DESC
-     LIMIT 8`
-  ).all(...ticketScopeArgs);
-  const ticketCounts = q<any>(
-    `SELECT status, count(*) AS c FROM tickets t WHERE ${ticketScope} GROUP BY status`
-  ).all(...ticketScopeArgs);
-  const urgentTickets = q<any>(
-    `SELECT count(*) AS c FROM tickets t WHERE t.status IN ('open','in_progress','waiting') AND t.priority = 'urgent' AND ${ticketScope}`
-  ).get(...ticketScopeArgs)?.c || 0;
-  const unassigned = canDo(ctx.user, "tickets.manage")
+  const openTickets = canViewTickets
+    ? q<any>(
+        `SELECT t.id, t.code, t.title, t.priority, t.status, t.created_at, t.assigned_to,
+                c.name AS category_name, c.icon AS category_icon, r.name AS room_name, u.display_name AS requester_name,
+                (SELECT count(*) FROM comments cm WHERE cm.entity_type='ticket' AND cm.entity_id=t.id) AS comment_count
+         FROM tickets t LEFT JOIN ticket_categories c ON c.key = t.category
+         LEFT JOIN rooms r ON r.id = t.room_id LEFT JOIN users u ON u.id = t.created_by
+         WHERE t.status IN ('open','in_progress','waiting') AND ${ticketScope}
+         ORDER BY CASE t.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'normal' THEN 2 ELSE 3 END, t.created_at DESC
+         LIMIT 8`
+      ).all(...ticketScopeArgs)
+    : [];
+  const ticketCounts = canViewTickets
+    ? q<any>(`SELECT status, count(*) AS c FROM tickets t WHERE ${ticketScope} GROUP BY status`).all(...ticketScopeArgs)
+    : [];
+  const urgentTickets = canViewTickets
+    ? q<any>(
+        `SELECT count(*) AS c FROM tickets t WHERE t.status IN ('open','in_progress','waiting') AND t.priority = 'urgent' AND ${ticketScope}`
+      ).get(...ticketScopeArgs)?.c || 0
+    : 0;
+  const unassigned = canViewTickets && canDo(ctx.user, "tickets.manage")
     ? q<any>("SELECT count(*) AS c FROM tickets WHERE status IN ('open','in_progress') AND assigned_to IS NULL").get()?.c || 0
     : 0;
 
@@ -127,11 +134,18 @@ GET("/api/dashboard", async (ctx) => {
     ? q<any>("SELECT count(*) AS c FROM repairs WHERE status IN ('open','in_repair')").get()?.c || 0
     : 0;
   const notifications = q<any>(
-    `SELECT * FROM (SELECT * FROM notifications WHERE read = 0 AND (user_id = ? OR (user_id IS NULL AND role IN (?, 'all'))) ORDER BY created_at DESC LIMIT 8) ORDER BY created_at DESC`
-  ).all(ctx.user.id, ctx.user.role);
+    `SELECT * FROM (
+       SELECT n.id, n.user_id, n.role, n.kind, n.title, n.body, n.level, n.link, n.created_at, n.dedupe_key,
+         CASE WHEN EXISTS (SELECT 1 FROM notification_reads nr WHERE nr.notification_id = n.id AND nr.user_id = ?) THEN 1 ELSE 0 END AS read
+       FROM notifications n WHERE (n.user_id = ? OR (n.user_id IS NULL AND n.role IN (?, 'all')))${hiddenTicketNotificationsSql(canDo(ctx.user, "tickets.view"))}
+         AND NOT EXISTS (SELECT 1 FROM notification_reads nr WHERE nr.notification_id = n.id AND nr.user_id = ?)
+       ORDER BY n.created_at DESC LIMIT 8
+     ) ORDER BY created_at DESC`
+  ).all(ctx.user.id, ctx.user.id, ctx.user.role, ctx.user.id);
   const unreadNotifications = q<any>(
-    "SELECT count(*) AS c FROM notifications WHERE read = 0 AND (user_id = ? OR (user_id IS NULL AND role IN (?, 'all')))"
-  ).get(ctx.user.id, ctx.user.role)?.c || 0;
+    `SELECT count(*) AS c FROM notifications n WHERE (n.user_id = ? OR (n.user_id IS NULL AND n.role IN (?, 'all')))${hiddenTicketNotificationsSql(canDo(ctx.user, "tickets.view"))}
+     AND NOT EXISTS (SELECT 1 FROM notification_reads nr WHERE nr.notification_id = n.id AND nr.user_id = ?)`
+  ).get(ctx.user.id, ctx.user.role, ctx.user.id)?.c || 0;
   const overdueRows = q<any>(
     `SELECT l.id, l.code, l.teacher_id, l.due_at, l.overdue_escalation, u.display_name AS teacher_name,
             r.name AS room_name,
@@ -158,6 +172,7 @@ GET("/api/dashboard", async (ctx) => {
     group.loans.push({ id: loan.id, code: loan.code, due_at: loan.due_at, item_names: loan.item_names, room_name: loan.room_name, overdue_escalation: loan.overdue_escalation });
   }
   const overdueWorklist = { total: overdueRows.length, groups: [...overdueGroupsMap.values()].sort((a, b) => a.oldest_due_at - b.oldest_due_at) };
+  const maintenance = canManageInventory ? maintenanceDueSummary(null, ts) : null;
 
   const stats = {
     active_loans: activeLoanCount,
@@ -174,6 +189,7 @@ GET("/api/dashboard", async (ctx) => {
     repairs_open: repairsOpen,
     overdue_loans: overdueRows.length,
     low_stock: lowConsumableCount + lowFilamentCount,
+    maintenance_due: maintenance?.due_count || 0,
     unread_notifications: unreadNotifications,
   };
 
@@ -194,6 +210,7 @@ GET("/api/dashboard", async (ctx) => {
     low_stock: { consumables: lowConsumables, filaments: lowFilaments },
     charging_due: charging,
     notifications,
+    maintenance,
     stats,
     overdue_worklist: overdueWorklist,
     system: {
@@ -234,7 +251,7 @@ function dayKeyToTsList(from: number, to: number) {
 }
 
 GET("/api/analytics", async (ctx) => {
-  requirePerm(ctx.user, "analytics.view");
+  requireAdmin(ctx.user);
   const ts = now();
   const rawTo = Number(ctx.query.get("to"));
   const to = Number.isFinite(rawTo) && rawTo > 0 ? rawTo : ts;
@@ -418,7 +435,7 @@ GET("/api/analytics", async (ctx) => {
     utilisation,
     school: getSetting("school"),
   });
-});
+}, { adminOnly: true });
 
 /* ------------------------------------------------------------------ insights */
 
@@ -432,7 +449,7 @@ type Insight = {
   metric?: string;
 };
 
-function buildInsights(): Insight[] {
+function buildInsights(viewer: any = null): Insight[] {
   const out: Insight[] = [];
   const ts = now();
   const since30 = ts - 30 * 86400000;
@@ -451,7 +468,9 @@ function buildInsights(): Insight[] {
     });
   }
 
-  const unassigned = q<any>("SELECT count(*) AS c FROM tickets WHERE status IN ('open','in_progress') AND assigned_to IS NULL").get()?.c || 0;
+  const unassigned = canDo(viewer, "tickets.view_all")
+    ? q<any>("SELECT count(*) AS c FROM tickets WHERE status IN ('open','in_progress') AND assigned_to IS NULL").get()?.c || 0
+    : 0;
   if (unassigned >= 3) {
     out.push({
       key: "unassigned-tickets",
@@ -553,10 +572,12 @@ function buildInsights(): Insight[] {
     });
   }
 
-  const hotspots = q<any>(
-    `SELECT r.id, r.name, count(t.id) AS tickets FROM tickets t JOIN rooms r ON r.id = t.room_id
-     WHERE t.created_at > ? AND r.archived = 0 GROUP BY r.id HAVING count(t.id) >= 3 ORDER BY tickets DESC LIMIT 5`
-  ).all(since30);
+  const hotspots = canDo(viewer, "tickets.view_all")
+    ? q<any>(
+        `SELECT r.id, r.name, count(t.id) AS tickets FROM tickets t JOIN rooms r ON r.id = t.room_id
+         WHERE t.created_at > ? AND r.archived = 0 GROUP BY r.id HAVING count(t.id) >= 3 ORDER BY tickets DESC LIMIT 5`
+      ).all(since30)
+    : [];
   if (hotspots.length) {
     out.push({
       key: "ticket-hotspots",
@@ -595,8 +616,7 @@ function buildInsights(): Insight[] {
       severity: "info",
       category: "Arbeitsablauf",
       title: `${overrides.breaks} Übergaben außerhalb der Pausen`,
-      detail: `Häufige Ausnahmen deuten darauf hin, dass das Abholfenster nicht zum Unterrichtsalltag passt. Erwägen Sie ein längeres Pausenfenster oder einen zweiten Übergabetermin unter Einstellungen → Stundenplan.`,
-      action: { label: "Stundenplan anpassen", link: "/admin/settings?tab=schedule" },
+      detail: `Häufige Ausnahmen deuten darauf hin, dass das Abholfenster nicht zum Unterrichtsalltag passt. Erwägen Sie ein längeres Pausenfenster oder einen zweiten Übergabetermin. Den Stundenplan ändern Sie auf dem Server per CLI: bun run schedule -- --help.`,
     });
   }
 
@@ -665,8 +685,9 @@ function insightActionAllowed(user: any, link: string): boolean {
   if (link.startsWith("/inventory/repairs") || link.includes("new=1") || link.includes("charge=1")) return canDo(user, "inventory.manage");
   if (link.startsWith("/inventory")) return canDo(user, "inventory.view");
   if (link.startsWith("/prints")) return canDo(user, "prints.request");
+  if (link.startsWith("/rooms")) return canDo(user, "members.view");
   if (link.startsWith("/monitoring")) return canDo(user, "monitoring.view");
-  if (link.startsWith("/analytics")) return canDo(user, "analytics.view");
+  if (link.startsWith("/analytics")) return user?.role === "admin";
   if (link.startsWith("/admin/settings")) return canDo(user, "settings.manage");
   if (link.startsWith("/lending")) return canDo(user, "lending.process");
   if (link.startsWith("/events")) return canDo(user, "events.view");
@@ -675,7 +696,7 @@ function insightActionAllowed(user: any, link: string): boolean {
 
 GET("/api/insights", async (ctx) => {
   requirePerm(ctx.user, "insights.view");
-  const insights = buildInsights().map((insight) =>
+  const insights = buildInsights(ctx.user).map((insight) =>
     insight.action && !insightActionAllowed(ctx.user, insight.action.link) ? { ...insight, action: undefined } : insight
   );
   return ctx.json({
@@ -699,21 +720,34 @@ function notificationVisible(row: any, user: any): boolean {
 
 GET("/api/notifications", async (ctx) => {
   const onlyUnread = ctx.query.get("unread") === "1";
+  const params: any[] = [ctx.user.id, ctx.user.id, ctx.user.role];
+  let unreadClause = "";
+  if (onlyUnread) {
+    unreadClause = "AND NOT EXISTS (SELECT 1 FROM notification_reads nr WHERE nr.notification_id = n.id AND nr.user_id = ?)";
+    params.push(ctx.user.id);
+  }
   const rows = q<any>(
-    `SELECT * FROM notifications WHERE (user_id = ? OR (user_id IS NULL AND role IN (?, 'all'))) ${onlyUnread ? "AND read = 0" : ""}
-     ORDER BY created_at DESC LIMIT 100`
-  ).all(ctx.user.id, ctx.user.role);
+    `SELECT n.id, n.user_id, n.role, n.kind, n.title, n.body, n.level, n.link, n.created_at, n.dedupe_key,
+       CASE WHEN EXISTS (SELECT 1 FROM notification_reads nr WHERE nr.notification_id = n.id AND nr.user_id = ?) THEN 1 ELSE 0 END AS read
+     FROM notifications n WHERE (n.user_id = ? OR (n.user_id IS NULL AND n.role IN (?, 'all')))${hiddenTicketNotificationsSql(canDo(ctx.user, "tickets.view"))} ${unreadClause}
+     ORDER BY n.created_at DESC LIMIT 100`
+  ).all(...params);
   return ctx.json({ notifications: rows, unread: rows.filter((n) => !n.read).length });
 });
 
 POST("/api/notifications/read", async (ctx) => {
   const b = await ctx.body();
   if (b.all) {
-    q("UPDATE notifications SET read = 1 WHERE user_id = ? OR (user_id IS NULL AND role IN (?, 'all'))").run(ctx.user.id, ctx.user.role);
+    q(
+      `INSERT OR IGNORE INTO notification_reads (notification_id, user_id, read_at)
+       SELECT id, ?, ? FROM notifications WHERE user_id = ? OR (user_id IS NULL AND role IN (?, 'all'))`
+    ).run(ctx.user.id, now(), ctx.user.id, ctx.user.role);
+    q("UPDATE notifications SET read = 1 WHERE user_id = ?").run(ctx.user.id);
   } else if (Array.isArray(b.ids) && b.ids.length) {
     for (const id of b.ids.slice(0, 200)) {
       const row = q<any>("SELECT user_id, role FROM notifications WHERE id = ?").get(id);
-      if (notificationVisible(row, ctx.user)) q("UPDATE notifications SET read = 1 WHERE id = ?").run(id);
+      if (notificationVisible(row, ctx.user))
+        q("INSERT OR IGNORE INTO notification_reads (notification_id, user_id, read_at) VALUES (?, ?, ?)").run(id, ctx.user.id, now());
     }
   }
   return ctx.json({ ok: true });
@@ -722,7 +756,8 @@ POST("/api/notifications/read", async (ctx) => {
 DEL("/api/notifications/:id", async (ctx) => {
   const row = q<any>("SELECT user_id, role FROM notifications WHERE id = ?").get(ctx.params.id);
   if (row && !notificationVisible(row, ctx.user)) throw bad("Benachrichtigung nicht gefunden.", 404);
-  if (row) q("DELETE FROM notifications WHERE id = ?").run(ctx.params.id);
+  if (row?.user_id === ctx.user.id) q("DELETE FROM notifications WHERE id = ?").run(ctx.params.id);
+  else if (row) q("INSERT OR IGNORE INTO notification_reads (notification_id, user_id, read_at) VALUES (?, ?, ?)").run(ctx.params.id, ctx.user.id, now());
   return ctx.json({ ok: true });
 });
 
@@ -732,17 +767,21 @@ GET("/api/search", async (ctx) => {
   const term = String(ctx.query.get("q") || "").trim();
   if (term.length < 2) return ctx.json({ results: [] });
   const like = `%${term.toLowerCase()}%`;
-  const items = canDo(ctx.user, "inventory.view")
+  const isTeacher = ctx.user?.role === "teacher";
+  const items = !isTeacher && canDo(ctx.user, "inventory.view")
     ? q<any>(
         "SELECT id, inv_no, name, category, status FROM items WHERE archived = 0 AND (lower(name) LIKE ? OR lower(inv_no) LIKE ? OR lower(coalesce(serial,'')) LIKE ? OR lower(coalesce(nfc_uid,'')) LIKE ?) LIMIT 6"
       ).all(like, like, like, like)
     : [];
-  const ticketViewAll = canDo(ctx.user, "tickets.view_all");
-  const tickets = q<any>(
-    `SELECT t.id, t.code, t.title, t.status, t.priority FROM tickets t
-     WHERE (lower(t.title) LIKE ? OR lower(t.code) LIKE ? OR lower(coalesce(t.description,'')) LIKE ?)
-       ${ticketViewAll ? "" : "AND (t.created_by = ? OR t.assigned_to = ?)"} LIMIT 6`
-  ).all(like, like, like, ...(ticketViewAll ? [] : [ctx.user.id, ctx.user.id]));
+  const canViewTickets = canDo(ctx.user, "tickets.view");
+  const ticketViewAll = canViewTickets && canDo(ctx.user, "tickets.view_all");
+  const tickets = canViewTickets
+    ? q<any>(
+        `SELECT t.id, t.code, t.title, t.status, t.priority FROM tickets t
+         WHERE (lower(t.title) LIKE ? OR lower(t.code) LIKE ? OR lower(coalesce(t.description,'')) LIKE ?)
+           ${ticketViewAll ? "" : "AND (t.created_by = ? OR t.assigned_to = ?)"} LIMIT 6`
+      ).all(like, like, like, ...(ticketViewAll ? [] : [ctx.user.id, ctx.user.id]))
+    : [];
   const loans = canDo(ctx.user, "lending.request")
     ? q<any>(
         `SELECT l.id, l.code, l.status, l.due_at, u.display_name AS teacher_name FROM loans l LEFT JOIN users u ON u.id = l.teacher_id
@@ -759,7 +798,7 @@ GET("/api/search", async (ctx) => {
   const kb = q<any>(
     "SELECT id, title, slug, category FROM knowledge_articles WHERE published = 1 AND (lower(title) LIKE ? OR lower(tags) LIKE ? OR lower(body) LIKE ?) LIMIT 6"
   ).all(like, like, like);
-  const rooms = canDo(ctx.user, "monitoring.view")
+  const rooms = canDo(ctx.user, "members.view")
     ? q<any>("SELECT id, name, building FROM rooms WHERE archived = 0 AND (lower(name) LIKE ? OR lower(coalesce(building,'')) LIKE ?) LIMIT 6").all(like, like)
     : [];
   const tasks = canDo(ctx.user, "tasks.view")
@@ -784,7 +823,9 @@ GET("/api/refs", async (ctx) => {
     school: getSetting("school"),
     branding: getSetting("branding"),
     schedule: { ...scheduleState(), lesson_presets: schedule.lesson_presets },
-    rooms: q<any>("SELECT id, name, building, floor, requires_adapter, status, plan_x, plan_y FROM rooms WHERE archived = 0 ORDER BY building, name").all(),
+    rooms: q<any>("SELECT id, name, number, building, floor, requires_adapter, status, plan_x, plan_y FROM rooms WHERE archived = 0 ORDER BY building, name")
+      .all()
+      .map((room: any) => (canDo(ctx.user, "members.view") ? room : { ...room, plan_x: null, plan_y: null })),
     storages: q<any>("SELECT * FROM storages ORDER BY building, room, cabinet, shelf").all().map((s: any) => ({
       ...s,
       label: [s.building, s.room, s.cabinet, s.shelf].filter(Boolean).join(" · "),
@@ -812,17 +853,23 @@ GET("/api/badges", async (ctx) => {
     loans_pending: canProcess ? q<any>("SELECT count(*) AS c FROM loans WHERE status = 'requested'").get()?.c || 0 : 0,
     pickups: canProcess ? q<any>("SELECT count(*) AS c FROM loans WHERE status = 'approved' AND starts_at <= ?").get(now() + 2 * 3600000)?.c || 0 : 0,
     overdue: q<any>(`SELECT count(*) AS c FROM loans WHERE status = 'overdue' ${canSeeAll ? "" : "AND teacher_id = ?"}`).get(...(canSeeAll ? [] : [ctx.user.id]))?.c || 0,
-    tickets_open: q<any>(
-      `SELECT count(*) AS c FROM tickets WHERE status IN ('open','in_progress','waiting') ${canDo(ctx.user, "tickets.view_all") ? "" : "AND (created_by = ? OR assigned_to = ?)"}`
-    ).get(...(canDo(ctx.user, "tickets.view_all") ? [] : [ctx.user.id, ctx.user.id]))?.c || 0,
-    tickets_assigned: q<any>("SELECT count(*) AS c FROM tickets WHERE assigned_to = ? AND status IN ('open','in_progress','waiting')").get(ctx.user.id)?.c || 0,
-    tickets_unassigned: canDo(ctx.user, "tickets.manage") ? q<any>("SELECT count(*) AS c FROM tickets WHERE assigned_to IS NULL AND status IN ('open','in_progress')").get()?.c || 0 : 0,
+    tickets_open: canDo(ctx.user, "tickets.view")
+      ? q<any>(
+          `SELECT count(*) AS c FROM tickets WHERE status IN ('open','in_progress','waiting') ${canDo(ctx.user, "tickets.view_all") ? "" : "AND (created_by = ? OR assigned_to = ?)"}`
+        ).get(...(canDo(ctx.user, "tickets.view_all") ? [] : [ctx.user.id, ctx.user.id]))?.c || 0
+      : 0,
+    tickets_assigned: canDo(ctx.user, "tickets.view")
+      ? q<any>("SELECT count(*) AS c FROM tickets WHERE assigned_to = ? AND status IN ('open','in_progress','waiting')").get(ctx.user.id)?.c || 0
+      : 0,
+    tickets_unassigned: canDo(ctx.user, "tickets.view") && canDo(ctx.user, "tickets.manage") ? q<any>("SELECT count(*) AS c FROM tickets WHERE assigned_to IS NULL AND status IN ('open','in_progress')").get()?.c || 0 : 0,
     prints_queue: q<any>(
       `SELECT count(*) AS c FROM print_jobs WHERE status IN ('queued','approved','printing') ${canDo(ctx.user, "prints.manage") ? "" : "AND teacher_id = ?"}`
     ).get(...(canDo(ctx.user, "prints.manage") ? [] : [ctx.user.id]))?.c || 0,
-    notifications: q<any>("SELECT count(*) AS c FROM notifications WHERE read = 0 AND (user_id = ? OR (user_id IS NULL AND role IN (?, 'all')))").get(ctx.user.id, ctx.user.role)?.c || 0,
-    insights: canDo(ctx.user, "insights.view") ? buildInsights().filter((i) => i.severity === "critical" || i.severity === "warning").length : 0,
-    my_tasks: q<any>("SELECT count(*) AS c FROM tasks WHERE assignee_id = ? AND status != 'done' AND archived = 0").get(ctx.user.id)?.c || 0,
+    notifications: q<any>(`SELECT count(*) AS c FROM notifications n WHERE read = 0 AND (n.user_id = ? OR (n.user_id IS NULL AND n.role IN (?, 'all')))${hiddenTicketNotificationsSql(canDo(ctx.user, "tickets.view"))}`).get(ctx.user.id, ctx.user.role)?.c || 0,
+    insights: canDo(ctx.user, "insights.view") ? buildInsights(ctx.user).filter((i) => i.severity === "critical" || i.severity === "warning").length : 0,
+    my_tasks: canDo(ctx.user, "tasks.view")
+      ? q<any>("SELECT count(*) AS c FROM tasks WHERE assignee_id = ? AND status != 'done' AND archived = 0").get(ctx.user.id)?.c || 0
+      : 0,
   });
 });
 

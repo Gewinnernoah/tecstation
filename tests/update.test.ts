@@ -87,7 +87,7 @@ afterAll(() => {
     }
   }
   for (const dir of tempDirs) cleanupDir(dir);
-});
+}, 60_000);
 
 function baseEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
   return {
@@ -173,7 +173,10 @@ function createFixture(root: string, version: string, options: { badHealth?: boo
       2,
     )}\n`,
   );
-  cpSync(join(realRoot, "bun.lock"), join(root, "bun.lock"));
+  // Keep the fixture lockfile production-only so update runs stay small and offline-friendly.
+  const fixtureLock = (Bun as any).JSONC.parse(readFileSync(join(realRoot, "bun.lock"), "utf8"));
+  if (fixtureLock.workspaces?.[""]) delete fixtureLock.workspaces[""].devDependencies;
+  writeFileSync(join(root, "bun.lock"), `${JSON.stringify(fixtureLock, null, 2)}\n`);
   cpSync(join(realRoot, "src", "server", "update-format.ts"), join(root, "src", "server", "update-format.ts"));
   cpSync(join(realRoot, "tools", "update.ts"), join(root, "tools", "update.ts"));
   cpSync(join(realRoot, "tools", "service.ts"), join(root, "tools", "service.ts"));
@@ -704,7 +707,7 @@ describe("GitHub source installation", () => {
       hostname: "127.0.0.1",
       port: 0,
       fetch: (request) =>
-        new URL(request.url).pathname === "/main.tar.gz" ? new Response(archive) : new Response("not found", { status: 404 }),
+        new URL(request.url).pathname === "/main.tar.gz" ? new Response(archive as any) : new Response("not found", { status: 404 }),
     });
     servers.push(server);
     const archiveUrl = `http://127.0.0.1:${server.port}/main.tar.gz`;
@@ -740,7 +743,7 @@ describe("GitHub source installation", () => {
     const incompleteServer = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
-      fetch: () => new Response(incomplete),
+      fetch: () => new Response(incomplete as any),
     });
     servers.push(incompleteServer);
     await expect(

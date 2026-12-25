@@ -9,6 +9,97 @@ var FILTERS = [
   { key: "returned", label: "Zurückgegeben", status: "returned" },
   { key: "all", label: "Alle", status: "" }
 ];
+function localDateTimeInput(ts) {
+  const date = new Date(ts);
+  const pad = (value) => String(value).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+function openExtendModal(loan, ctx) {
+  const base = Math.max(Date.now(), Number(loan.due_at) || Date.now());
+  openModal({
+    title: "Ausleihe verlängern",
+    size: "narrow",
+    body: `<p class="small muted">Bisher fällig: <b>${esc(fmtDateTime(loan.due_at))}</b>. Die Verlängerung ist nur möglich, wenn alle Geräte im neuen Zeitraum frei sind.</p>
+      <div class="field mt-2"><label for="extend-due">Neue Rückgabe</label><input class="input" type="datetime-local" id="extend-due" value="${localDateTimeInput(base + 86400000)}" /></div>`,
+    footer: `<button class="btn" data-close>Abbrechen</button><button class="btn btn--primary" id="extend-confirm">${icon("check", 14)} Verlängern</button>`,
+    onMount: (modal, close) => {
+      modal.querySelector("#extend-confirm").addEventListener("click", async () => {
+        const value = modal.querySelector("#extend-due").value;
+        const due = value ? new Date(value).getTime() : NaN;
+        if (!Number.isFinite(due)) {
+          toast("Bitte eine gültige neue Rückgabe angeben.", "warn");
+          return;
+        }
+        try {
+          await api.post(`/api/lending/loans/${loan.id}/extend`, { due_at: due });
+          toast("Ausleihe verlängert");
+          close();
+          ctx.refresh();
+        } catch (err) {
+          toast(err.message, "error");
+        }
+      });
+    }
+  });
+}
+
+function openReturnRequestModal(loan, loanItemId, ctx) {
+  const item = (loan.items || []).find((entry) => entry.loan_item_id === loanItemId);
+  if (!item) return;
+  openModal({
+    title: "Gerät als zurückgegeben melden",
+    size: "narrow",
+    body: `<p class="small">Sie melden <b>${esc(item.name)}</b> als zurückgegeben. Das Ausleihteam bestätigt die Rückgabe und den Zustand.</p>
+      <div class="field mt-2"><label for="return-request-note">Hinweis (optional)</label><textarea class="textarea" id="return-request-note" maxlength="500" placeholder="z. B. im Fachraum abgegeben, Zubehör vollständig"></textarea></div>`,
+    footer: `<button class="btn" data-close>Abbrechen</button><button class="btn btn--primary" id="return-request-submit">${icon("refresh", 14)} Rückgabe melden</button>`,
+    onMount: (modal, close) => {
+      modal.querySelector("#return-request-submit").addEventListener("click", async () => {
+        try {
+          await api.post(`/api/lending/loans/${loan.id}/items/${loanItemId}/return-request`, {
+            note: modal.querySelector("#return-request-note").value.trim() || undefined
+          });
+          toast("Rückgabe gemeldet – das Team bestätigt sie");
+          close();
+          ctx.refresh();
+        } catch (err) {
+          toast(err.message, "error");
+        }
+      });
+    }
+  });
+}
+
+function openConfirmReturnModal(loan, loanItemId, ctx) {
+  const item = (loan.items || []).find((entry) => entry.loan_item_id === loanItemId);
+  if (!item) return;
+  openModal({
+    title: "Rückgabe bestätigen",
+    size: "narrow",
+    body: `<p class="small"><b>${esc(item.name)}</b> · Ausleihe ${esc(loan.code)}${item.return_request_note ? `<br /><span class="faint">Hinweis der Lehrkraft: ${esc(item.return_request_note)}</span>` : ""}</p>
+      <div class="field mt-2"><label for="confirm-return-condition">Zustand bei Rückgabe</label>
+        <select class="select" id="confirm-return-condition"><option value="good">Gut</option><option value="used">Verwendet</option><option value="worn">Abgenutzt</option><option value="damaged">Beschädigt</option></select></div>
+      <div class="field mt-2"><label for="confirm-return-note">Notiz (optional)</label><textarea class="textarea" id="confirm-return-note" maxlength="500" placeholder="Notiz zu Zustand oder Zubehör"></textarea></div>
+      <div class="note mt-2">${icon("info", 15)}<div>Bei <b>beschädigt</b> entsteht automatisch eine Reparaturaufnahme.</div></div>`,
+    footer: `<button class="btn" data-close>Abbrechen</button><button class="btn btn--primary" id="confirm-return-submit">${icon("check", 14)} Rückgabe bestätigen</button>`,
+    onMount: (modal, close) => {
+      modal.querySelector("#confirm-return-submit").addEventListener("click", async () => {
+        try {
+          await api.post(`/api/lending/loans/${loan.id}/items/${loanItemId}/return-confirm`, {
+            condition_in: modal.querySelector("#confirm-return-condition").value,
+            note: modal.querySelector("#confirm-return-note").value.trim() || undefined
+          });
+          toast("Rückgabe bestätigt");
+          close();
+          ctx.refresh();
+        } catch (err) {
+          toast(err.message, "error");
+        }
+      });
+    }
+  });
+}
+
 function listRow(loan, staff) {
   const overdue = loan.status === "overdue" || loan.status === "issued" && loan.due_at < Date.now();
   return `<tr class="is-clickable" data-href="#/loans/${esc(loan.id)}">
@@ -42,7 +133,7 @@ page("/loans", {
       ${pageHeader({
       title: staff ? "Alle Ausleihen" : "Meine Ausleihen",
       sub: "Reservierungen, Übergaben und Rückgaben – mit Unterschriften und Zuordnung zum Personal.",
-      actions: `${ctx.has("inventory.view") ? `<a class="btn" href="#/calendar">${icon("calendar", 16)} Kalender</a><a class="btn btn--primary" href="#/reserve">${icon("plus", 16)} Reservieren</a>` : ""}`
+      actions: `${ctx.has("inventory.view") ? `<a class="btn" href="#/calendar">${icon("calendar", 16)} Kalender</a>${ctx.user?.role !== "teacher" ? `<a class="btn btn--primary" href="#/reserve">${icon("plus", 16)} Reservieren</a>` : ""}` : ""}`
     })}
       <div class="toolbar">
         <div class="tabs" style="margin:0;border:0;padding:0">
@@ -56,7 +147,7 @@ page("/loans", {
         <div class="card-body card-body--flush">
           ${loans.length ? `<div class="table-wrap"><table class="table">
               <thead><tr><th>Ausleihe</th>${staff ? "<th>Lehrkraft</th>" : ""}<th>Geräte</th><th>Fällig</th><th>Raum</th><th>Status</th><th></th></tr></thead>
-              <tbody>${loans.map((loan) => listRow(loan, staff)).join("")}</tbody></table></div>` : emptyState({ iconName: "box", title: "Keine Ausleihen in dieser Ansicht", text: "Reservieren Sie Geräte; sie erscheinen hier mit Genehmigungs- und Rückgabestatus.", action: ctx.has("inventory.view") ? `<a class="btn btn--soft btn--sm" href="#/reserve">Gerät reservieren</a>` : "" })}
+              <tbody>${loans.map((loan) => listRow(loan, staff)).join("")}</tbody></table></div>` : emptyState({ iconName: "box", title: "Keine Ausleihen in dieser Ansicht", text: ctx.user?.role === "teacher" ? "Ihre Ausleihen erscheinen hier mit Genehmigungs- und Rückgabestatus." : "Reservieren Sie Geräte; sie erscheinen hier mit Genehmigungs- und Rückgabestatus.", action: ctx.has("inventory.view") && ctx.user?.role !== "teacher" ? `<a class="btn btn--soft btn--sm" href="#/reserve">Gerät reservieren</a>` : "" })}
         </div>
       </div>
     </div>`;
@@ -75,12 +166,16 @@ page("/loans/:id", {
     const loan = data.loan;
     const canProcess = ctx.has("lending.process");
     const canApprove = ctx.has("lending.approve");
-    const canViewInventory = ctx.has("inventory.view");
+    const canViewInventory = ctx.has("inventory.view") && ctx.user?.role !== "teacher";
     const open = ["requested", "approved"].includes(loan.status);
     const out = ["issued", "overdue"].includes(loan.status);
+    const isOwner = loan.teacher_id === ctx.user.id;
+    const canConfirmReturn = ctx.has("lending.return");
+    const hasPendingReturn = (loan.items || []).some((item) => !item.returned && item.return_requested_at && !item.return_confirmed_at);
     const actions = `
       <a class="btn" href="#/loans">${icon("arrow-left", 15)} Ausleihen</a>
-      ${loan.signature_issue ? `<button class="btn btn--soft" id="print-receipt">${icon("printer", 15)} Beleg</button>` : ""}
+      ${loan.issued_at ? `<button class="btn btn--soft" id="print-receipt">${icon("printer", 15)} Beleg</button>` : ""}
+      ${isOwner && out ? `<button class="btn btn--soft" id="extend-loan" ${hasPendingReturn ? `disabled title="Solange eine Rückgabe gemeldet ist, ist keine Verlängerung möglich."` : ""}>${icon("clock", 15)} Verlängern</button>` : ""}
       ${open && (loan.teacher_id === ctx.user.id || ctx.has("lending.view_all")) ? `<button class="btn btn--soft" id="cancel-loan">${icon("x", 15)} Abbrechen</button>` : ""}
       ${loan.status === "requested" && canApprove ? `<button class="btn btn--soft" id="reject-loan">Ablehnen</button><button class="btn btn--primary" id="approve-loan">${icon("check", 15)} Genehmigen</button>` : ""}
       ${loan.status === "approved" && canProcess ? `<button class="btn btn--primary" id="issue-loan">${icon("fingerprint", 15)} Ausgeben</button>` : ""}
@@ -107,19 +202,38 @@ page("/loans/:id", {
           <div class="card-head">${icon("box", 17)}<h3>Geräte</h3><span class="grow"></span>${loanStatusBadge(loan.status)}</div>
           <div class="card-body card--flush" style="padding:0">
             <div class="table-wrap"><table class="table">
-              <thead><tr><th>Gerät</th><th>Inventarnr.</th><th>Lagerort</th><th>Zustand bei Ausgabe</th><th>Zustand bei Rückgabe</th><th>Fotos</th><th>Status</th></tr></thead>
+              <thead><tr><th>Gerät</th><th>Inventarnr.</th><th>Lagerort</th><th>Zustand bei Ausgabe</th><th>Zustand bei Rückgabe</th><th>Fotos</th><th>Status</th><th>Aktion</th></tr></thead>
               <tbody>${loan.items.map((item) => {
                 const photos = [
                   ...(item.condition_photos_out || []).map((photo) => ({ photo, label: "Ausgabe" })),
                   ...(item.condition_photos_in || []).map((photo) => ({ photo, label: "Rückgabe" }))
                 ];
+                const pending = !item.returned && item.return_requested_at && !item.return_confirmed_at;
+                const statusHtml = item.returned
+                  ? `${badge("Zurückgegeben", "ok")}${item.return_confirmed_at ? `<div class="cell-sub">Bestätigt ${esc(fmtDateTime(item.return_confirmed_at))}${item.return_confirmed_by_name ? ` · ${esc(item.return_confirmed_by_name)}` : ""}</div>` : ""}`
+                  : pending
+                    ? `${badge("Wartet auf Bestätigung", "warn")}<div class="cell-sub">Gemeldet ${esc(fmtDateTime(item.return_requested_at))}${item.return_requested_by_name ? ` · ${esc(item.return_requested_by_name)}` : ""}</div>${item.return_request_note ? `<div class="cell-sub">${esc(item.return_request_note)}</div>` : ""}`
+                    : itemStatusBadge(item.status);
+                const buttons = [];
+                if (!item.returned && out) {
+                  if (isOwner && !item.return_requested_at) {
+                    buttons.push(`<button class="btn btn--sm btn--soft" type="button" data-request-return="${esc(item.loan_item_id)}">${icon("refresh", 13)} Als zurückgegeben melden</button>`);
+                  }
+                  if (canConfirmReturn && pending) {
+                    buttons.push(`<button class="btn btn--sm btn--primary" type="button" data-confirm-return="${esc(item.loan_item_id)}">${icon("check", 13)} Rückgabe bestätigen</button>`);
+                  }
+                }
+                const actionHtml = buttons.length
+                  ? `<div class="row" style="gap:6px;flex-wrap:wrap">${buttons.join("")}</div>`
+                  : `<span class="faint tiny">—</span>`;
                 return `<tr><td>${canViewInventory ? `<a class="table-link" href="#/inventory/${esc(item.id)}">${esc(item.name)}</a>` : esc(item.name)}</td>
                     <td class="mono cell-sub">${esc(item.inv_no)}</td>
                     <td class="cell-sub">${esc(item.storage_label || "—")}</td>
                     <td>${item.condition_out ? conditionBadge(item.condition_out) : `<span class="faint tiny">—</span>`}</td>
                     <td>${item.condition_in ? conditionBadge(item.condition_in) : `<span class="faint tiny">—</span>`}${item.note ? `<div class="cell-sub">${esc(item.note)}</div>` : ""}</td>
                     <td>${photos.length ? `<div class="row" style="gap:4px;flex-wrap:wrap">${photos.map((entry) => `<a href="/files/${esc(entry.photo)}" target="_blank" rel="noopener" title="${entry.label}"><img src="/files/${esc(entry.photo)}" alt="${entry.label}" loading="lazy" style="width:42px;height:42px;object-fit:cover;border-radius:6px;border:1px solid var(--border)" /></a>`).join("")}</div>` : `<span class="faint tiny">—</span>`}</td>
-                    <td>${item.returned ? badge("Zurückgegeben", "ok") : itemStatusBadge(item.status)}</td></tr>`;
+                    <td>${statusHtml}</td>
+                    <td>${actionHtml}</td></tr>`;
               }).join("")}</tbody></table></div>
           </div>
         </div>
@@ -142,15 +256,9 @@ page("/loans/:id", {
         </div>
 
         <div class="card w-6">
-          <div class="card-head">${icon("edit", 17)}<h3>Unterschriften</h3></div>
+          <div class="card-head">${icon("fingerprint", 17)}<h3>Unterschriften</h3></div>
           <div class="card-body">
-            <div class="sig-pair">
-              <div><div class="faint tiny">Übergabe${loan.issued_by_name ? ` · ${esc(loan.issued_by_name)}` : ""}</div>
-                ${loan.signature_issue ? `<img src="/files/${esc(loan.signature_issue)}" alt="Unterschrift bei Ausgabe" />` : `<div class="sig-missing">noch nicht unterschrieben</div>`}</div>
-              <div><div class="faint tiny">Zurückgeben${loan.returned_by_name ? ` · ${esc(loan.returned_by_name)}` : ""}</div>
-                ${loan.signature_return ? `<img src="/files/${esc(loan.signature_return)}" alt="Unterschrift bei Rückgabe" />` : `<div class="sig-missing">noch nicht unterschrieben</div>`}</div>
-            </div>
-            <div class="hint mt-2">Unterschriften werden am Touchscreen erfasst und mit dieser Ausleihe gespeichert. Die Zuordnung zum Personal erfolgt automatisch.</div>
+            <p class="faint small">Unterschriften werden am Touchscreen nur zur Bestätigung erfasst und nicht gespeichert. Die Zuordnung zum Personal erfolgt automatisch.</p>
           </div>
         </div>
 
@@ -171,6 +279,13 @@ page("/loans/:id", {
     root.querySelector("#print-receipt")?.addEventListener("click", () => printLoanReceipt(loan.id));
     root.querySelector("#issue-loan")?.addEventListener("click", () => openIssueLoan(loan.id, ctx));
     root.querySelector("#return-loan")?.addEventListener("click", () => openReturnLoan(loan.id, ctx));
+    root.querySelector("#extend-loan")?.addEventListener("click", () => openExtendModal(loan, ctx));
+    root.querySelectorAll("[data-request-return]").forEach((button) =>
+      button.addEventListener("click", () => openReturnRequestModal(loan, button.getAttribute("data-request-return"), ctx))
+    );
+    root.querySelectorAll("[data-confirm-return]").forEach((button) =>
+      button.addEventListener("click", () => openConfirmReturnModal(loan, button.getAttribute("data-confirm-return"), ctx))
+    );
     root.querySelector("#approve-loan")?.addEventListener("click", async () => {
       try {
         await api.post(`/api/lending/loans/${loan.id}/approve`, {});

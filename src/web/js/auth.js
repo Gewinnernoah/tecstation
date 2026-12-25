@@ -52,11 +52,11 @@ function serializeAssertion(credential) {
     clientExtensionResults: credential.getClientExtensionResults?.() || {}
   };
 }
-async function registerPasskey(label = "Fingerabdruck / Windows Hello") {
+async function registerPasskey(label = "Fingerabdruck / Windows Hello", password = "", code = "") {
   if (!await webauthnSupported()) {
     throw new Error("Dieses Gerät bietet keinen Fingerabdruck und kein Windows Hello.");
   }
-  const options = await api.post("/api/auth/webauthn/registration-options", {});
+  const options = await api.post("/api/auth/webauthn/registration-options", { password, code });
   const publicKey = options.options.publicKey;
   publicKey.challenge = b64urlToBuf(publicKey.challenge);
   publicKey.user.id = b64urlToBuf(publicKey.user.id);

@@ -17,6 +17,8 @@ import { PERMISSIONS } from "./defaults";
 
 export const PLUGIN_MANIFEST_NAME = "plugin.json";
 export const PLUGIN_ID_PATTERN = /^[a-z0-9][a-z0-9-]{1,39}$/;
+/** Folder names used by the plugin runtime; plugin ids may never use them. */
+export const PLUGIN_RESERVED_IDS = new Set(["failed", "tmp", "recovery", "installed"]);
 export const PLUGIN_VERSION_PATTERN = /^\d+\.\d+\.\d+$/;
 export const PLUGIN_ZIP_MAX_FILES = 100;
 export const PLUGIN_ZIP_MAX_FILE_BYTES = 2 * 1024 * 1024;
@@ -28,6 +30,7 @@ export const PLUGIN_FILE_EXTENSIONS = new Set([
   "js",
   "mjs",
   "css",
+  "html",
   "txt",
   "md",
   "png",
@@ -42,6 +45,7 @@ export const PLUGIN_FILE_EXTENSIONS = new Set([
 /** Extensions that may be served through the authenticated asset route. */
 export const PLUGIN_ASSET_EXTENSIONS = new Set([
   "css",
+  "html",
   "txt",
   "md",
   "json",
@@ -64,6 +68,10 @@ export type PluginManifest = {
   permission: string;
   server?: string;
   client?: string;
+  /** Optional https URL to the extension documentation (for example a GitHub page). */
+  docs?: string;
+  /** Optional https URL of the extension's own GitHub repository. */
+  repository?: string;
 };
 
 export type PluginZipFile = { path: string; data: Buffer };
@@ -79,7 +87,7 @@ const DEFAULT_ZIP_LIMITS: PluginZipLimits = {
   maxTotalBytes: PLUGIN_ZIP_MAX_TOTAL_BYTES,
 };
 
-const MANIFEST_KEYS = new Set(["id", "name", "version", "description", "author", "permission", "server", "client"]);
+const MANIFEST_KEYS = new Set(["id", "name", "version", "description", "author", "permission", "server", "client", "docs", "repository"]);
 
 function pluginError(message: string): never {
   throw new Error(message);
@@ -105,6 +113,23 @@ function validateScriptPath(value: unknown, field: string): string | undefined {
   return path;
 }
 
+function validateHttpsUrl(value: unknown, field: "docs" | "repository"): string | undefined {
+  if (value === undefined || value === null || value === "") return undefined;
+  if (typeof value !== "string") pluginError(`plugin.json: Feld "${field}" muss eine URL sein.`);
+  const text = value.trim();
+  if (!text) return undefined;
+  if (text.length > 500) pluginError(`plugin.json: Feld "${field}" ist zu lang (maximal 500 Zeichen).`);
+  let url: URL;
+  try {
+    url = new URL(text);
+  } catch {
+    pluginError(`plugin.json: Feld "${field}" muss eine gültige https://-URL sein.`);
+  }
+  if (url.protocol !== "https:") pluginError(`plugin.json: Feld "${field}" muss eine https://-URL sein (z. B. GitHub).`);
+  if (url.username || url.password) pluginError(`plugin.json: Feld "${field}" darf keine Zugangsdaten enthalten.`);
+  return url.toString();
+}
+
 export function validatePluginManifest(raw: unknown): PluginManifest {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) pluginError("plugin.json muss ein JSON-Objekt enthalten.");
   const input = raw as Record<string, unknown>;
@@ -114,6 +139,8 @@ export function validatePluginManifest(raw: unknown): PluginManifest {
   const id = cleanText(input.id, "id", 40, true);
   if (!PLUGIN_ID_PATTERN.test(id))
     pluginError("plugin.json: Feld \"id\" muss 2–40 Zeichen lang sein und darf nur Kleinbuchstaben, Ziffern und - enthalten.");
+  if (PLUGIN_RESERVED_IDS.has(id))
+    pluginError(`plugin.json: Feld "id" verwendet den reservierten Ordnernamen "${id}".`);
   const name = cleanText(input.name, "name", 80, true);
   const version = cleanText(input.version, "version", 20, true);
   if (!PLUGIN_VERSION_PATTERN.test(version)) pluginError("plugin.json: Feld \"version\" muss dem Format x.y.z folgen.");
@@ -124,7 +151,9 @@ export function validatePluginManifest(raw: unknown): PluginManifest {
     pluginError(`plugin.json: Unbekannte Berechtigung "${permissionText}". Erlaubt ist eine vorhandene TEC-Station-Berechtigung oder "authenticated".`);
   const server = validateScriptPath(input.server, "server");
   const client = validateScriptPath(input.client, "client");
-  return { id, name, version, description, author, permission: permissionText, server, client };
+  const docs = validateHttpsUrl(input.docs, "docs");
+  const repository = validateHttpsUrl(input.repository, "repository");
+  return { id, name, version, description, author, permission: permissionText, server, client, docs, repository };
 }
 
 /** Normalize a zip-relative path and reject every traversal or hidden path. */

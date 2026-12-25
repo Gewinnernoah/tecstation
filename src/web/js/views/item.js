@@ -96,7 +96,11 @@ function editModal(item, storages, ctx) {
       <div class="field"><label>Zustand</label><select class="select" name="condition">${Object.entries(ITEM_CONDITION).map(([value, [label]]) => `<option value="${value}" ${item.condition === value ? "selected" : ""}>${label}</option>`).join("")}</select></div>
       <div class="field"><label>Ausleihe durch</label><select class="select" name="audience">${Object.entries(AUDIENCE_LABELS).map(([value, label]) => `<option value="${value}" ${(item.audience || "all") === value ? "selected" : ""}>${label}</option>`).join("")}</select></div>
       <div class="field"><label>Status</label><select class="select" name="status">${Object.entries(ITEM_STATUS).filter(([value]) => value !== "borrowed").map(([value, [label]]) => `<option value="${value}" ${item.status === value ? "selected" : ""}>${label}</option>`).join("")}</select></div>
-      <div class="field span-all"><label class="check"><input type="checkbox" name="requires_charge" ${item.requires_charge ? "checked" : ""} /><span><b>Laden erforderlich</b><small>Nach der Rückgabe ans Laden erinnern.</small></span></label></div>
+      <div class="field span-all"><div class="col" style="gap:8px">
+        <label class="check"><input type="checkbox" name="requires_license" ${item.requires_license ? "checked" : ""} /><span><b>Geräteführerschein erforderlich</b><small>Beim Ausgeben warnen, wenn kein gültiger Nachweis vorhanden ist.</small></span></label>
+        <label class="check"><input type="checkbox" name="requires_instruction" ${item.requires_instruction ? "checked" : ""} /><span><b>Einweisung erforderlich</b><small>Beim Ausgeben warnen, wenn keine gültige Einweisung vorhanden ist.</small></span></label>
+        <label class="check"><input type="checkbox" name="requires_charge" ${item.requires_charge ? "checked" : ""} /><span><b>Laden erforderlich</b><small>Nach der Rückgabe ans Laden erinnern.</small></span></label>
+      </div></div>
       <div class="field span-all"><label>Notizen</label><textarea class="textarea" name="notes">${esc(item.notes || "")}</textarea></div>
     </form>`,
     footer: `<button class="btn" data-close>Abbrechen</button><button class="btn btn--primary" id="edit-save">Änderungen speichern</button>`,
@@ -124,6 +128,8 @@ function editModal(item, storages, ctx) {
             audience: form.audience.value,
             status: form.status.value,
             requires_charge: form.requires_charge.checked,
+            requires_license: form.requires_license.checked,
+            requires_instruction: form.requires_instruction.checked,
             notes: form.notes.value.trim(),
             updated_at: item.updated_at
           });
@@ -169,6 +175,7 @@ function statusModal(item, ctx) {
 }
 page("/inventory/:id", {
   permission: "inventory.view",
+  hideRoles: ["teacher"],
   title: "Gerät",
   refreshOn: ["inventory"],
   async load(ctx) {
@@ -180,10 +187,11 @@ page("/inventory/:id", {
     const active = item.active_loan;
     const canManage = ctx.has("inventory.manage");
     const canViewLoans = ctx.has("lending.request");
+    const canViewTickets = ctx.has("tickets.view");
     const actions = `
       <a class="btn" href="#/inventory">${icon("arrow-left", 15)} Inventar</a>
       <button class="btn btn--soft" id="print-label">${icon("printer", 15)} Etikett drucken</button>
-      <a class="btn btn--soft" href="#/tickets?new=1&item_id=${esc(item.id)}${item.storage?.room_id ? `&room_id=${esc(item.storage.room_id)}` : ""}">${icon("ticket", 15)} Ticket melden</a>
+      ${canViewTickets ? `<a class="btn btn--soft" href="#/tickets?new=1&item_id=${esc(item.id)}${item.storage?.room_id ? `&room_id=${esc(item.storage.room_id)}` : ""}">${icon("ticket", 15)} Ticket melden</a>` : ""}
       ${canManage ? `<button class="btn btn--soft" id="change-status">${icon("edit", 15)} Status</button>` : ""}
       ${item.requires_charge && canManage ? `<button class="btn btn--soft" id="mark-charged">${icon("zap", 15)} Als geladen markieren</button>` : ""}
       ${canManage ? `<button class="btn btn--soft" id="report-damage">${icon("wrench", 15)} Schaden melden</button>` : ""}
@@ -213,6 +221,8 @@ page("/inventory/:id", {
               <div class="grow">
                 <div class="row row--wrap" style="gap:6px">${itemStatusBadge(item.status)}${conditionBadge(item.condition)}
                   ${item.requires_charge ? `<span class="chip">${icon("zap", 12)} Laden erforderlich</span>` : ""}
+                  ${item.requires_license ? `<span class="chip chip--warn">${icon("shield", 12)} Geräteführerschein erforderlich</span>` : ""}
+                  ${item.requires_instruction ? `<span class="chip chip--warn">${icon("book", 12)} Einweisung erforderlich</span>` : ""}
                   ${item.audience && item.audience !== "all" ? `<span class="chip">${esc(AUDIENCE_LABELS[item.audience] || item.audience)}</span>` : ""}
                   ${item.archived ? badge("Archiviert", "neutral") : ""}</div>
                 <div class="section-title mt-2">Regalposition</div>
@@ -280,7 +290,7 @@ page("/inventory/:id", {
                   ${(event.photos || []).length ? `<div class="row" style="gap:6px;flex-wrap:wrap;margin-top:5px">${event.photos.map((photo) => `<a href="/files/${esc(photo)}" target="_blank" rel="noopener"><img src="/files/${esc(photo)}" alt="Dokumentationsfoto" loading="lazy" style="width:68px;height:68px;object-fit:cover;border-radius:7px;border:1px solid var(--border)" /></a>`).join("")}</div>` : ""}
                   <div class="faint tiny mt-1">${esc(fmtDateTime(event.created_at))}${event.user_name ? ` · ${esc(event.user_name)}` : ""}</div>
                 </div></div>`).join("")}</div>` : `<p class="faint small">Noch keine historischen Ereignisse. Ausgaben, Rückgaben, Wartungen und Statuswechsel erscheinen hier.</p>`}
-            ${tickets.length ? `<div class="divider"></div><div class="section-title">Support-Tickets zu diesem Gerät</div><div class="list" style="border:1px solid var(--border);border-radius:9px">${tickets.map((ticket) => `<a class="list-item list-item--link" href="#/tickets/${esc(ticket.id)}" style="text-decoration:none"><div class="list-main"><div class="list-title">${esc(ticket.code)} · ${esc(ticket.title)}</div><div class="list-sub">${esc(fmtDate(ticket.created_at))} · ${esc(ticket.status)} · ${esc(ticket.priority)}</div></div>${icon("chevron-right", 14)}</a>`).join("")}</div>` : ""}
+            ${canViewTickets && tickets.length ? `<div class="divider"></div><div class="section-title">Support-Tickets zu diesem Gerät</div><div class="list" style="border:1px solid var(--border);border-radius:9px">${tickets.map((ticket) => `<a class="list-item list-item--link" href="#/tickets/${esc(ticket.id)}" style="text-decoration:none"><div class="list-main"><div class="list-title">${esc(ticket.code)} · ${esc(ticket.title)}</div><div class="list-sub">${esc(fmtDate(ticket.created_at))} · ${esc(ticket.status)} · ${esc(ticket.priority)}</div></div>${icon("chevron-right", 14)}</a>`).join("")}</div>` : ""}
           </div>
         </div>
 

@@ -37,6 +37,7 @@ async function loadInventory(ctx) {
 
 page("/inventory", {
   permission: "inventory.view",
+  hideRoles: ["teacher"],
   title: "Inventar",
   refreshOn: ["inventory", "consumables"],
   async load(ctx) {
@@ -62,6 +63,7 @@ page("/inventory", {
 
 page("/inventory/repairs", {
   permission: "inventory.manage",
+  hideRoles: ["teacher"],
   title: "Reparaturen",
   refreshOn: ["inventory"],
   async load(ctx) {

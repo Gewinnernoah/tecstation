@@ -1,4 +1,4 @@
-# Heute im TEC
+# Tagesübersicht
 
 Tagesübersicht über alle Erweiterungen. Die Seite bündelt die wichtigsten Informationen für den Start in den Tag und verlinkt direkt zu den jeweiligen Erweiterungen.
 

@@ -1,5 +1,4 @@
-import { effectivePermissions } from "./db";
-import { ROLE_PERMISSIONS } from "./defaults";
+import { effectivePermissions, rolePermissionsFor } from "./db";
 import { bad } from "./http";
 
 /**
@@ -14,7 +13,7 @@ export function assignRoleIssue(actor: any, role: string): string | null {
     return "Nur Administratorinnen und Administratoren dürfen Administrator-Konten verwalten.";
   }
   const own = new Set<string>(effectivePermissions(actor));
-  const needed = (ROLE_PERMISSIONS[role] || []) as string[];
+  const needed = rolePermissionsFor(role) as string[];
   const missing = needed.filter((permission) => !own.has(permission));
   if (missing.length) {
     return `Diese Rolle hat weitergehende Berechtigungen als Ihr Konto (fehlt: ${missing.join(", ")}).`;

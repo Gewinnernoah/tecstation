@@ -2,9 +2,11 @@
   "id": "shift-handover",
   "name": "Schichtübergabe",
   "version": "1.0.0",
-  "description": "Gemeinsames Notizbuch für die Übergabe im TEC-Team: offene Hinweise, wichtige Meldungen und erledigte Einträge.",
+  "description": "Kurznotizen für die Schichtübergabe im TEC-Team: offene Hinweise und wichtige Meldungen für die nächste Schicht. Wiederkehrende Aufgabenlisten gehören in die Checklisten.",
   "author": "TEC Station",
+  "docs": "https://github.com/Gewinnernoah/tecstation-plugin-shift-handover#readme",
   "permission": "authenticated",
   "server": "server.js",
-  "client": "client.js"
+  "client": "client.js",
+  "repository": "https://github.com/Gewinnernoah/tecstation-plugin-shift-handover"
 }

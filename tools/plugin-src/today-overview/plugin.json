@@ -1,10 +1,12 @@
 {
   "id": "today-overview",
-  "name": "Heute im TEC",
+  "name": "Tagesübersicht",
   "version": "1.0.0",
   "description": "Tagesübersicht über alle Erweiterungen: heutiger Dienst, offene Übergaben, Nachweise mit Frist, offene Bestellungen und offene Checklisten mit direkten Links zu den jeweiligen Seiten.",
   "author": "TEC Station",
+  "docs": "https://github.com/Gewinnernoah/tecstation-plugin-today-overview#readme",
   "permission": "authenticated",
   "server": "server.js",
-  "client": "client.js"
+  "client": "client.js",
+  "repository": "https://github.com/Gewinnernoah/tecstation-plugin-today-overview"
 }

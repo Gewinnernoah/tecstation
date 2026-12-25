@@ -57,16 +57,17 @@ export default function register(host) {
         <div class="page-head">
           <div class="page-head-main">
             <div class="page-title">Schichtübergabe</div>
-            <div class="page-sub">Offene Hinweise für die nächste Schicht. Erledigte Einträge bleiben unten sichtbar.</div>
+            <div class="page-sub">Kurznotizen für die nächste Schicht – keine Aufgabenlisten. Für wiederkehrende Abläufe zum Abhaken gibt es die Checklisten. Erledigte Einträge bleiben unten sichtbar.</div>
           </div>
           <div class="page-actions">
             <span class="badge badge--warn">${open.length} offen</span>
             <span class="badge badge--neutral">${done.length} erledigt</span>
+            <a class="btn btn--soft btn--sm" href="#/plugins/checklists">Checklisten öffnen</a>
           </div>
         </div>
 
         <div class="card">
-          <div class="card-head"><h3>Neue Notiz</h3></div>
+          <div class="card-head"><h3>Neue Übergabe-Notiz</h3></div>
           <div class="card-body">
             <form id="handover-form">
               <div class="field">

@@ -203,7 +203,7 @@ export function taskSelect() {
   return `SELECT t.*, p.name AS project_name, p.key AS project_key, p.color AS project_color,
                  b.name AS board_name, c.name AS column_name, c.category AS column_category,
                  s.name AS sprint_name, s.status AS sprint_status,
-                 u.display_name AS assignee_name, u.avatar_color AS assignee_color,
+                 u.display_name AS assignee_name, u.avatar_color AS assignee_color, u.avatar_file AS assignee_avatar_file,
                  cu.display_name AS creator_name, e.title AS event_title, parent.title AS parent_title
           FROM tasks t
           JOIN task_projects p ON p.id = t.project_id
@@ -410,7 +410,7 @@ export function createProject(user: any, body: any) {
     }
   });
   addActivity(id, null, user.id, "project.created", { name });
-  audit(user.id, "task.project_created", "task_project", id, { name, key }, null);
+  audit(user.id, "task.project_created", "task_project", id, { name, key });
   changed("tasks");
   return id;
 }
@@ -620,7 +620,7 @@ export function taskDetail(user: any, id: string) {
   task.labels = labelsForTasks([task.id]).get(task.id) || [];
   task.checklist = q<any>("SELECT * FROM task_checklist WHERE task_id = ? ORDER BY sort, created_at").all(task.id);
   task.comments = q<any>(
-    `SELECT c.*, u.display_name AS author_name, u.avatar_color FROM comments c LEFT JOIN users u ON u.id = c.author_id
+    `SELECT c.*, u.display_name AS author_name, u.avatar_color, u.avatar_file AS author_avatar_file FROM comments c LEFT JOIN users u ON u.id = c.author_id
      WHERE c.entity_type = 'task' AND c.entity_id = ? ORDER BY c.created_at`
   ).all(task.id);
   task.attachments = q<any>(
@@ -668,7 +668,7 @@ export function taskDetail(user: any, id: string) {
   }
   task.sprints = q<any>("SELECT * FROM task_sprints WHERE project_id = ? ORDER BY starts_at DESC").all(task.project_id);
   task.members = q<any>(
-    `SELECT m.user_id, m.role, u.display_name, u.username, u.avatar_color FROM task_members m JOIN users u ON u.id = m.user_id
+    `SELECT m.user_id, m.role, u.display_name, u.username, u.avatar_color, u.avatar_file FROM task_members m JOIN users u ON u.id = m.user_id
      WHERE m.project_id = ? ORDER BY CASE m.role WHEN 'lead' THEN 0 WHEN 'member' THEN 1 ELSE 2 END, u.display_name`
   ).all(task.project_id);
   task.labels_all = q<any>("SELECT * FROM task_labels WHERE project_id = ? ORDER BY name").all(task.project_id);
@@ -699,6 +699,7 @@ export function projectStats(projectId: string, tasks: any[]) {
         user_id: task.assignee_id || null,
         name: task.assignee_name || "Nicht zugewiesen",
         color: task.assignee_color || "#5f7d70",
+        avatar_file: task.assignee_avatar_file || null,
         open: 0,
         done: 0,
         overdue: 0,
@@ -792,7 +793,7 @@ export function projectDetail(user: any, projectId: string) {
     board.task_count = q<any>("SELECT count(*) AS c FROM tasks WHERE board_id = ? AND archived = 0").get(board.id)?.c || 0;
   }
   const members = q<any>(
-    `SELECT m.user_id, m.role, u.display_name, u.username, u.avatar_color FROM task_members m JOIN users u ON u.id = m.user_id
+    `SELECT m.user_id, m.role, u.display_name, u.username, u.avatar_color, u.avatar_file FROM task_members m JOIN users u ON u.id = m.user_id
      WHERE m.project_id = ? ORDER BY CASE m.role WHEN 'lead' THEN 0 WHEN 'member' THEN 1 ELSE 2 END, u.display_name`
   ).all(projectId);
   const labels = q<any>("SELECT * FROM task_labels WHERE project_id = ? ORDER BY name").all(projectId);

@@ -1,14 +1,17 @@
 /**
- * Internal helper for tools/restore-backup.ts.
+ * Internal helper for tools/restore-backup.ts and the external backup drill.
  *
  * It opens TEC_DATA_DIR as the live data directory, applies all migrations and
  * verifies that every encrypted vault value and TOTP seed decrypts with the
- * staged key. This process is deliberately separate so a failed migration
- * cannot damage the running data directory.
+ * staged key. It also validates restored extension folders in TEC_PLUGIN_DIR
+ * (set by the caller to the staging plugins folder). This process is
+ * deliberately separate so a failed migration cannot damage the running data
+ * directory.
  */
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { validateBackupPluginDirectory, type BackupPluginInfo } from "../src/server/backup-plugins";
 import { verifyDatabaseContents } from "../src/server/backup-verification";
 import { config } from "../src/server/config";
 import { db } from "../src/server/db";
@@ -24,12 +27,22 @@ function main() {
 
   const content = verifyDatabaseContents(db, key);
   const plaintextNotes = db.query("SELECT count(*) AS c FROM vault_entries WHERE notes IS NOT NULL AND notes != ''").get() as { c?: number } | null;
+
+  let plugins: BackupPluginInfo[] = [];
+  let pluginError: string | null = null;
+  try {
+    plugins = validateBackupPluginDirectory(config.pluginsDir);
+  } catch (error: any) {
+    pluginError = String(error?.message || error);
+  }
+
   const result = {
     ok:
       integrityOk &&
       foreignKeyViolations === 0 &&
       content.failures.length === 0 &&
-      Number(plaintextNotes?.c || 0) === 0,
+      Number(plaintextNotes?.c || 0) === 0 &&
+      !pluginError,
     entries: content.vault_entries,
     decrypted: content.vault_values_checked,
     totp_seeds: content.totp_seeds_checked,
@@ -38,6 +51,9 @@ function main() {
     plaintext_notes: Number(plaintextNotes?.c || 0),
     integrity: integrityOk,
     foreign_key_violations: foreignKeyViolations,
+    plugins: plugins.length,
+    plugins_ok: !pluginError,
+    plugin_error: pluginError,
   };
 
   try {

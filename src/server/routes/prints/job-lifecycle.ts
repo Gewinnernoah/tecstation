@@ -71,7 +71,7 @@ POST(
     const printer = q<any>("SELECT * FROM printers WHERE id = ?").get(b.printer_id);
     if (!printer) throw bad("Bitte einen Drucker wählen.", 400, "PRINTER_REQUIRED");
     if (printer.current_job_id && printer.current_job_id !== job.id) throw bad(`${printer.name} ist bereits beschäftigt.`, 409, "PRINTER_BUSY");
-    const dims = parseJson(job.dims, null);
+    const dims: any = parseJson(job.dims, null);
     const bed = parseBuildVolume(printer.bed);
     if (dims && !printerFitsDims(dims, bed)) {
       throw bad(

@@ -46,7 +46,7 @@ GET("/api/tasks/dashboard", async (ctx) => {
   const workloadMap = new Map<string, any>();
   for (const task of allTasks.filter((entry) => entry.status !== "done" && entry.assignee_id)) {
     if (!workloadMap.has(task.assignee_id)) {
-      workloadMap.set(task.assignee_id, { user_id: task.assignee_id, name: task.assignee_name, color: task.assignee_color, open: 0, overdue: 0 });
+      workloadMap.set(task.assignee_id, { user_id: task.assignee_id, name: task.assignee_name, color: task.assignee_color, avatar_file: task.assignee_avatar_file || null, open: 0, overdue: 0 });
     }
     const row = workloadMap.get(task.assignee_id);
     row.open += 1;
@@ -75,7 +75,7 @@ GET("/api/tasks/projects", async (ctx) => {
   requirePerm(ctx.user, "tasks.view");
   return ctx.json({
     projects: accessibleProjects(ctx.user).map((project: any) => projectSummary(project, ctx.user.id)),
-    people: q<any>("SELECT id, display_name, username, role, avatar_color FROM users WHERE active = 1 ORDER BY display_name").all(),
+    people: q<any>("SELECT id, display_name, username, role, avatar_color, avatar_file FROM users WHERE active = 1 ORDER BY display_name").all(),
   });
 }, { permission: "tasks.view" });
 

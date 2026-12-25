@@ -31,6 +31,7 @@ export type BackupChecks = {
   foreign_keys: boolean;
   manifest: boolean | null;
   files: boolean | null;
+  plugins: boolean | null;
   vault_decrypt: boolean | null;
   vault_entries: number;
   totp_decrypt: boolean | null;
@@ -161,6 +162,7 @@ function emptyChecks(): BackupChecks {
     foreign_keys: false,
     manifest: null,
     files: null,
+    plugins: null,
     vault_decrypt: null,
     vault_entries: 0,
     totp_decrypt: null,
@@ -496,6 +498,7 @@ export async function getBackupVerification(maxAgeMs = MAX_AGE_MS): Promise<Back
     stored.backup === latestName &&
     stored.checks.manifest !== undefined &&
     stored.checks.files !== undefined &&
+    stored.checks.plugins !== undefined &&
     Number.isFinite(stored.checked_at) &&
     Date.now() - stored.checked_at <= maxAgeMs
   ) {

@@ -145,7 +145,8 @@ GET(
       offset,
       has_more: offset + rows.length < total,
     });
-  }
+  },
+  { permission: "tickets.view" }
 );
 
 GET(
@@ -253,7 +254,8 @@ GET(
       `SELECT * FROM ticket_templates ${where.length ? "WHERE " + where.join(" AND ") : ""} ORDER BY sort, name`
     ).all(...args);
     return ctx.json({ templates, can_configure: can(ctx.user, "tickets.configure") });
-  }
+  },
+  { permission: "tickets.view" }
 );
 
 POST(
@@ -358,7 +360,8 @@ GET(
       similar.splice(5);
     }
     return ctx.json({ articles, similar: similar.map(({ score, ...rest }) => rest), terms: tokens });
-  }
+  },
+  { permission: "tickets.view" }
 );
 
 /* ---------------------------------------------------------- team overview */
@@ -407,6 +410,7 @@ GET(
 POST(
   "/api/tickets",
   async (ctx) => {
+    requirePerm(ctx.user, "tickets.view");
     if (!rateLimit(`ticket-create:${ctx.user.id}`, 10, 10 * 60_000))
       throw bad("Zu viele neue Tickets. Bitte in einigen Minuten erneut versuchen.", 429, "RATE_LIMITED");
     const ct = ctx.req.headers.get("content-type") || "";
@@ -494,6 +498,7 @@ POST(
 GET(
   "/api/tickets/:id",
   async (ctx) => {
+    requirePerm(ctx.user, "tickets.view");
     const ticket = ticketDetail(ctx.params.id, ctx.user);
     if (!ticket) throw bad("Ticket nicht gefunden.", 404);
     if (!canSeeTicket(ctx.user, ticket, can(ctx.user, "tickets.view_all"))) throw bad("Sie dürfen dieses Ticket nicht ansehen.", 403);
@@ -641,6 +646,7 @@ PATCH(
 POST(
   "/api/tickets/:id/comments",
   async (ctx) => {
+    requirePerm(ctx.user, "tickets.view");
     if (!rateLimit(`ticket-comment:${ctx.user.id}`, 30, 60_000))
       throw bad("Zu viele Kommentare. Bitte eine Minute warten.", 429, "RATE_LIMITED");
     const ticket = q<any>("SELECT * FROM tickets WHERE id = ?").get(ctx.params.id);
@@ -684,6 +690,7 @@ POST(
 POST(
   "/api/tickets/:id/attachments",
   async (ctx) => {
+    requirePerm(ctx.user, "tickets.view");
     if (!rateLimit(`ticket-attachment:${ctx.user.id}`, 30, 60 * 60_000))
       throw bad("Zu viele Uploads. Bitte später erneut versuchen.", 429, "RATE_LIMITED");
     const ticket = q<any>("SELECT * FROM tickets WHERE id = ?").get(ctx.params.id);
@@ -692,7 +699,7 @@ POST(
     const { files } = await parseForm(ctx.req);
     if (!files.length) throw bad("Keine Datei hochgeladen.", 400);
     if (files.length > 10) throw bad("Es können höchstens 10 Dateien gleichzeitig angehängt werden.", 400, "TOO_MANY_FILES");
-    const savedFiles = [];
+    const savedFiles: any[] = [];
     for (const entry of files) {
       const saved = await saveUpload(entry.file, "tickets", { allowed: ["jpg", "jpeg", "png", "webp", "heic", "pdf"] });
       const id = uid();
@@ -709,6 +716,7 @@ POST(
 GET(
   "/api/tickets/:id/report",
   async (ctx) => {
+    requirePerm(ctx.user, "tickets.view");
     const ticket = ticketDetail(ctx.params.id, ctx.user);
     if (!ticket) throw bad("Ticket nicht gefunden.", 404);
     if (!canSeeTicket(ctx.user, ticket, can(ctx.user, "tickets.view_all"))) throw bad("Nicht erlaubt.", 403);
@@ -802,7 +810,7 @@ POST(
     const ticket = b.ticket_id
       ? q<any>("SELECT id, room_id, created_by, assigned_to FROM tickets WHERE id = ?").get(b.ticket_id)
       : null;
-    if (b.ticket_id && (!ticket || !canSeeTicket(ctx.user, ticket, can(ctx.user, "tickets.view_all"))))
+    if (b.ticket_id && (!can(ctx.user, "tickets.view") || !ticket || !canSeeTicket(ctx.user, ticket, can(ctx.user, "tickets.view_all"))))
       throw bad("Ticket nicht gefunden.", 404);
     if (ticket && ticket.room_id !== b.room_id)
       throw bad("Die Messung gehört nicht zum Raum des Tickets.", 400, "ROOM_MISMATCH");

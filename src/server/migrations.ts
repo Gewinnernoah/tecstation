@@ -686,6 +686,264 @@ const MIGRATIONS: Migration[] = [
       `);
     },
   },
+  {
+    version: 17,
+    name: "user-permission-preset",
+    run: (database) => {
+      if (!columnsOf(database, "users").includes("permission_preset_id"))
+        database.exec("ALTER TABLE users ADD COLUMN permission_preset_id TEXT");
+      database.exec("CREATE INDEX IF NOT EXISTS idx_users_permission_preset ON users(permission_preset_id)");
+    },
+  },
+  {
+    version: 18,
+    name: "user-avatar-file",
+    run: (database) => {
+      if (!columnsOf(database, "users").includes("avatar_file"))
+        database.exec("ALTER TABLE users ADD COLUMN avatar_file TEXT");
+    },
+  },
+  {
+    version: 19,
+    name: "notification-read-state",
+    run: (database) => {
+      database.exec(`CREATE TABLE IF NOT EXISTS notification_reads (
+        notification_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        read_at INTEGER NOT NULL,
+        PRIMARY KEY (notification_id, user_id)
+      )`);
+      database.exec("CREATE INDEX IF NOT EXISTS idx_notification_reads_user ON notification_reads(user_id, notification_id)");
+      database.exec(`INSERT OR IGNORE INTO notification_reads (notification_id, user_id, read_at)
+        SELECT n.id, n.user_id, n.created_at FROM notifications n
+        WHERE n.user_id IS NOT NULL AND n.read = 1 AND EXISTS (SELECT 1 FROM users u WHERE u.id = n.user_id)`);
+      database.exec(`INSERT OR IGNORE INTO notification_reads (notification_id, user_id, read_at)
+        SELECT n.id, u.id, n.created_at FROM notifications n JOIN users u ON n.user_id IS NULL AND (n.role = 'all' OR n.role = u.role)
+        WHERE n.read = 1`);
+    },
+  },
+  {
+    version: 20,
+    name: "password-min-length-8",
+    run: (database) => {
+      if (!tableExists(database, "settings")) return;
+      const row = database.query("SELECT value FROM settings WHERE key = 'security'").get() as { value?: string } | null;
+      if (!row?.value) return;
+      let security: any;
+      try {
+        security = JSON.parse(row.value);
+      } catch {
+        return;
+      }
+      // Lower the old default of 10 and lift values below the new minimum of 8;
+      // explicit values from 8 to 64 (except the old default) stay untouched.
+      if (!security || typeof security !== "object") return;
+      const current = Number(security.password_min_length);
+      if (!Number.isFinite(current) || (current !== 10 && current >= 8)) return;
+      security.password_min_length = 8;
+      database.query("UPDATE settings SET value = ? WHERE key = 'security'").run(JSON.stringify(security));
+    },
+  },
+  {
+    version: 21,
+    name: "device-requirements-room-number-role-permissions",
+    run: (database) => {
+      const itemColumns = columnsOf(database, "items");
+      if (!itemColumns.includes("requires_license"))
+        database.exec("ALTER TABLE items ADD COLUMN requires_license INTEGER DEFAULT 0");
+      if (!itemColumns.includes("requires_instruction"))
+        database.exec("ALTER TABLE items ADD COLUMN requires_instruction INTEGER DEFAULT 0");
+      const roomColumns = columnsOf(database, "rooms");
+      if (!roomColumns.includes("number"))
+        database.exec("ALTER TABLE rooms ADD COLUMN number TEXT");
+      database.exec(`
+        CREATE TABLE IF NOT EXISTS role_permissions (
+          role TEXT PRIMARY KEY,
+          permissions TEXT NOT NULL DEFAULT '[]',
+          updated_by TEXT,
+          updated_at INTEGER NOT NULL
+        )
+      `);
+    },
+  },
+  {
+    version: 22,
+    name: "teacher-task-page-opt-in",
+    run: (database) => {
+      if (!tableExists(database, "role_permissions")) return;
+      const row = database.query("SELECT permissions FROM role_permissions WHERE role = 'teacher'").get() as { permissions?: string } | null;
+      if (!row?.permissions) return;
+      let permissions: unknown;
+      try {
+        permissions = JSON.parse(row.permissions);
+      } catch {
+        return;
+      }
+      if (!Array.isArray(permissions)) return;
+      // The old teacher default included tasks.view while the task page was still
+      // locked by role. Drop that inherited grant once so the page is opt-in.
+      const next = permissions.filter((entry) => entry !== "tasks.view");
+      if (next.length === permissions.length) return;
+      database.query("UPDATE role_permissions SET permissions = ?, updated_at = ? WHERE role = 'teacher'").run(
+        JSON.stringify(next),
+        Date.now(),
+      );
+    },
+  },
+  {
+    version: 23,
+    name: "ticket-view-permission",
+    run: (database) => {
+      if (!tableExists(database, "role_permissions")) return;
+      const rows = database
+        .query("SELECT role, permissions FROM role_permissions WHERE role IN ('teacher','staff','student')")
+        .all() as { role: string; permissions?: string }[];
+      for (const row of rows) {
+        if (!row.permissions) continue;
+        let permissions: unknown;
+        try {
+          permissions = JSON.parse(row.permissions);
+        } catch {
+          continue;
+        }
+        if (!Array.isArray(permissions)) continue;
+        // Ticket access becomes an explicit permission. Stored staff and student
+        // roles keep their access, while teachers stay opted out by default.
+        const next =
+          row.role === "teacher"
+            ? permissions.filter((entry) => entry !== "tickets.view")
+            : permissions.includes("tickets.view")
+              ? permissions
+              : [...permissions, "tickets.view"];
+        if (next.length === permissions.length) continue;
+        database.query("UPDATE role_permissions SET permissions = ?, updated_at = ? WHERE role = ?").run(
+          JSON.stringify(next),
+          Date.now(),
+          row.role,
+        );
+      }
+    },
+  },
+  {
+    version: 24,
+    name: "multi-permission-presets",
+    run: (database) => {
+      database.exec(`
+        CREATE TABLE IF NOT EXISTS user_permission_presets (
+          user_id TEXT NOT NULL,
+          preset_id TEXT NOT NULL,
+          assigned_at INTEGER NOT NULL,
+          PRIMARY KEY (user_id, preset_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_user_permission_presets_preset ON user_permission_presets(preset_id);
+      `);
+      if (!tableExists(database, "users") || !tableExists(database, "permission_presets")) return;
+      if (!columnsOf(database, "users").includes("permission_preset_id")) return;
+      // Preserve existing single-group assignments as the first membership.
+      database
+        .query(
+          `INSERT OR IGNORE INTO user_permission_presets (user_id, preset_id, assigned_at)
+           SELECT u.id, u.permission_preset_id, ?
+           FROM users u
+           JOIN permission_presets p ON p.id = u.permission_preset_id
+           WHERE u.permission_preset_id IS NOT NULL AND u.permission_preset_id != ''`,
+        )
+        .run(Date.now());
+      // Drop legacy references to deleted presets so the mirror stays valid.
+      database.exec(`
+        UPDATE users SET permission_preset_id = NULL
+        WHERE permission_preset_id IS NOT NULL AND permission_preset_id != ''
+          AND NOT EXISTS (SELECT 1 FROM permission_presets p WHERE p.id = users.permission_preset_id)
+      `);
+    },
+  },
+  {
+    version: 25,
+    name: "remove-stored-signatures",
+    run: (database) => {
+      // Signatures are only checked to confirm a handover or return. Clear
+      // references kept by older versions; housekeeping deletes the files.
+      if (!tableExists(database, "loans")) return;
+      database.exec(`
+        UPDATE loans
+        SET signature_issue = NULL, signature_return = NULL
+        WHERE signature_issue IS NOT NULL OR signature_return IS NOT NULL
+      `);
+    },
+  },
+  {
+    version: 26,
+    name: "loan-self-service-recurring-series-and-maintenance",
+    run: (database) => {
+      if (tableExists(database, "loans")) {
+        const loanColumns = columnsOf(database, "loans");
+        if (!loanColumns.includes("series_id")) database.exec("ALTER TABLE loans ADD COLUMN series_id TEXT");
+      }
+      if (tableExists(database, "loan_items")) {
+        const itemColumns = columnsOf(database, "loan_items");
+        const additions: Record<string, string> = {
+          return_requested_at: "INTEGER",
+          return_requested_by: "TEXT",
+          return_request_note: "TEXT",
+          return_confirmed_at: "INTEGER",
+          return_confirmed_by: "TEXT",
+        };
+        for (const [column, definition] of Object.entries(additions)) {
+          if (!itemColumns.includes(column)) database.exec(`ALTER TABLE loan_items ADD COLUMN ${column} ${definition}`);
+        }
+      }
+      database.exec(`
+        CREATE TABLE IF NOT EXISTS loan_series (
+          id TEXT PRIMARY KEY,
+          teacher_id TEXT NOT NULL,
+          requested_by TEXT,
+          purpose TEXT,
+          room_id TEXT,
+          starts_at INTEGER NOT NULL,
+          due_at INTEGER NOT NULL,
+          weeks INTEGER NOT NULL,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS maintenance_tasks (
+          id TEXT PRIMARY KEY,
+          title TEXT NOT NULL,
+          description TEXT,
+          interval_days INTEGER NOT NULL,
+          due_at INTEGER NOT NULL,
+          assignee_id TEXT,
+          active INTEGER DEFAULT 1,
+          created_by TEXT,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS maintenance_evidence (
+          id TEXT PRIMARY KEY,
+          task_id TEXT NOT NULL,
+          completed_by TEXT,
+          completed_at INTEGER NOT NULL,
+          note TEXT NOT NULL,
+          photo TEXT,
+          next_due_at INTEGER NOT NULL,
+          created_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_loans_series ON loans(series_id);
+        CREATE INDEX IF NOT EXISTS idx_loan_series_teacher ON loan_series(teacher_id);
+        CREATE INDEX IF NOT EXISTS idx_maintenance_tasks_due ON maintenance_tasks(active, due_at);
+        CREATE INDEX IF NOT EXISTS idx_maintenance_evidence_task ON maintenance_evidence(task_id, completed_at);
+      `);
+    },
+  },
+  {
+    version: 27,
+    name: "user-privacy-anonymized-at",
+    run: (database) => {
+      if (!tableExists(database, "users")) return;
+      if (!columnsOf(database, "users").includes("anonymized_at")) {
+        database.exec("ALTER TABLE users ADD COLUMN anonymized_at INTEGER");
+      }
+    },
+  },
 ];
 
 export const CURRENT_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

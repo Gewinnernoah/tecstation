@@ -3,20 +3,30 @@
  *
  * Usage:
  *   TEC_BACKUP_PASSPHRASE="..." bun run restore -- data/backups/backup-....sqlite
+ *   TEC_BACKUP_PASSPHRASE="..." bun run restore -- /media/usb/backup-....sqlite.tecbackup
  *   bun run restore -- <backup> --yes
  *
  * The server must be stopped. The command verifies the manifest and every
  * checksum, creates a safety copy, applies the database/key/files in a staging
- * directory, runs migrations and vault checks there, and only then swaps the
- * live data. A failed swap is rolled back from the safety copy.
+ * directory, runs migrations, extension and vault checks there, and only then
+ * swaps the live data (including installed extension folders). A failed swap
+ * is rolled back from the safety copy.
  */
 
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { config, ensureDirs } from "../src/server/config";
 import { isWrappedVaultKey, parseVaultKey, unwrapVaultKey } from "../src/server/secrets";
 import { backupKeyPath, listBackupFiles } from "../src/server/backup-verification";
 import { backupBundlePaths, safeBundlePath, verifyBackupBundle, type BackupManifest } from "../src/server/backup-format";
+import { unpackExternalBackupArchive } from "../src/server/backup-external";
+import {
+  clearInstalledPluginFolders,
+  copyInstalledPluginFolders,
+  type BackupPluginInfo,
+} from "../src/server/backup-plugins";
+import { PLUGIN_ID_PATTERN, PLUGIN_RESERVED_IDS } from "../src/server/plugin-format";
 
 const args = process.argv.slice(2);
 
@@ -24,16 +34,18 @@ function usage(): string {
   return `
 TEC Station · geführter Restore
 
-  bun run restore -- <backup.sqlite> [Optionen]
+  bun run restore -- <backup.sqlite | backup.sqlite.tecbackup> [Optionen]
 
 Optionen:
   --yes          Bestätigung überspringen (für Skripte)
   --help         Diese Hilfe anzeigen
 
-Ohne Pfad wird die neueste Sicherung verwendet. Die Backup-Passphrase wird aus
-TEC_BACKUP_PASSPHRASE oder TEC_BACKUP_PASSPHRASE_FILE gelesen. Der Server muss
-vorher gestoppt sein. Vor dem Austausch wird automatisch eine Sicherheitskopie
-unter data/restore-safety-... angelegt.
+Ohne Pfad wird die neueste lokale Sicherung verwendet. Eine verschlüsselte
+externe Sicherung (.tecbackup) wird mit derselben Backup-Passphrase entschlüsselt.
+Die Backup-Passphrase wird aus TEC_BACKUP_PASSPHRASE oder
+TEC_BACKUP_PASSPHRASE_FILE gelesen. Der Server muss vorher gestoppt sein. Vor
+dem Austausch wird automatisch eine Sicherheitskopie unter data/restore-safety-...
+angelegt.
 `.trim();
 }
 
@@ -107,6 +119,15 @@ function removeLiveData(): void {
   rmSync(config.signatureDir, { recursive: true, force: true });
 }
 
+function ensurePluginsDir(): void {
+  mkdirSync(config.pluginsDir, { recursive: true, mode: 0o700 });
+  try {
+    chmodSync(config.pluginsDir, 0o700);
+  } catch {
+    /* Windows ACLs */
+  }
+}
+
 function createSafetyCopy(stamp: string): { directory: string; files: number } {
   const directory = join(config.dataDir, `restore-safety-${stamp}`);
   mkdirSync(directory, { recursive: true });
@@ -118,6 +139,7 @@ function createSafetyCopy(stamp: string): { directory: string; files: number } {
   files += copyTree(join(config.dataDir, "vault.keys"), join(directory, "vault.keys"));
   files += copyTree(config.uploadDir, join(directory, "uploads"));
   files += copyTree(config.signatureDir, join(directory, "signatures"));
+  files += copyInstalledPluginFolders(config.pluginsDir, join(directory, "plugins"));
   writeFileSync(
     join(directory, "safety.json"),
     `${JSON.stringify({ created_at: Date.now(), source: config.dataDir, files }, null, 2)}\n`,
@@ -135,6 +157,8 @@ function restoreSafetyCopy(directory: string): void {
   copyTree(join(directory, "vault.keys"), join(config.dataDir, "vault.keys"));
   copyTree(join(directory, "uploads"), config.uploadDir);
   copyTree(join(directory, "signatures"), config.signatureDir);
+  clearInstalledPluginFolders(config.pluginsDir);
+  if (existsSync(join(directory, "plugins"))) copyInstalledPluginFolders(join(directory, "plugins"), config.pluginsDir);
   ensureDirs();
 }
 
@@ -163,6 +187,9 @@ type VerifyOutput = {
   failure_count?: number;
   plaintext_notes?: number;
   integrity?: boolean;
+  plugins?: number;
+  plugins_ok?: boolean;
+  plugin_error?: string | null;
 };
 
 async function serverIsRunning(): Promise<boolean> {
@@ -180,7 +207,20 @@ async function serverIsRunning(): Promise<boolean> {
   }
 }
 
+let externalTempDir = "";
+
+function cleanupExternalTemp(): void {
+  if (!externalTempDir) return;
+  try {
+    rmSync(externalTempDir, { recursive: true, force: true });
+  } catch {
+    /* temp cleanup is best effort */
+  }
+  externalTempDir = "";
+}
+
 function fail(message: string): never {
+  cleanupExternalTemp();
   console.error(`Restore abgebrochen: ${message}`);
   process.exit(1);
 }
@@ -192,7 +232,7 @@ async function main() {
   const selected = sourceArg || listBackupFiles()[0]?.path || "";
   if (!selected)
     fail("Keine Sicherung vorhanden. Bitte einen Bundle-Pfad angeben.");
-  const source = normalizeSource(selected);
+  let source = normalizeSource(selected);
   if (!existsSync(source))
     fail(`Sicherung nicht gefunden: ${source}`);
 
@@ -200,6 +240,25 @@ async function main() {
     fail(`TEC Station antwortet auf Port ${config.port}. Bitte den Server zuerst stoppen.`);
 
   const passphrase = config.backupPassphrase;
+
+  if (source.toLowerCase().endsWith(".tecbackup")) {
+    if (!passphrase)
+      fail("Die verschlüsselte externe Sicherung braucht die Backup-Passphrase (TEC_BACKUP_PASSPHRASE oder TEC_BACKUP_PASSPHRASE_FILE).");
+    externalTempDir = mkdtempSync(join(tmpdir(), "tec-restore-external-"));
+    try {
+      chmodSync(externalTempDir, 0o700);
+    } catch {
+      /* Windows ACLs */
+    }
+    try {
+      console.log(`Entschlüssele externe Sicherung: ${source}`);
+      const unpacked = await unpackExternalBackupArchive(source, externalTempDir, { passphrase });
+      source = unpacked.bundlePath;
+      console.log(`  Entpackt: ${unpacked.manifest.name}`);
+    } catch (error: any) {
+      fail(`Externe Sicherung konnte nicht entschlüsselt werden: ${String(error?.message || error)}`);
+    }
+  }
 
   console.log(`Prüfe Bundle: ${source}`);
   const checked = await verifyBackupBundle(source);
@@ -211,16 +270,21 @@ async function main() {
   if (!manifest.database?.sha256 || !manifest.key?.sha256)
     fail("Das Manifest enthält keine vollständigen Prüfsummen.");
 
-  const allowedPrefixes = ["uploads/", "signatures/"];
+  const allowedPrefixes = ["uploads/", "signatures/", "plugins/"];
   for (const file of manifest.files) {
     const safe = safeBundlePath(file.path);
     if (!safe || !allowedPrefixes.some((prefix) => safe.startsWith(prefix)))
       fail(`Ungültiger Dateipfad im Manifest: ${file.path}`);
   }
+  const sourcePaths = backupBundlePaths(source);
+  const restoredPlugins: BackupPluginInfo[] = checked.plugins || [];
 
   console.log(`  Datenbank: ${manifest.database.name} · ${manifest.database.size} Bytes`);
   console.log(`  Key:       ${manifest.key.name} · Prüfsumme OK`);
   console.log(`  Dateien:   ${manifest.files.length}`);
+  console.log(
+    `  Erweiterungen: ${restoredPlugins.length}${restoredPlugins.length ? ` (${restoredPlugins.map((plugin) => `${plugin.id} v${plugin.version}`).join(", ")})` : ""}`,
+  );
   console.log(`  Vault:     ${checked.verification?.checks.vault_entries || 0} Einträge geprüft`);
 
   if (!assumeYes) {
@@ -238,7 +302,6 @@ async function main() {
   const staging = join(config.dataDir, `.restore-staging-${stamp}`);
   rmSync(staging, { recursive: true, force: true });
   mkdirSync(join(staging, "uploads"), { recursive: true });
-  mkdirSync(join(staging, "signatures"), { recursive: true });
 
   try {
     copyFileSync(source, join(staging, "tecstation.sqlite"));
@@ -249,22 +312,21 @@ async function main() {
     writeFileSync(join(staging, "vault.key"), `${key.toString("base64")}\n`, { mode: 0o600 });
     chmodSync(join(staging, "vault.key"), 0o600);
 
-    const paths = backupBundlePaths(source);
     for (const file of manifest.files) {
       const safe = safeBundlePath(file.path);
       if (!safe)
         throw new Error(`Ungültiger Dateipfad: ${file.path}`);
-      const from = join(paths.filesDir, safe);
+      const from = join(sourcePaths.filesDir, safe);
       if (!existsSync(from))
         throw new Error(`Datei im Bundle fehlt: ${safe}`);
       copyIfExists(from, join(staging, safe));
     }
 
-    console.log("Führe Migrationen und Vault-Prüfung im Staging aus …");
+    console.log("Führe Migrationen, Erweiterungs- und Vault-Prüfung im Staging aus …");
     const child = Bun.spawnSync({
       cmd: [process.execPath, "run", join(config.root, "tools", "restore-verify.ts")],
       cwd: config.root,
-      env: { ...process.env, TEC_DATA_DIR: staging, TEC_VAULT_KEY: "" },
+      env: { ...process.env, TEC_DATA_DIR: staging, TEC_PLUGIN_DIR: join(staging, "plugins"), TEC_VAULT_KEY: "" },
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -279,7 +341,8 @@ async function main() {
     if (child.exitCode !== 0 || !result.ok) {
       throw new Error(
         [
-          result.error || "Migrationen oder Vault-Prüfung fehlgeschlagen.",
+          result.error || "Migrationen, Erweiterungs- oder Vault-Prüfung fehlgeschlagen.",
+          result.plugin_error ? `Erweiterungen: ${result.plugin_error}` : "",
           result.failure_count ? `${result.failure_count} Vault-Werte nicht lesbar.` : "",
           result.plaintext_notes ? `${result.plaintext_notes} Notizen blieben unverschlüsselt.` : "",
           result.integrity === false ? "SQLite-Integritätsprüfung fehlgeschlagen." : "",
@@ -293,7 +356,9 @@ async function main() {
       rmSync(join(staging, "tecstation.sqlite-wal"), { force: true });
     if (existsSync(join(staging, "tecstation.sqlite-shm")))
       rmSync(join(staging, "tecstation.sqlite-shm"), { force: true });
-    console.log(`Staging OK: ${result.entries || 0} Vault-Einträge, ${result.decrypted || 0} Werte entschlüsselt.`);
+    console.log(
+      `Staging OK: ${result.entries || 0} Vault-Einträge, ${result.decrypted || 0} Werte entschlüsselt, ${result.plugins || 0} Erweiterungen geprüft.`,
+    );
   } catch (error: any) {
     rmSync(staging, { recursive: true, force: true });
     fail(`${String(error?.message || error)}\nDie Live-Daten sind unverändert.`);
@@ -304,8 +369,19 @@ async function main() {
     moveIntoPlace(join(staging, "tecstation.sqlite"), config.dbPath);
     moveIntoPlace(join(staging, "vault.key"), join(config.dataDir, "vault.key"));
     moveIntoPlace(join(staging, "uploads"), config.uploadDir);
-    moveIntoPlace(join(staging, "signatures"), config.signatureDir);
+    if (existsSync(join(staging, "signatures"))) moveIntoPlace(join(staging, "signatures"), config.signatureDir);
     ensureDirs();
+    ensurePluginsDir();
+    clearInstalledPluginFolders(config.pluginsDir);
+    const stagedPlugins = join(staging, "plugins");
+    if (existsSync(stagedPlugins)) {
+      for (const entry of readdirSync(stagedPlugins, { withFileTypes: true })) {
+        if (!entry.isDirectory() || !PLUGIN_ID_PATTERN.test(entry.name) || PLUGIN_RESERVED_IDS.has(entry.name)) {
+          throw new Error(`Ungültiger Erweiterungsordner im Staging: ${entry.name}`);
+        }
+        moveIntoPlace(join(stagedPlugins, entry.name), join(config.pluginsDir, entry.name));
+      }
+    }
   } catch (error: any) {
     console.error(`Austausch fehlgeschlagen: ${String(error?.message || error)}`);
     try {
@@ -315,11 +391,15 @@ async function main() {
       console.error(`ROLLBACK FEHLGESCHLAGEN: ${String(rollbackError?.message || rollbackError)}`);
       console.error(`Bitte Daten manuell aus ${safety.directory} wiederherstellen.`);
     }
+    cleanupExternalTemp();
     process.exit(1);
   }
 
   rmSync(staging, { recursive: true, force: true });
-  console.log("Restore abgeschlossen. Datenbank, Key, Uploads und Signaturen wurden gemeinsam ersetzt.");
+  cleanupExternalTemp();
+  console.log(
+    `Restore abgeschlossen. Datenbank, Key, Dateien${restoredPlugins.length ? " und Erweiterungen" : ""} wurden gemeinsam ersetzt.`,
+  );
   console.log(`Sicherheitskopie des vorherigen Stands: ${safety.directory}`);
   console.log("Server jetzt starten und die Vault-Einträge stichprobenartig prüfen.");
 }

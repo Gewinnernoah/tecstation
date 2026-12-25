@@ -4,12 +4,13 @@
  * The configured plugin folder (default: data/plugins) is watched by a small
  * poller. A ZIP package dropped there is validated, extracted, activated and
  * announced automatically, without restarting the server. Installed packages
- * live in <plugins>/installed/<id>; rejected packages are moved to
+ * live directly in <plugins>/<id>; rejected packages are moved to
  * <plugins>/failed so the same broken file is not retried forever.
  *
  * Extensions are trusted server-side JavaScript installed by an administrator.
- * Every route they register is still bound to the manifest permission and
- * mounted below /api/plugins/<id>.
+ * Every route, client file and asset is bound to the extension's own
+ * permission (plugin.<id>.use) and, if set, the manifest permission. Routes
+ * are mounted below /api/plugins/<id>.
  */
 
 import { createHash, randomUUID } from "node:crypto";
@@ -28,13 +29,15 @@ import {
 import { dirname, join, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { config } from "./config";
-import { audit, can, db, notify as notifyCore } from "./db";
-import { mimeFor, route, unregisterRoutes, type Handler } from "./http";
+import { audit, can, db, notify as notifyCore, removePluginPermissionGrants } from "./db";
+import { bad, mimeFor, route, unregisterRoutes, type Handler } from "./http";
 import { log as appLog } from "./logger";
 import {
   PLUGIN_ID_PATTERN,
   PLUGIN_MANIFEST_NAME,
   PLUGIN_MANIFEST_MAX_BYTES,
+  PLUGIN_RESERVED_IDS,
+  allowedPluginAsset,
   allowedPluginFileExtension,
   extractPluginFiles,
   readPluginPackage,
@@ -43,6 +46,64 @@ import {
   type PluginManifest,
 } from "./plugin-format";
 import { changed } from "./realtime";
+import { compareVersions, isValidVersion } from "./update-format";
+import { pluginPermissionFor, pluginPermissionLabel, setActivePluginPermissions } from "./plugin-permissions";
+import {
+  registerPluginNotificationChannel,
+  unregisterPluginNotificationChannel,
+  type PluginNotificationLevel,
+} from "./plugin-notify";
+import { downloadGithubReleaseAsset, normalizeGithubAssetDigest, parseGithubPluginLink, resolveGithubRelease, type GithubPluginRelease } from "./plugin-github";
+
+export type PluginGithubSource = {
+  type: "github";
+  /** Normalized repository URL used for the next check. */
+  link: string;
+  repo: string;
+  repository_url: string;
+  /** Tag, asset, URL and checksum of the installed release. */
+  release_tag: string;
+  release_url: string | null;
+  asset: string;
+  installed_version: string;
+  installed_sha256: string | null;
+  /** Explicit approval that installed the current version. */
+  approved_at: number | null;
+  approved_by: string | null;
+  latest_version: string | null;
+  latest_tag: string | null;
+  latest_asset: string | null;
+  latest_release_url: string | null;
+  latest_digest: string | null;
+  update_available: boolean;
+  last_checked_at: number | null;
+  last_error: string | null;
+  updated_at: number | null;
+};
+
+export type PluginUpdateResult = {
+  id: string;
+  status: "updated" | "available" | "current" | "skipped" | "error";
+  from_version?: string;
+  to_version?: string;
+  latest_version?: string | null;
+  tag?: string;
+  asset?: string | null;
+  approval_required?: boolean;
+  error?: string;
+};
+
+/** Typed update failure that maps directly to an HTTP status and error code. */
+export class PluginUpdateError extends Error {
+  constructor(
+    message: string,
+    public readonly code: string,
+    public readonly status = 400,
+  ) {
+    super(message);
+    this.name = "PluginUpdateError";
+  }
+}
 
 export type PluginInfo = {
   id: string;
@@ -50,12 +111,20 @@ export type PluginInfo = {
   version: string;
   description: string;
   author: string;
+  /** Core permission required by the manifest in addition to the plugin permission. */
   permission: string;
+  /** Own permission key of this extension (plugin.<id>.use). */
+  access_permission: string;
+  access_permission_label: string;
   server_loaded: boolean;
   has_client: boolean;
   client_url: string | null;
+  docs_url: string | null;
   installed_at: number;
   routes: string[];
+  repository_url: string | null;
+  source: PluginGithubSource | null;
+  update_available: boolean;
 };
 
 export type PluginFailedPackage = {
@@ -102,6 +171,14 @@ export type PluginApi = {
     dedupeKey?: string;
     dedupeHours?: number;
   }) => string | null;
+  registerNotificationChannel: (channel: {
+    label?: string;
+    isEnabled?: () => boolean;
+    minLevel?: () => string;
+    target?: () => string | null;
+    warning?: () => string | null;
+    send: (payload: any, target: string) => Promise<void> | void;
+  }) => void;
   can: (user: any, permission: string) => boolean;
   changed: (resource?: string) => void;
   log: (level: "info" | "warn" | "error", message: string, fields?: Record<string, unknown>) => void;
@@ -109,10 +186,17 @@ export type PluginApi = {
 
 const active = new Map<string, ActivePlugin>();
 const loadErrors = new Map<string, string>();
+
+function refreshActivePluginPermissions(): void {
+  setActivePluginPermissions(active.keys());
+}
 // Folder inbox entries waiting for a stable size/mtime and retry state for
 // packages that may still be in the middle of a copy.
 const inboxWatch = new Map<string, { signature: string; failedAt: number | null; quarantined: boolean }>();
 let watcher: ReturnType<typeof setInterval> | null = null;
+let updateWatcher: ReturnType<typeof setInterval> | null = null;
+let updateBootTimer: ReturnType<typeof setTimeout> | null = null;
+let lastUpdateCheckAt: number | null = null;
 let lockTail: Promise<unknown> = Promise.resolve();
 
 function withLock<T>(task: () => Promise<T>): Promise<T> {
@@ -129,7 +213,7 @@ function ownerFor(id: string) {
 }
 
 function installedRoot(): string {
-  return join(config.pluginsDir, "installed");
+  return config.pluginsDir;
 }
 
 function failedRoot(): string {
@@ -144,15 +228,73 @@ function recoveryRoot(): string {
   return join(config.pluginsDir, "recovery");
 }
 
+function ensurePluginDir(dir: string) {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  try {
+    chmodSync(dir, 0o700);
+  } catch {
+    /* Windows ACLs are managed by the installer */
+  }
+}
+
 function ensurePluginDirs() {
-  for (const dir of [config.pluginsDir, installedRoot(), failedRoot(), tmpRoot(), recoveryRoot()]) {
-    mkdirSync(dir, { recursive: true, mode: 0o700 });
+  migrateLegacyInstalledLayout();
+  for (const dir of [config.pluginsDir, failedRoot(), tmpRoot(), recoveryRoot()]) {
+    ensurePluginDir(dir);
+  }
+}
+
+/** Move plugin folders from the legacy <plugins>/installed/<id> layout to <plugins>/<id>. */
+function migrateLegacyInstalledLayout(): void {
+  ensurePluginDir(config.pluginsDir);
+  const legacy = join(config.pluginsDir, "installed");
+  if (!existsSync(legacy)) return;
+  let isDirectory = false;
+  try {
+    isDirectory = statSync(legacy).isDirectory();
+  } catch {
+    return;
+  }
+  if (!isDirectory) return;
+  let moved = 0;
+  let entries: any[];
+  try {
+    entries = readdirSync(legacy, { withFileTypes: true });
+  } catch (error) {
+    appLog("warn", "legacy plugin folder could not be read", { error: errorText(error) });
+    return;
+  }
+  for (const entry of entries) {
+    if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
+    if (PLUGIN_RESERVED_IDS.has(entry.name)) {
+      appLog("warn", "legacy plugin folder uses a reserved name and was left untouched", { id: entry.name });
+      continue;
+    }
+    const source = join(legacy, entry.name);
+    const target = join(installedRoot(), entry.name);
+    if (existsSync(target)) {
+      appLog("warn", "legacy plugin folder skipped because the target folder already exists", { id: entry.name });
+      continue;
+    }
     try {
-      chmodSync(dir, 0o700);
-    } catch {
-      /* Windows ACLs are managed by the installer */
+      renameSync(source, target);
+      moved += 1;
+    } catch (error) {
+      appLog("error", "legacy plugin folder migration failed", { id: entry.name, error: errorText(error) });
     }
   }
+  // Runtime copies from the old layout are stale and rebuilt on activation.
+  try {
+    rmSync(join(legacy, ".runs"), { recursive: true, force: true });
+  } catch {
+    /* stale runtime copies are ignored */
+  }
+  try {
+    if (!readdirSync(legacy).length) rmSync(legacy, { recursive: true, force: true });
+  } catch {
+    /* keep a non-empty legacy folder for manual inspection */
+  }
+  if (moved) appLog("info", "legacy plugin folders migrated", { moved });
 }
 
 function errorText(error: unknown): string {
@@ -206,6 +348,8 @@ export function readPluginStoreValue(pluginId: string, key: string, fallback: un
 function createPluginApi(id: string, manifest: PluginManifest, recordRoutes: string[]): PluginApi {
   const base = `/api/plugins/${id}`;
   const prefix = `plugin:${id}:`;
+  const accessPermission = pluginPermissionFor(id);
+  const corePermission = manifest.permission !== "authenticated" ? manifest.permission : null;
   const register = (method: string, path: string, handler: Handler) => {
     if (typeof handler !== "function") throw new Error("Plugin-Route braucht eine Handler-Funktion.");
     const verb = String(method || "").toUpperCase();
@@ -221,10 +365,13 @@ function createPluginApi(id: string, manifest: PluginManifest, recordRoutes: str
     const fullPath = `${base}${suffix}`;
     const key = `${verb} ${fullPath}`;
     if (recordRoutes.includes(key)) throw new Error(`Plugin-Route doppelt registriert: ${verb} ${suffix}`);
-    route(verb, fullPath, handler, {
-      owner: ownerFor(id),
-      ...(manifest.permission === "authenticated" ? {} : { permission: manifest.permission }),
-    });
+    const guarded: Handler = corePermission
+      ? async (ctx) => {
+          if (!can(ctx.user, corePermission)) throw bad("Für diese Aktion fehlt die Berechtigung.", 403, "FORBIDDEN");
+          return handler(ctx);
+        }
+      : handler;
+    route(verb, fullPath, guarded, { owner: ownerFor(id), permission: accessPermission });
     recordRoutes.push(key);
   };
   const checkStoreKey = (key: unknown) => {
@@ -297,6 +444,33 @@ function createPluginApi(id: string, manifest: PluginManifest, recordRoutes: str
         dedupeHours: Number.isFinite(dedupeHours) ? dedupeHours : undefined,
       });
     },
+    registerNotificationChannel(channel) {
+      if (!channel || typeof channel !== "object" || typeof channel.send !== "function")
+        throw new Error("Erweiterungs-Benachrichtigungskanal braucht eine send-Funktion.");
+      const levels: PluginNotificationLevel[] = ["info", "success", "warn", "crit"];
+      const label = String(channel.label ?? manifest.name ?? id).trim().slice(0, 80) || id;
+      registerPluginNotificationChannel({
+        id,
+        label,
+        isEnabled: () => (typeof channel.isEnabled === "function" ? Boolean(channel.isEnabled()) : true),
+        minLevel: () => {
+          const value = typeof channel.minLevel === "function" ? String(channel.minLevel() || "") : "";
+          return levels.includes(value as PluginNotificationLevel) ? (value as PluginNotificationLevel) : "warn";
+        },
+        target: () => {
+          const value = typeof channel.target === "function" ? channel.target() : "";
+          return value ? String(value).slice(0, 1000) : null;
+        },
+        warning:
+          typeof channel.warning === "function"
+            ? () => {
+                const value = channel.warning?.();
+                return value ? String(value).slice(0, 300) : null;
+              }
+            : undefined,
+        send: channel.send,
+      });
+    },
     can(user, permission) {
       return can(user, String(permission ?? ""));
     },
@@ -312,6 +486,7 @@ function createPluginApi(id: string, manifest: PluginManifest, recordRoutes: str
 
 async function deactivateRecord(record: ActivePlugin): Promise<void> {
   unregisterRoutes(ownerFor(record.manifest.id));
+  unregisterPluginNotificationChannel(record.manifest.id);
   if (record.cleanup) {
     try {
       await record.cleanup();
@@ -348,7 +523,7 @@ function copyRuntimeFiles(source: string, target: string): void {
 }
 
 function runsRoot(): string {
-  return join(installedRoot(), ".runs");
+  return join(config.pluginsDir, ".runs");
 }
 
 function pruneRuns() {
@@ -367,6 +542,7 @@ async function activateInstalled(manifest: PluginManifest, dir: string): Promise
   const id = manifest.id;
   const owner = ownerFor(id);
   unregisterRoutes(owner);
+  unregisterPluginNotificationChannel(id);
   const routes: string[] = [];
   let cleanup: (() => unknown) | null = null;
   let serverLoaded = false;
@@ -396,6 +572,7 @@ async function activateInstalled(manifest: PluginManifest, dir: string): Promise
       else if (typeof imported.deactivate === "function") cleanup = () => imported.deactivate(api);
       serverLoaded = true;
     }
+    ensurePluginGithubSource(manifest);
     return {
       manifest,
       dir,
@@ -408,6 +585,7 @@ async function activateInstalled(manifest: PluginManifest, dir: string): Promise
     };
   } catch (error) {
     unregisterRoutes(owner);
+    unregisterPluginNotificationChannel(id);
     if (cleanup) {
       try {
         await cleanup();
@@ -426,8 +604,144 @@ async function activateInstalled(manifest: PluginManifest, dir: string): Promise
   }
 }
 
+const BUNDLED_PLUGIN_IDS = new Set([
+  "3d-print",
+  "baukasten",
+  "checklists",
+  "consumable-orders",
+  "duty-roster",
+  "email-notify",
+  "equipment-licenses",
+  "erklaerung",
+  "events",
+  "maintenance-board",
+  "network-diagnostics",
+  "password-manager",
+  "shift-handover",
+  "stashcat",
+  "today-overview",
+]);
+const BUNDLED_PLUGIN_DOCS_BASE = "https://github.com/Gewinnernoah/tecstation/blob/main/tools/plugin-src";
+const PLUGIN_SOURCE_PREFIX = "plugin-source:";
+
+function pluginSourceKey(id: string): string {
+  return `${PLUGIN_SOURCE_PREFIX}${id}`;
+}
+
+/** Run a task while plugin updates, removals and folder scans are locked out. */
+export async function withPluginBackupLock<T>(task: () => Promise<T> | T): Promise<T> {
+  return withLock(async () => task());
+}
+
+/** Read the stored GitHub source of an installed extension. */
+export function readPluginSource(id: string): PluginGithubSource | null {
+  if (!PLUGIN_ID_PATTERN.test(id)) return null;
+  const row = db.query("SELECT value FROM meta WHERE key = ?").get(pluginSourceKey(id)) as { value: string } | null;
+  if (!row) return null;
+  try {
+    const parsed = JSON.parse(row.value);
+    if (!parsed || typeof parsed !== "object" || parsed.type !== "github" || typeof parsed.link !== "string" || typeof parsed.repo !== "string")
+      return null;
+    const textOrNull = (value: unknown) => (typeof value === "string" && value ? value : null);
+    const numberOrNull = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? value : null);
+    return {
+      ...parsed,
+      release_url: textOrNull(parsed.release_url),
+      installed_sha256: textOrNull(parsed.installed_sha256),
+      approved_at: numberOrNull(parsed.approved_at),
+      approved_by: textOrNull(parsed.approved_by),
+      latest_asset: textOrNull(parsed.latest_asset),
+      latest_release_url: textOrNull(parsed.latest_release_url),
+      latest_digest: normalizeGithubAssetDigest(parsed.latest_digest),
+    } as PluginGithubSource;
+  } catch {
+    return null;
+  }
+}
+
+function writePluginSource(id: string, source: PluginGithubSource): void {
+  db.query("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(
+    pluginSourceKey(id),
+    JSON.stringify(source),
+  );
+}
+
+function updatePluginSource(id: string, patch: Partial<PluginGithubSource>): PluginGithubSource | null {
+  const current = readPluginSource(id);
+  if (!current) return null;
+  const next = { ...current, ...patch };
+  writePluginSource(id, next);
+  return next;
+}
+
+/** Derive the update repository for packages installed from the folder or before source tracking existed. */
+function githubRepoForManifest(manifest: PluginManifest): string | null {
+  const candidates: string[] = [];
+  if (manifest.repository) candidates.push(manifest.repository);
+  if (BUNDLED_PLUGIN_IDS.has(manifest.id)) candidates.push(`https://github.com/Gewinnernoah/tecstation-plugin-${manifest.id}`);
+  for (const candidate of candidates) {
+    try {
+      const parsed = parseGithubPluginLink(candidate);
+      return `https://github.com/${parsed.repo}`;
+    } catch {
+      /* try the next candidate or leave the plugin without an update source */
+    }
+  }
+  return null;
+}
+
+function ensurePluginGithubSource(manifest: PluginManifest): void {
+  const current = readPluginSource(manifest.id);
+  if (current) {
+    if (current.installed_version !== manifest.version) {
+      updatePluginSource(manifest.id, { installed_version: manifest.version });
+    }
+    return;
+  }
+  const link = githubRepoForManifest(manifest);
+  if (!link) return;
+  const repo = link.slice("https://github.com/".length);
+  writePluginSource(manifest.id, {
+    type: "github",
+    link,
+    repo,
+    repository_url: link,
+    release_tag: "",
+    release_url: null,
+    asset: "",
+    installed_version: manifest.version,
+    installed_sha256: null,
+    approved_at: null,
+    approved_by: null,
+    latest_version: null,
+    latest_tag: null,
+    latest_asset: null,
+    latest_release_url: null,
+    latest_digest: null,
+    update_available: false,
+    last_checked_at: null,
+    last_error: null,
+    updated_at: null,
+  });
+}
+
+function pluginDocsUrl(record: ActivePlugin): string | null {
+  if (record.manifest.docs) return record.manifest.docs;
+  // Older installs of the bundled extensions predate the manifest docs field.
+  if (BUNDLED_PLUGIN_IDS.has(record.manifest.id)) return `${BUNDLED_PLUGIN_DOCS_BASE}/${record.manifest.id}/README.md`;
+  try {
+    const readme = readdirSync(record.dir).find(
+      (entry) => entry.toLowerCase() === "readme.md" && statSync(join(record.dir, entry)).isFile(),
+    );
+    return readme ? `/api/plugins/${record.manifest.id}/assets/${encodeURIComponent(readme)}` : null;
+  } catch {
+    return null;
+  }
+}
+
 function toInfo(record: ActivePlugin): PluginInfo {
   const version = record.clientHash ? `?v=${record.clientHash}` : "";
+  const source = readPluginSource(record.manifest.id);
   return {
     id: record.manifest.id,
     name: record.manifest.name,
@@ -435,11 +749,17 @@ function toInfo(record: ActivePlugin): PluginInfo {
     description: record.manifest.description,
     author: record.manifest.author,
     permission: record.manifest.permission,
+    access_permission: pluginPermissionFor(record.manifest.id),
+    access_permission_label: pluginPermissionLabel(record.manifest.name),
     server_loaded: record.serverLoaded,
     has_client: Boolean(record.manifest.client),
     client_url: record.manifest.client ? `/api/plugins/${record.manifest.id}/client.js${version}` : null,
+    docs_url: pluginDocsUrl(record),
     installed_at: record.installedAt,
     routes: [...record.routes],
+    repository_url: record.manifest.repository || source?.repository_url || null,
+    source,
+    update_available: Boolean(source?.update_available),
   };
 }
 
@@ -592,6 +912,7 @@ async function processZipFileUnlocked(zipPath: string): Promise<{ record: Active
       movedOld = false;
     }
     rmSync(stagingDir, { recursive: true, force: true });
+    refreshActivePluginPermissions();
     return { record: next, action: wasInstalled ? "updated" : "installed" };
   } catch (error) {
     rmSync(stagingDir, { recursive: true, force: true });
@@ -620,6 +941,7 @@ async function processZipFileUnlocked(zipPath: string): Promise<{ record: Active
         try {
           const restored = await activateInstalled(oldRecord.manifest, targetDir);
           active.set(id, restored);
+          refreshActivePluginPermissions();
           loadErrors.delete(id);
         } catch (restoreError) {
           loadErrors.set(id, `Vorherige Version konnte nicht reaktiviert werden: ${errorText(restoreError)}`);
@@ -631,6 +953,7 @@ async function processZipFileUnlocked(zipPath: string): Promise<{ record: Active
         loadErrors.set(id, previousLoadError);
       }
     }
+    refreshActivePluginPermissions();
     throw error;
   }
 }
@@ -639,7 +962,7 @@ function pruneTmp() {
   // Remove stale upload temp files left behind by a crash.
   if (existsSync(config.pluginsDir)) {
     for (const entry of readdirSync(config.pluginsDir)) {
-      if (!entry.startsWith(".upload-") || !entry.endsWith(".tmp")) continue;
+      if (!(entry.startsWith(".upload-") || entry.startsWith(".github-")) || !entry.endsWith(".tmp")) continue;
       try {
         rmSync(join(config.pluginsDir, entry), { force: true });
       } catch {
@@ -663,7 +986,7 @@ async function loadInstalledUnlocked(): Promise<number> {
   const dir = installedRoot();
   if (!existsSync(dir)) return 0;
   for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
-    if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
+    if (!entry.isDirectory() || entry.name.startsWith(".") || PLUGIN_RESERVED_IDS.has(entry.name)) continue;
     const pluginDir = join(dir, entry.name);
     try {
       const manifest = manifestFromDir(pluginDir);
@@ -673,6 +996,7 @@ async function loadInstalledUnlocked(): Promise<number> {
       if (manifest.client) resolvePluginFile(pluginDir, manifest.client, "Clientdatei");
       const record = await activateInstalled(manifest, pluginDir);
       active.set(manifest.id, record);
+      refreshActivePluginPermissions();
       loadErrors.delete(manifest.id);
       loaded += 1;
     } catch (error) {
@@ -767,7 +1091,7 @@ async function scanInboxUnlocked(options: { requireStable?: boolean } = {}): Pro
 }
 
 /** Start the plugin runtime, load installed extensions and process the inbox. */
-export async function initializePlugins(): Promise<void> {
+export async function initializePlugins(options: { watchers?: boolean } = {}): Promise<void> {
   ensurePluginDirs();
   pruneTmp();
   pruneRuns();
@@ -782,17 +1106,41 @@ export async function initializePlugins(): Promise<void> {
       load_errors: loadErrors.size,
     });
   });
-  if (!watcher) {
-    watcher = setInterval(() => {
-      void scanPluginsNow({ requireStable: true }).catch((error) => appLog("error", "plugin folder scan failed", { error: errorText(error) }));
-    }, config.pluginScanSeconds * 1000);
-    (watcher as any).unref?.();
+  if (options.watchers !== false) {
+    if (!watcher) {
+      watcher = setInterval(() => {
+        void scanPluginsNow({ requireStable: true }).catch((error) => appLog("error", "plugin folder scan failed", { error: errorText(error) }));
+      }, config.pluginScanSeconds * 1000);
+      (watcher as any).unref?.();
+    }
+    startPluginUpdateWatcher();
   }
+}
+
+function startPluginUpdateWatcher(): void {
+  if (updateWatcher || updateBootTimer || config.pluginUpdateCheckMinutes <= 0) return;
+  const intervalMs = config.pluginUpdateCheckMinutes * 60_000;
+  const run = () => {
+    void runPluginUpdateCheck({ automatic: true }).catch((error) =>
+      appLog("error", "plugin update check failed", { error: errorText(error) }),
+    );
+  };
+  updateBootTimer = setTimeout(() => {
+    updateBootTimer = null;
+    run();
+  }, Math.min(15_000, intervalMs));
+  (updateBootTimer as any).unref?.();
+  updateWatcher = setInterval(run, intervalMs);
+  (updateWatcher as any).unref?.();
 }
 
 export function stopPluginWatcher(): void {
   if (watcher) clearInterval(watcher);
   watcher = null;
+  if (updateWatcher) clearInterval(updateWatcher);
+  updateWatcher = null;
+  if (updateBootTimer) clearTimeout(updateBootTimer);
+  updateBootTimer = null;
 }
 
 /** Stop scanning and call every active plugin's cleanup/deactivate hook on shutdown. */
@@ -803,6 +1151,7 @@ export async function shutdownPlugins(): Promise<void> {
       await deactivateRecord(record);
     }
     active.clear();
+    refreshActivePluginPermissions();
   });
 }
 
@@ -813,53 +1162,462 @@ export async function scanPluginsNow(
   return withLock(() => scanInboxUnlocked(options));
 }
 
-/** Install a ZIP uploaded through the admin UI (or the API). It lands in the plugin folder first. */
-export async function installUploadedPlugin(
+/** Install validated package bytes from a GitHub release while the plugin lock is held. */
+async function installPluginBytesUnlocked(
   originalName: string,
   bytes: Uint8Array,
-): Promise<{ plugin: PluginInfo; action: "installed" | "updated" }> {
-  if (!/\.zip$/i.test(String(originalName || ""))) throw new Error("Erweiterungen müssen als .zip-Datei hochgeladen werden.");
+): Promise<{ record: ActivePlugin; action: "installed" | "updated" }> {
   if (!bytes?.length) throw new Error("Die Datei ist leer.");
   if (bytes.length > config.pluginMaxBytes)
     throw new Error(`Die Datei ist zu groß (maximal ${Math.round(config.pluginMaxBytes / 1024 / 1024)} MB).`);
   ensurePluginDirs();
-  const tempPath = join(config.pluginsDir, `.upload-${randomUUID()}.tmp`);
+  const tempPath = join(config.pluginsDir, `.github-${randomUUID()}.tmp`);
+  const inboxPath = join(config.pluginsDir, `.github-${randomUUID()}.zip`);
   writeFileSync(tempPath, bytes, { mode: 0o600 });
-  const safeBase =
-    String(originalName || "plugin.zip")
-      .replace(/\.zip$/i, "")
-      .replace(/[^A-Za-z0-9._-]+/g, "_")
-      .replace(/^\.+/, "")
-      .slice(0, 60) || "plugin";
-  const inboxName = `upload-${Date.now()}-${randomUUID().slice(0, 6)}-${safeBase}.zip`;
-  const inboxPath = join(config.pluginsDir, inboxName);
+  try {
+    renameSync(tempPath, inboxPath);
+    return await processZipFileUnlocked(inboxPath);
+  } catch (error) {
+    throw new Error(errorText(error));
+  } finally {
+    rmSync(tempPath, { force: true });
+    rmSync(inboxPath, { force: true });
+  }
+}
+
+/** Install or update an extension from a GitHub repository or release link. */
+export async function installPluginFromGithub(
+  link: string,
+  options: { actorId?: string | null; ip?: string; expectedId?: string; automatic?: boolean } = {},
+): Promise<{
+  plugin: PluginInfo;
+  action: "installed" | "updated";
+  release: { repo: string; tag: string; asset: string; link: string; version: string };
+}> {
+  const resolved = await resolveGithubRelease(link);
+  const downloaded = await downloadGithubReleaseAsset(resolved);
+  let manifest: PluginManifest;
+  try {
+    manifest = readPluginPackage(downloaded.bytes).manifest;
+  } catch (error) {
+    throw new Error(errorText(error));
+  }
+  if (options.expectedId && manifest.id !== options.expectedId)
+    throw new Error(`Der GitHub-Link gehört zu keiner Aktualisierung von "${options.expectedId}" (Paket enthält "${manifest.id}").`);
   return withLock(async () => {
-    try {
-      renameSync(tempPath, inboxPath);
-      const { record, action } = await processZipFileUnlocked(inboxPath);
-      rmSync(inboxPath, { force: true });
-      appLog("info", "plugin uploaded", {
-        id: record.manifest.id,
+    const id = manifest.id;
+    const now = Date.now();
+    const { record, action } = await installPluginBytesUnlocked(resolved.assetName, downloaded.bytes);
+    const previous = readPluginSource(id);
+    const repositoryUrl = `https://github.com/${resolved.repo}`;
+    const source: PluginGithubSource = {
+      type: "github",
+      // Always track the repository so tag and direct-download installs keep receiving new releases.
+      link: repositoryUrl,
+      repo: resolved.repo,
+      repository_url: repositoryUrl,
+      release_tag: resolved.tag,
+      release_url: resolved.htmlUrl,
+      asset: resolved.assetName,
+      installed_version: record.manifest.version,
+      installed_sha256: downloaded.sha256,
+      approved_at: now,
+      approved_by: options.actorId ?? null,
+      latest_version: record.manifest.version,
+      latest_tag: resolved.tag,
+      latest_asset: resolved.assetName,
+      latest_release_url: resolved.htmlUrl,
+      latest_digest: resolved.assetDigest,
+      update_available: false,
+      last_checked_at: now,
+      last_error: null,
+      updated_at: action === "updated" ? now : previous?.updated_at ?? null,
+    };
+    writePluginSource(id, source);
+    appLog("info", "plugin installed from github with explicit approval", {
+      id,
+      version: record.manifest.version,
+      action,
+      repo: resolved.repo,
+      tag: resolved.tag,
+      asset: resolved.assetName,
+    });
+    audit(
+      options.actorId ?? null,
+      "plugin.installed",
+      "plugin",
+      id,
+      {
         version: record.manifest.version,
         action,
-        file: originalName,
+        source: "github",
+        repo: resolved.repo,
+        tag: resolved.tag,
+        asset: resolved.assetName,
+        release_url: resolved.htmlUrl,
+        sha256: downloaded.sha256,
+        approved: true,
+        automatic: false,
+      },
+      options.ip || "local",
+    );
+    changed("plugins");
+    return {
+      plugin: toInfo(record),
+      action,
+      release: {
+        repo: resolved.repo,
+        tag: resolved.tag,
+        asset: resolved.assetName,
+        link: resolved.link,
+        version: record.manifest.version,
+      },
+    };
+  });
+}
+
+function releaseSourceBase(
+  release: GithubPluginRelease,
+): Pick<
+  PluginGithubSource,
+  "link" | "repo" | "repository_url" | "latest_tag" | "latest_asset" | "latest_release_url" | "latest_digest"
+> {
+  const repositoryUrl = `https://github.com/${release.repo}`;
+  return {
+    link: repositoryUrl,
+    repo: release.repo,
+    repository_url: repositoryUrl,
+    latest_tag: release.tag,
+    latest_asset: release.assetName,
+    latest_release_url: release.htmlUrl,
+    latest_digest: release.assetDigest,
+  };
+}
+
+function recordUpdateCheckError(id: string, message: string): PluginUpdateResult {
+  updatePluginSource(id, { last_checked_at: Date.now(), last_error: message });
+  appLog("warn", "plugin update check failed", { id, error: message });
+  return { id, status: "error", error: message };
+}
+
+async function checkPluginUpdate(
+  id: string,
+  _options: { actorId?: string | null; ip?: string; automatic?: boolean } = {},
+): Promise<PluginUpdateResult> {
+  const record = active.get(id);
+  const source = readPluginSource(id);
+  if (!record || !source) return { id, status: "skipped" };
+  const installedVersion = record.manifest.version;
+  let release: GithubPluginRelease;
+  try {
+    release = await resolveGithubRelease(source.link);
+  } catch (error) {
+    const message = errorText(error).slice(0, 300);
+    return recordUpdateCheckError(id, message);
+  }
+  const checkedAt = Date.now();
+  const hint = release.versionHint && isValidVersion(release.versionHint) ? release.versionHint : null;
+  const currentFromHint = hint !== null && compareVersions(hint, installedVersion) <= 0;
+  const alreadyEvaluatedCurrent =
+    !source.update_available &&
+    source.latest_tag === release.tag &&
+    source.latest_version !== null &&
+    compareVersions(source.latest_version, installedVersion) <= 0;
+  const current =
+    currentFromHint ||
+    alreadyEvaluatedCurrent ||
+    (hint === null && release.tag === source.release_tag && !source.update_available);
+  if (current) {
+    const currentVersion = alreadyEvaluatedCurrent ? source.latest_version : hint ?? source.latest_version;
+    updatePluginSource(id, {
+      ...releaseSourceBase(release),
+      last_checked_at: checkedAt,
+      latest_version: currentVersion,
+      latest_tag: release.tag,
+      latest_asset: release.assetName,
+      latest_release_url: release.htmlUrl,
+      latest_digest: release.assetDigest,
+      update_available: false,
+      last_error: null,
+    });
+    return {
+      id,
+      status: "current",
+      latest_version: currentVersion,
+      tag: release.tag,
+      asset: release.assetName,
+      approval_required: false,
+    };
+  }
+  const pendingVersion = hint ?? (source.latest_tag === release.tag ? source.latest_version : null);
+  updatePluginSource(id, {
+    ...releaseSourceBase(release),
+    last_checked_at: checkedAt,
+    latest_version: pendingVersion,
+    latest_tag: release.tag,
+    latest_asset: release.assetName,
+    latest_release_url: release.htmlUrl,
+    latest_digest: release.assetDigest,
+    update_available: true,
+    last_error: null,
+  });
+  appLog("info", "plugin update available (approval required)", {
+    id,
+    installed: installedVersion,
+    available: pendingVersion ?? release.tag,
+    repo: release.repo,
+    tag: release.tag,
+    asset: release.assetName,
+  });
+  return {
+    id,
+    status: "available",
+    from_version: installedVersion,
+    to_version: pendingVersion ?? undefined,
+    latest_version: pendingVersion,
+    tag: release.tag,
+    asset: release.assetName,
+    approval_required: true,
+  };
+}
+
+/** Check installed GitHub-sourced extensions and report pending releases without installing them. */
+export async function runPluginUpdateCheck(
+  options: { ids?: string[]; actorId?: string | null; ip?: string; automatic?: boolean } = {},
+): Promise<PluginUpdateResult[]> {
+  const ids = options.ids
+    ? options.ids.filter((id) => active.has(id))
+    : [...active.keys()].filter((id) => Boolean(readPluginSource(id))).sort((a, b) => a.localeCompare(b));
+  const results: PluginUpdateResult[] = [];
+  for (const id of ids) {
+    if (!readPluginSource(id)) {
+      if (options.ids) results.push({ id, status: "skipped" });
+      continue;
+    }
+    results.push(await checkPluginUpdate(id, options));
+  }
+  lastUpdateCheckAt = Date.now();
+  return results;
+}
+
+/** Install one pending release only after explicit approval and pinned release metadata. */
+export async function updatePluginFromGithub(
+  id: string,
+  options: {
+    actorId?: string | null;
+    ip?: string;
+    approved?: boolean;
+    expectedTag?: string;
+    expectedAsset?: string;
+    expectedDigest?: string;
+  } = {},
+): Promise<PluginUpdateResult> {
+  if (!active.has(id)) throw new PluginUpdateError("Erweiterung nicht gefunden.", "NOT_FOUND", 404);
+  const initialSource = readPluginSource(id);
+  if (!initialSource) throw new PluginUpdateError("Für diese Erweiterung ist keine GitHub-Quelle hinterlegt.", "NO_SOURCE", 400);
+  // Explicit approval is mandatory for every path (web, API and CLI). Never
+  // infer it from a request field such as a spoofable client IP.
+  if (options.approved !== true)
+    throw new PluginUpdateError("Erweiterungs-Updates müssen ausdrücklich freigegeben werden.", "APPROVAL_REQUIRED", 400);
+  const installedVersion = active.get(id)!.manifest.version;
+  const requestedTag = String(options.expectedTag || "").trim();
+  const requestedAsset = String(options.expectedAsset || "").trim();
+  const requestedDigest = normalizeGithubAssetDigest(options.expectedDigest);
+  const pendingTag = initialSource.update_available ? initialSource.latest_tag || "" : "";
+  const pendingAsset = initialSource.update_available ? initialSource.latest_asset || "" : "";
+  const pendingDigest = initialSource.update_available ? initialSource.latest_digest : null;
+  if (requestedTag && pendingTag && requestedTag !== pendingTag)
+    throw new PluginUpdateError("Die freigegebene Version passt nicht zum geprüften Update. Bitte erneut prüfen.", "RELEASE_CHANGED", 409);
+  if (requestedAsset && pendingAsset && requestedAsset !== pendingAsset)
+    throw new PluginUpdateError("Die freigegebene Datei passt nicht zum geprüften Update. Bitte erneut prüfen.", "RELEASE_CHANGED", 409);
+  if (requestedDigest && pendingDigest && requestedDigest !== pendingDigest)
+    throw new PluginUpdateError("Die Prüfsumme passt nicht zum geprüften Update. Bitte erneut prüfen.", "RELEASE_CHANGED", 409);
+  const expectedTag = requestedTag || pendingTag;
+  const expectedAsset = requestedAsset || pendingAsset;
+  const expectedDigest = requestedDigest || pendingDigest;
+  if (!expectedTag || !expectedAsset) {
+    throw new PluginUpdateError(
+      "Für diese Erweiterung liegt kein geprüftes Update vor. Bitte zuerst auf Updates prüfen und die angezeigte Version freigeben.",
+      "NO_PENDING_UPDATE",
+      409,
+    );
+  }
+
+  let release: GithubPluginRelease;
+  try {
+    release = await resolveGithubRelease(initialSource.link);
+  } catch (error) {
+    const message = errorText(error).slice(0, 300);
+    updatePluginSource(id, { last_checked_at: Date.now(), last_error: message });
+    appLog("warn", "plugin update release lookup failed", { id, error: message });
+    return { id, status: "error", error: message };
+  }
+  if (expectedTag && release.tag !== expectedTag) {
+    updatePluginSource(id, { last_checked_at: Date.now(), last_error: "Release hat sich seit der Prüfung geändert." });
+    throw new PluginUpdateError(
+      `Das Release hat sich seit der Prüfung geändert (${expectedTag} → ${release.tag}). Bitte erneut prüfen und freigeben.`,
+      "RELEASE_CHANGED",
+      409,
+    );
+  }
+  if (expectedAsset && release.assetName !== expectedAsset) {
+    updatePluginSource(id, { last_checked_at: Date.now(), last_error: "Release-Datei hat sich seit der Prüfung geändert." });
+    throw new PluginUpdateError(
+      `Die Release-Datei hat sich seit der Prüfung geändert (${expectedAsset} → ${release.assetName}). Bitte erneut prüfen und freigeben.`,
+      "RELEASE_CHANGED",
+      409,
+    );
+  }
+  if (expectedDigest && release.assetDigest && release.assetDigest !== expectedDigest) {
+    updatePluginSource(id, { last_checked_at: Date.now(), last_error: "Prüfsumme hat sich seit der Prüfung geändert." });
+    throw new PluginUpdateError(
+      "Die Prüfsumme des Release-Pakets hat sich seit der Prüfung geändert. Bitte erneut prüfen und freigeben.",
+      "RELEASE_CHANGED",
+      409,
+    );
+  }
+
+  let downloaded: { bytes: Uint8Array; sha256: string };
+  try {
+    downloaded = await downloadGithubReleaseAsset(release);
+  } catch (error) {
+    const message = errorText(error).slice(0, 300);
+    updatePluginSource(id, { last_checked_at: Date.now(), last_error: message, update_available: true });
+    appLog("warn", "plugin update download failed", { id, error: message });
+    if (/SHA-256-Prüfsumme/i.test(message))
+      throw new PluginUpdateError(message, "CHECKSUM_MISMATCH", 409);
+    return { id, status: "error", error: message, tag: release.tag, asset: release.assetName };
+  }
+  if (expectedDigest && `sha256:${downloaded.sha256}` !== expectedDigest) {
+    const message = "Die heruntergeladene Datei entspricht nicht der freigegebenen SHA-256-Prüfsumme.";
+    updatePluginSource(id, { last_checked_at: Date.now(), last_error: message, update_available: true });
+    appLog("warn", "plugin update checksum mismatch", { id, tag: release.tag, asset: release.assetName });
+    throw new PluginUpdateError(message, "CHECKSUM_MISMATCH", 409);
+  }
+
+  let manifest: PluginManifest;
+  try {
+    manifest = readPluginPackage(downloaded.bytes).manifest;
+  } catch (error) {
+    const message = `Release-Paket ungültig: ${errorText(error)}`.slice(0, 300);
+    updatePluginSource(id, {
+      ...releaseSourceBase(release),
+      last_checked_at: Date.now(),
+      latest_version: initialSource.latest_version,
+      update_available: true,
+      last_error: message,
+    });
+    appLog("warn", "plugin update package invalid", { id, error: message });
+    return { id, status: "error", error: message, latest_version: initialSource.latest_version, tag: release.tag };
+  }
+  if (manifest.id !== id) {
+    const message = `Release enthält die Erweiterung "${manifest.id}" statt "${id}".`;
+    updatePluginSource(id, {
+      ...releaseSourceBase(release),
+      last_checked_at: Date.now(),
+      latest_version: initialSource.latest_version,
+      update_available: true,
+      last_error: message,
+    });
+    appLog("warn", "plugin update id mismatch", { id, found: manifest.id, repo: release.repo });
+    return { id, status: "error", error: message, tag: release.tag };
+  }
+  if (compareVersions(manifest.version, installedVersion) <= 0) {
+    updatePluginSource(id, {
+      ...releaseSourceBase(release),
+      last_checked_at: Date.now(),
+      latest_version: manifest.version,
+      update_available: false,
+      last_error: null,
+    });
+    return { id, status: "current", latest_version: manifest.version, tag: release.tag, asset: release.assetName };
+  }
+
+  return withLock(async () => {
+    const current = active.get(id);
+    if (!current || current.manifest.version !== installedVersion) return { id, status: "skipped" };
+    const latestSource = readPluginSource(id);
+    if (!latestSource) return { id, status: "skipped" };
+    try {
+      const { record: next, action } = await installPluginBytesUnlocked(release.assetName, downloaded.bytes);
+      const now = Date.now();
+      writePluginSource(id, {
+        ...latestSource,
+        ...releaseSourceBase(release),
+        release_tag: release.tag,
+        release_url: release.htmlUrl,
+        asset: release.assetName,
+        installed_version: next.manifest.version,
+        installed_sha256: downloaded.sha256,
+        approved_at: now,
+        approved_by: options.actorId ?? null,
+        latest_version: next.manifest.version,
+        latest_tag: release.tag,
+        latest_asset: release.assetName,
+        latest_release_url: release.htmlUrl,
+        latest_digest: release.assetDigest,
+        update_available: false,
+        last_checked_at: now,
+        last_error: null,
+        updated_at: now,
       });
+      appLog("info", "plugin updated from github after explicit approval", {
+        id,
+        from: installedVersion,
+        to: next.manifest.version,
+        repo: release.repo,
+        tag: release.tag,
+        asset: release.assetName,
+      });
+      audit(
+        options.actorId ?? null,
+        "plugin.installed",
+        "plugin",
+        id,
+        {
+          version: next.manifest.version,
+          previous_version: installedVersion,
+          action: "updated",
+          source: "github",
+          repo: release.repo,
+          tag: release.tag,
+          asset: release.assetName,
+          release_url: release.htmlUrl,
+          sha256: downloaded.sha256,
+          digest: release.assetDigest,
+          approved: true,
+          automatic: false,
+        },
+        options.ip || "local",
+      );
       changed("plugins");
-      return { plugin: toInfo(record), action };
+      return {
+        id,
+        status: "updated",
+        from_version: installedVersion,
+        to_version: next.manifest.version,
+        latest_version: next.manifest.version,
+        tag: release.tag,
+        asset: release.assetName,
+      };
     } catch (error) {
-      const message = errorText(error);
-      const source = existsSync(inboxPath) ? inboxPath : tempPath;
-      rmSync(tempPath, { force: true });
-      if (existsSync(source)) recordFailedZip(source, originalName, message);
-      changed("plugins");
-      throw new Error(message);
+      const message = errorText(error).slice(0, 300);
+      updatePluginSource(id, {
+        ...releaseSourceBase(release),
+        last_checked_at: Date.now(),
+        latest_version: manifest.version,
+        update_available: true,
+        last_error: message,
+      });
+      appLog("warn", "plugin update failed", { id, error: message, tag: release.tag });
+      return { id, status: "error", error: message, latest_version: manifest.version, tag: release.tag };
     }
   });
 }
 
 /** Remove an installed extension, its routes and its stored data. */
 export async function removePlugin(id: string): Promise<void> {
-  if (!PLUGIN_ID_PATTERN.test(id)) throw new Error("Ungültige Erweiterungs-Kennung.");
+  if (!PLUGIN_ID_PATTERN.test(id) || PLUGIN_RESERVED_IDS.has(id)) throw new Error("Ungültige Erweiterungs-Kennung.");
   return withLock(async () => {
     const record = active.get(id);
     const dir = join(installedRoot(), id);
@@ -867,10 +1625,13 @@ export async function removePlugin(id: string): Promise<void> {
     if (record) {
       await deactivateRecord(record);
       active.delete(id);
+      refreshActivePluginPermissions();
     }
     unregisterRoutes(ownerFor(id));
     rmSync(dir, { recursive: true, force: true });
     db.query("DELETE FROM meta WHERE key LIKE ?").run(`plugin:${id}:%`);
+    db.query("DELETE FROM meta WHERE key = ?").run(pluginSourceKey(id));
+    removePluginPermissionGrants(pluginPermissionFor(id));
     loadErrors.delete(id);
     appLog("info", "plugin removed", { id });
     changed("plugins");
@@ -888,7 +1649,15 @@ export function listActivePlugins(): PluginInfo[] {
 }
 
 export function listPluginsForUser(user: any): PluginInfo[] {
-  return listActivePlugins().filter((plugin) => plugin.permission === "authenticated" || can(user, plugin.permission));
+  if (!user) return [];
+  // Administrators always see every active extension, independent of cached
+  // session permission snapshots.
+  if (user.role === "admin") return listActivePlugins();
+  return listActivePlugins().filter(
+    (plugin) =>
+      can(user, plugin.access_permission) &&
+      (plugin.permission === "authenticated" || can(user, plugin.permission)),
+  );
 }
 
 /** Clear the rejected-package history shown in the admin plugin page. */
@@ -913,12 +1682,18 @@ export function pluginStatus(): {
   load_errors: { id: string; error: string }[];
   failed_packages: PluginFailedPackage[];
   folder: string;
+  update_check_minutes: number;
+  update_install_policy: "explicit-approval";
+  last_update_check_at: number | null;
 } {
   return {
     active: listActivePlugins(),
     load_errors: [...loadErrors.entries()].map(([id, error]) => ({ id, error })).sort((a, b) => a.id.localeCompare(b.id)),
     failed_packages: failedPackagesInner(),
     folder: config.pluginsDir,
+    update_check_minutes: config.pluginUpdateCheckMinutes,
+    update_install_policy: "explicit-approval",
+    last_update_check_at: lastUpdateCheckAt,
   };
 }
 
@@ -935,7 +1710,7 @@ export function readPluginAsset(id: string, relativePath: string): { path: strin
   const root = resolve(record.dir);
   const path = resolve(root, safe);
   if (!path.startsWith(root + sep) || !existsSync(path) || !statSync(path).isFile()) return null;
-  if (!/\.(?:css|txt|md|json|png|jpe?g|webp|gif|ico|woff2)$/i.test(safe)) return null;
+  if (!allowedPluginAsset(safe)) return null;
   return { path, mime: mimeFor(path) };
 }
 
@@ -953,5 +1728,7 @@ export function readPluginClient(id: string): { path: string; etag: string } | n
 
 export function pluginPermissionAllows(manifest: PluginManifest, user: any): boolean {
   if (!user) return false;
+  if (user.role === "admin") return true;
+  if (!can(user, pluginPermissionFor(manifest.id))) return false;
   return manifest.permission === "authenticated" || can(user, manifest.permission);
 }

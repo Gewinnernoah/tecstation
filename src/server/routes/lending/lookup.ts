@@ -41,8 +41,6 @@ GET(
     const from = parseTs(ctx.query.get("from"), now() - 7 * 86400000);
     const to = parseTs(ctx.query.get("to"), now() + 14 * 86400000);
     const scope = can(ctx.user, "lending.view_all") ? "" : "AND l.teacher_id = ?";
-    const args: any[] = [from, to];
-    if (scope) args.push(ctx.user.id);
     const loans = q<any>(
       `SELECT l.id, l.code, l.status, l.starts_at, l.due_at, l.room_id, l.teacher_id, t.display_name AS teacher_name, r.name AS room_name,
               (SELECT group_concat(i.name, ', ') FROM loan_items li JOIN items i ON i.id = li.item_id WHERE li.loan_id = l.id) AS item_names,
@@ -56,14 +54,7 @@ GET(
           "SELECT id, title, starts_at, ends_at, room_id, status, organizer_id FROM events WHERE starts_at <= ? AND ends_at >= ? ORDER BY starts_at"
         ).all(to, from)
       : [];
-    const prints = can(ctx.user, "prints.request")
-      ? q<any>(
-          `SELECT id, code, title, status, eta_at, created_at, teacher_id FROM print_jobs
-           WHERE status IN ('queued','printing','approved','paused') ${can(ctx.user, "prints.manage") ? "" : "AND teacher_id = ?"}
-           ORDER BY created_at`
-        ).all(...(can(ctx.user, "prints.manage") ? [] : [ctx.user.id]))
-      : [];
-    return ctx.json({ from, to, loans, events, prints, schedule: scheduleState() });
+    return ctx.json({ from, to, loans, events, schedule: scheduleState() });
   },
   { permission: "inventory.view" }
 );

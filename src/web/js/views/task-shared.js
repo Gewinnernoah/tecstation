@@ -2,7 +2,7 @@ import { api } from "../api.js";
 import { openFormModal } from "../form-modal.js";
 import { router } from "../router.js";
 import { PROJECT_ROLE_LABELS, RECURRENCE_LABELS, TASK_STATUSES, TASK_STATUS_LABELS } from "../../../shared/domain.js";
-import { avatar, badge, confirmDialog, esc, fmtDate, fmtDateTime, fmtDur, fmtTime, handleFormError, icon, openModal, PRIORITY, toast } from "../ui.js";
+import { avatar, badge, comboboxHtml, confirmDialog, esc, fmtDate, fmtDateTime, fmtDur, fmtTime, handleFormError, icon, openModal, PRIORITY, toast } from "../ui.js";
 
 const STATUS_TONES = { backlog: "neutral", planned: "info", in_progress: "warn", review: "purple", test: "info", done: "ok" };
 const STATUS = Object.fromEntries(TASK_STATUSES.map((status) => [status, [TASK_STATUS_LABELS[status], STATUS_TONES[status] || "neutral"]]));
@@ -74,6 +74,7 @@ function checker(task) {
 }
 
 function taskCard(task, options = {}) {
+  const dragAttrs = options.draggable === false ? "" : ` draggable="true" aria-keyshortcuts="Alt+ArrowLeft Alt+ArrowRight" title="Alt+Pfeil links/rechts verschiebt die Aufgabe zwischen Spalten"`;
   const labels = (task.labels || []).slice(0, 4).map((label) => `<span class="task-label" style="--label:${esc(label.color)}">${esc(label.name)}</span>`).join("");
   const meta = [
     task.due_at ? `<span class="task-meta-item ${task.overdue ? "is-overdue" : ""}">${icon("calendar", 12)} ${esc(dueLabel(task))}</span>` : "",
@@ -83,7 +84,7 @@ function taskCard(task, options = {}) {
     task.estimate_minutes ? `<span class="task-meta-item">${icon("clock", 12)} ${esc(fmtDur(task.estimate_minutes))}</span>` : "",
   ].join("");
   return `<a class="task-card ${task.status === "done" ? "task-card--done" : ""} ${task.timer_running ? "task-card--running" : ""}"
-      href="#${taskHref(task.id)}" draggable="true" aria-keyshortcuts="Alt+ArrowLeft Alt+ArrowRight" title="Alt+Pfeil links/rechts verschiebt die Aufgabe zwischen Spalten" data-task-card data-task-id="${esc(task.id)}"
+      href="#${taskHref(task.id)}"${dragAttrs} data-task-card data-task-id="${esc(task.id)}"
       data-assignee="${esc(task.assignee_id || "")}" data-priority="${esc(task.priority)}" data-status="${esc(task.status)}"
       data-labels="${esc((task.labels || []).map((label) => label.id).join(","))}" data-sprint="${esc(task.sprint_id || "")}"
       data-due="${task.due_at || ""}" data-title="${esc(`${task.title} ${task.description || ""} ${tagsOf(task.tags).join(" ")}`.toLowerCase())}">
@@ -94,7 +95,7 @@ function taskCard(task, options = {}) {
       </div>
       ${labels ? `<div class="task-labels">${labels}</div>` : ""}
       <div class="task-card-meta">
-        <span class="task-assignee">${task.assignee_name ? avatar(task.assignee_name, task.assignee_color, "avatar--xs") : `<span class="task-unassigned">${icon("users", 12)}</span>`}</span>
+        <span class="task-assignee">${task.assignee_name ? avatar(task.assignee_name, task.assignee_color, "avatar--xs", task.assignee_avatar_file) : `<span class="task-unassigned">${icon("users", 12)}</span>`}</span>
         <span class="grow"></span>
         ${meta}
       </div>
@@ -135,7 +136,7 @@ function taskModalBody(projectData, task, opts) {
     <div class="form-grid task-form-grid">
       <div class="field"><label>Board</label><select class="input" id="task-board">${selectOptions(boards, "id", "name", boardId)}</select></div>
       <div class="field"><label>Spalte</label><select class="input" id="task-column">${columns.filter((column) => column.board_id === boardId).map((column) => `<option value="${esc(column.id)}" ${column.id === columnId ? "selected" : ""}>${esc(column.name)}</option>`).join("")}</select></div>
-      <div class="field"><label>Verantwortlich</label><select class="input" id="task-assignee">${memberOptions(projectData.members || [], task?.assignee_id || "")}</select></div>
+      <div class="field"><label for="task-assignee-search">Verantwortlich</label>${comboboxHtml({ id: "task-assignee", value: task?.assignee_id || "", allowEmpty: true, options: (projectData.members || []).map((member) => ({ id: member.user_id, label: member.display_name, sub: member.username ? `@${member.username}` : "" })), placeholder: "Person suchen – Name eintippen …", emptyHint: "Bitte Namen eingeben. Leer lassen = nicht zugewiesen." })}</div>
       <div class="field"><label>Priorität</label><select class="input" id="task-priority">${Object.entries(PRIORITY).map(([key, value]) => `<option value="${key}" ${(task?.priority || "normal") === key ? "selected" : ""}>${value[0]}</option>`).join("")}</select></div>
       <div class="field"><label>Fällig</label><input class="input" type="datetime-local" id="task-due" value="${esc(dateTimeInput(task?.due_at))}" /></div>
       <div class="field"><label>Start</label><input class="input" type="datetime-local" id="task-start" value="${esc(dateTimeInput(task?.start_at))}" /></div>
@@ -313,11 +314,11 @@ function openProjectSettings(data, people = [], onChanged) {
     </div>
     <div class="task-settings-panel hidden" data-ps-panel="members">
       <div class="task-settings-list">${members.map((member) => `<div class="task-settings-row">
-        <div class="row" style="gap:8px">${avatar(member.display_name, member.avatar_color, "avatar--xs")}<div><b>${esc(member.display_name)}</b><div class="faint tiny">@${esc(member.username)}</div></div></div>
+        <div class="row" style="gap:8px">${avatar(member.display_name, member.avatar_color, "avatar--xs", member.avatar_file)}<div><b>${esc(member.display_name)}</b><div class="faint tiny">@${esc(member.username)}</div></div></div>
         <div class="row" style="gap:6px"><select class="input input--sm" data-member-role="${esc(member.user_id)}">${Object.entries(ROLE_LABELS).map(([key, label]) => `<option value="${key}" ${member.role === key ? "selected" : ""}>${label}</option>`).join("")}</select><button class="icon-btn" data-member-remove="${esc(member.user_id)}" title="Entfernen">${icon("x", 14)}</button></div>
       </div>`).join("")}</div>
       <div class="task-settings-add">
-        <select class="input" id="ps-member-user">${people.map((person) => `<option value="${esc(person.id)}">${esc(person.display_name)} · @${esc(person.username)}</option>`).join("")}</select>
+        ${comboboxHtml({ id: "ps-member-user", options: people.map((person) => ({ id: person.id, label: person.display_name, sub: `@${person.username}` })), placeholder: "Person suchen – Name eintippen …", emptyHint: "Bitte Namen eingeben, um passende Personen zu sehen." })}
         <select class="input" id="ps-member-role">${Object.entries(ROLE_LABELS).map(([key, label]) => `<option value="${key}">${label}</option>`).join("")}</select>
         <button class="btn btn--soft" id="ps-member-add">Hinzufügen</button>
       </div>

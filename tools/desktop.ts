@@ -6,9 +6,9 @@
  * No personal browser data, extensions or sync state is used.
  *
  * Usage:
- *   bun run desktop                 app window at /#/kiosk
+ *   bun run desktop                 app window at /#/kiosk (Beenden closes the window)
  *   bun run desktop -- --window     normal app window at /#/dashboard
- *   bun run desktop -- --kiosk      full kiosk mode (no window controls)
+ *   bun run desktop -- --kiosk      full kiosk mode (Beenden signs out if the window cannot close)
  *   bun run desktop -- --url http://127.0.0.1:8787/#/wall
  *
  * Environment:
@@ -33,7 +33,7 @@ function argValue(name: string) {
 
 const kiosk = args.includes("--kiosk");
 const windowed = args.includes("--window");
-const startHash = kiosk ? "/#/kiosk" : windowed ? "/#/dashboard" : "/#/kiosk";
+const startHash = kiosk ? "/#/kiosk?desktop=1&fullscreen=1" : windowed ? "/#/dashboard" : "/#/kiosk?desktop=1";
 const startUrl = argValue("--url") || process.env.TECSTATION_URL || `${baseUrl}${startHash}`;
 const profileDir = resolve(
   argValue("--profile") || process.env.TECSTATION_PROFILE || join(root, "data", "desktop-profile")

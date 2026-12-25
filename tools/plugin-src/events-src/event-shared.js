@@ -1,5 +1,5 @@
-import { badge, esc, fmtDate, fmtTime, icon, ITEM_STATUS, PRIORITY } from "../ui.js";
-import { EVENT_STATUS_LABELS, EVENT_TYPE_LABELS, SCHEDULE_KIND_LABELS } from "../../../shared/domain.js";
+import { badge, esc, fmtDate, fmtTime, icon, ITEM_STATUS, PRIORITY } from "/js/ui.js";
+import { EVENT_STATUS_LABELS, EVENT_TYPE_LABELS, SCHEDULE_KIND_LABELS } from "/shared/domain.js";
 
 function euro(cents) {
   return new Intl.NumberFormat("de-DE", { style: "currency", currency: "EUR", minimumFractionDigits: 2, maximumFractionDigits: 2 }).format((Number(cents) || 0) / 100);

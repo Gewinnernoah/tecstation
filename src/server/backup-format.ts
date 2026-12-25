@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { relative } from "node:path";
 import { backupKeyPath, verifyBackupFiles } from "./backup-verification";
+import { validateBackupPluginEntries, type BackupPluginInfo } from "./backup-plugins";
 
 export const BACKUP_MANIFEST_SUFFIX = ".manifest.json";
 export const BACKUP_FILES_SUFFIX = ".files";
@@ -64,6 +65,7 @@ export type BackupBundleVerification = {
   error: string | null;
   manifest: BackupManifest | null;
   verification: ReturnType<typeof verifyBackupFiles> | null;
+  plugins?: BackupPluginInfo[] | null;
 };
 
 /** Verify a complete restore bundle, including every file checksum. */
@@ -71,6 +73,7 @@ export async function verifyBackupBundle(backupPath: string): Promise<BackupBund
   const verification = verifyBackupFiles(backupPath);
   verification.checks.manifest = false;
   verification.checks.files = false;
+  verification.checks.plugins = false;
   const fail = (error: string, manifest: BackupManifest | null = null): BackupBundleVerification => {
     verification.ok = false;
     verification.error = error;
@@ -92,6 +95,7 @@ export async function verifyBackupBundle(backupPath: string): Promise<BackupBund
   if (manifest?.version !== 1 || manifest.name !== backupPath.split(/[\\/]/).pop())
     return fail("Backup-Manifest passt nicht zur Sicherung.", manifest);
 
+  let pluginList: BackupPluginInfo[] = [];
   try {
     if (manifest.database.sha256 !== await hashFile(backupPath))
       return fail("Prüfsumme der Datenbank stimmt nicht.", manifest);
@@ -113,13 +117,19 @@ export async function verifyBackupBundle(backupPath: string): Promise<BackupBund
         return fail(`Prüfsumme der Datei "${file.path}" stimmt nicht.`, manifest);
     }
     verification.checks.files = true;
+    try {
+      pluginList = validateBackupPluginEntries(paths.filesDir, manifest.files);
+      verification.checks.plugins = true;
+    } catch (error: any) {
+      return fail(`Erweiterungs-Prüfung fehlgeschlagen: ${String(error?.message || error)}`, manifest);
+    }
   } catch (error: any) {
     return fail(`Bundle-Prüfung fehlgeschlagen: ${String(error?.message || error)}`, manifest);
   }
 
   verification.ok = true;
   verification.error = null;
-  return { ok: true, error: null, manifest, verification };
+  return { ok: true, error: null, manifest, verification, plugins: pluginList };
 }
 
 /** Reject manifest entries that could escape the restore staging directory. */

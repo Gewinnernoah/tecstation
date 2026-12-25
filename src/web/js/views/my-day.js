@@ -24,20 +24,34 @@ function loanLink(loan, showTeacher = false) {
   </a>`;
 }
 
-function printLink(print) {
+function maintenanceLink(task) {
+  const overdue = task.due_state === "overdue";
+  return `<a class="list-item list-item--link" href="#/maintenance" style="text-decoration:none">
+    <div class="list-main">
+      <div class="list-title">${esc(task.title)}</div>
+      <div class="list-sub">${task.assignee_name ? `Zuständig: ${esc(task.assignee_name)} · ` : "Ohne Zuständigkeit · "}fällig ${esc(fmtDateTime(task.due_at))}</div>
+    </div>
+    <div class="list-side">${badge(overdue ? "Überfällig" : "Heute fällig", overdue ? "crit" : "warn")}</div>
+  </a>`;
+}
+
+function printLink(print, canOpen = true) {
   const ready = print.status === "completed";
-  return `<a class="list-item list-item--link" href="#/prints/${esc(print.id)}" style="text-decoration:none">
+  const itemTag = canOpen ? "a" : "div";
+  return `<${itemTag} class="list-item${canOpen ? " list-item--link" : ""}"${canOpen ? ` href="#/prints/${esc(print.id)}" style="text-decoration:none"` : ""}>
     <div class="list-main">
       <div class="list-title">${esc(print.title)}</div>
       <div class="list-sub">${esc(print.code)} · ${ready ? `abholbereit${print.pickup_location ? ` · ${esc(print.pickup_location)}` : ""}${print.pickup_code ? ` · Code ${esc(print.pickup_code)}` : ""}` : print.eta_at ? `voraussichtlich fertig ${esc(fmtDateTime(print.eta_at))}` : "in Bearbeitung"}</div>
     </div>
     <div class="list-side">${badge(ready ? "Abholbereit" : print.status === "printing" ? "Druckt" : print.status === "paused" ? "Pausiert" : "Warteschlange", ready ? "ok" : print.status === "paused" ? "warn" : "info")}</div>
-  </a>`;
+  </${itemTag}>`;
 }
 
 page("/my-day", {
   title: "Mein Tag",
-  refreshOn: ["tasks", "events", "loans", "prints", "notifications"],
+  // For teachers, Mein Tag is merged into the Übersicht page.
+  redirect: (ctx) => (ctx.user?.role === "teacher" ? "/dashboard" : null),
+  refreshOn: ["tasks", "events", "loans", "prints", "notifications", "maintenance"],
   async load() {
     return api.get("/api/my-day");
   },
@@ -48,12 +62,20 @@ page("/my-day", {
     const eventTasks = data.event_tasks || [];
     const prints = data.prints || [];
     const notifications = data.notifications || [];
+    const maintenance = data.maintenance || { overdue: [], today: [], upcoming: [], due_count: 0 };
+    const canMaintenance = ctx.has("inventory.manage") && Boolean(data.maintenance);
+    const maintenanceDue = [...(maintenance.overdue || []), ...(maintenance.today || [])];
     const staff = loans.pickups.length || loans.returns.length || loans.overdue_count;
     const period = data.schedule?.current_period;
     const greetingHour = new Date().getHours();
     const greeting = greetingHour < 11 ? "Guten Morgen" : greetingHour < 15 ? "Guten Tag" : "Guten Abend";
     const upcomingTasks = tasks.list.filter((task) => !task.overdue && !tasks.today.some((entry) => entry.id === task.id)).slice(0, 12);
     const readyPrints = prints.filter((print) => print.status === "completed");
+    const canOpenEvents = ctx.has("events.view") && ctx.has("plugin.events.use");
+    const canOpenPrints = ctx.has("prints.request") && ctx.has("plugin.3d-print.use");
+    const eventTag = canOpenEvents ? "a" : "div";
+    const eventClass = `list-item${canOpenEvents ? " list-item--link" : ""}`;
+    const eventAttrs = (href) => canOpenEvents ? ` href="${href}" style="text-decoration:none"` : "";
     return `<div class="page my-day-page">
       ${pageHeader({
         title: `${greeting}, ${esc((ctx.user?.display_name || "").split(" ")[0])}`,
@@ -82,7 +104,7 @@ page("/my-day", {
         <div class="card">
           <div class="card-head">${icon("calendar", 17)}<h3>Ausleihen & Rückgaben</h3><span class="grow"></span><a class="card-link" href="#/loans">Meine ${icon("chevron-right", 13)}</a></div>
           <div class="card-body card-body--flush">
-            ${loans.mine.length ? `<div class="list">${loans.mine.slice(0, 12).map((loan) => loanLink(loan)).join("")}</div>` : emptyState({ iconName: "check", title: "Keine eigenen Ausleihen", text: "Aktive Reservierungen und Ausleihen erscheinen hier.", action: `${ctx.has("lending.request") ? `<a class="btn btn--soft btn--sm" href="#/reserve">Gerät reservieren</a>` : ""}` })}
+            ${loans.mine.length ? `<div class="list">${loans.mine.slice(0, 12).map((loan) => loanLink(loan)).join("")}</div>` : emptyState({ iconName: "check", title: "Keine eigenen Ausleihen", text: "Aktive Reservierungen und Ausleihen erscheinen hier.", action: `${ctx.has("lending.request") && ctx.user?.role !== "teacher" ? `<a class="btn btn--soft btn--sm" href="#/reserve">Gerät reservieren</a>` : ""}` })}
             ${staff ? `<div class="divider"></div><div class="card-body" style="padding-top:12px">
               <div class="row between"><b class="small">${icon("scan", 14)} Ausleihtheke heute</b>${loans.overdue_count ? `<span class="chip chip--crit">${loans.overdue_count} überfällig</span>` : `<span class="faint tiny">alles im Zeitplan</span>`}</div>
               ${loans.pickups.length ? `<div class="section-title mt-2">Abholungen</div><div class="list">${loans.pickups.slice(0, 6).map((loan) => loanLink(loan, true)).join("")}</div>` : ""}
@@ -92,26 +114,33 @@ page("/my-day", {
         </div>
 
         <div class="card">
-          <div class="card-head">${icon("star", 17)}<h3>Veranstaltungen & Schichten</h3><span class="grow"></span><a class="card-link" href="#/events">Alle ${icon("chevron-right", 13)}</a></div>
+          <div class="card-head">${icon("star", 17)}<h3>Veranstaltungen & Schichten</h3><span class="grow"></span>${canOpenEvents ? `<a class="card-link" href="#/events">Alle ${icon("chevron-right", 13)}</a>` : ""}</div>
           <div class="card-body card-body--flush">
             ${events.length || eventTasks.length ? `<div class="list">
-              ${events.map((event) => `<a class="list-item list-item--link" href="#/events/${esc(event.id)}" style="text-decoration:none">
+              ${events.map((event) => `<${eventTag} class="${eventClass}"${eventAttrs(`#/events/${esc(event.id)}`)}>
                 <div class="list-main"><div class="list-title">${esc(event.title)}</div><div class="list-sub">${esc(fmtDateTime(event.starts_at))}–${esc(fmtTime(event.ends_at))}${event.room_name ? ` · ${esc(event.room_name)}` : ""}${event.crew_role ? ` · ${esc(event.crew_role)}` : event.id ? " · Organisation" : ""}${event.shift_starts_at ? ` · Schicht ${esc(fmtTime(event.shift_starts_at))}–${esc(fmtTime(event.shift_ends_at))}` : ""}</div>
                 ${event.my_open_tasks ? `<div class="faint tiny">${event.my_open_tasks} offene Aufgabe${event.my_open_tasks === 1 ? "" : "n"}</div>` : ""}</div>
-                <div class="list-side">${badge({ planning: "Planung", setup: "Aufbau", live: "Läuft", teardown: "Abbau", done: "Fertig" }[event.status] || event.status, event.status === "live" ? "ok" : "info")}</div></a>`).join("")}
-              ${eventTasks.filter((task) => !events.some((event) => event.id === task.event_id)).slice(0, 8).map((task) => `<a class="list-item list-item--link" href="#/events/${esc(task.event_id)}?tab=tasks" style="text-decoration:none">
+                <div class="list-side">${badge({ planning: "Planung", setup: "Aufbau", live: "Läuft", teardown: "Abbau", done: "Fertig" }[event.status] || event.status, event.status === "live" ? "ok" : "info")}</div></${eventTag}>`).join("")}
+              ${eventTasks.filter((task) => !events.some((event) => event.id === task.event_id)).slice(0, 8).map((task) => `<${eventTag} class="${eventClass}"${eventAttrs(`#/events/${esc(task.event_id)}?tab=tasks`)}>
                 <div class="list-main"><div class="list-title">${esc(task.title)}</div><div class="list-sub">${esc(task.event_title)}${task.due_at ? ` · fällig ${esc(fmtDate(task.due_at))}` : ""}</div></div>
-                <div class="list-side">${priorityBadge(task.priority)}</div></a>`).join("")}
-            </div>` : emptyState({ iconName: "calendar", title: "Keine Veranstaltungen", text: "Eigene Schichten und Veranstaltungen der nächsten Tage erscheinen hier.", action: ctx.has("events.view") ? `<a class="btn btn--soft btn--sm" href="#/events">Veranstaltungen öffnen</a>` : "" })}
+                <div class="list-side">${priorityBadge(task.priority)}</div></${eventTag}>`).join("")}
+            </div>` : emptyState({ iconName: "calendar", title: "Keine Veranstaltungen", text: "Eigene Schichten und Veranstaltungen der nächsten Tage erscheinen hier.", action: canOpenEvents ? `<a class="btn btn--soft btn--sm" href="#/events">Veranstaltungen öffnen</a>` : "" })}
           </div>
         </div>
 
         <div class="card">
-          <div class="card-head">${icon("printer", 17)}<h3>3D-Druck & Abholung</h3><span class="grow"></span><a class="card-link" href="#/prints">Alle ${icon("chevron-right", 13)}</a></div>
+          <div class="card-head">${icon("printer", 17)}<h3>3D-Druck & Abholung</h3><span class="grow"></span>${canOpenPrints ? `<a class="card-link" href="#/prints">Alle ${icon("chevron-right", 13)}</a>` : ""}</div>
           <div class="card-body card-body--flush">
-            ${prints.length ? `<div class="list">${prints.map(printLink).join("")}</div>` : emptyState({ iconName: "printer", title: "Keine Druckaufträge", text: "Eigene laufende und abholbereite Drucke erscheinen hier.", action: ctx.has("prints.request") ? `<a class="btn btn--soft btn--sm" href="#/prints">Druckaufträge öffnen</a>` : "" })}
+            ${prints.length ? `<div class="list">${prints.map((print) => printLink(print, canOpenPrints)).join("")}</div>` : emptyState({ iconName: "printer", title: "Keine Druckaufträge", text: "Eigene laufende und abholbereite Drucke erscheinen hier.", action: canOpenPrints ? `<a class="btn btn--soft btn--sm" href="#/prints">Druckaufträge öffnen</a>` : "" })}
           </div>
         </div>
+
+        ${canMaintenance ? `<div class="card">
+          <div class="card-head">${icon("wrench", 17)}<h3>Prüfung &amp; Wartung</h3><span class="grow"></span>${maintenance.due_count ? `<span class="chip chip--crit">${maintenance.due_count} fällig</span>` : ""}<a class="card-link" href="#/maintenance">Alle ${icon("chevron-right", 13)}</a></div>
+          <div class="card-body card-body--flush">
+            ${maintenanceDue.length ? `<div class="list">${maintenanceDue.slice(0, 8).map(maintenanceLink).join("")}</div>` : emptyState({ iconName: "check", title: "Keine fälligen Prüfungen", text: "Heute und überfällige Wartungsaufgaben erscheinen hier.", action: `<a class="btn btn--soft btn--sm" href="#/maintenance">Wartung öffnen</a>` })}
+          </div>
+        </div>` : ""}
 
         <div class="card">
           <div class="card-head">${icon("bell", 17)}<h3>Benachrichtigungen</h3><span class="grow"></span><button class="btn btn--sm btn--ghost" data-open-notifications>Alle öffnen</button></div>

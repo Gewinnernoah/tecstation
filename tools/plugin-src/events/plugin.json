@@ -1,0 +1,12 @@
+{
+  "id": "events",
+  "name": "Veranstaltungen",
+  "version": "1.0.0",
+  "description": "Veranstaltungsplanung mit Technik, Personal, Zeitplan, Aufgaben, Budget, Dokumenten und Nachbereitung.",
+  "author": "TEC Station",
+  "docs": "https://github.com/Gewinnernoah/tecstation-plugin-events#readme",
+  "permission": "events.view",
+  "server": "server.js",
+  "client": "client.js",
+  "repository": "https://github.com/Gewinnernoah/tecstation-plugin-events"
+}

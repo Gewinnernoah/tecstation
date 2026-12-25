@@ -58,7 +58,7 @@ function renderDependencies(task, projectTasks) {
 function renderChildren(task) {
   return `<div class="card task-detail-card">
     <div class="card-head">${icon("layers", 17)}<h3>Unteraufgaben</h3><span class="grow"></span>${task.can_edit ? `<button class="btn btn--sm btn--ghost" id="add-child-task">${icon("plus", 13)} Unteraufgabe</button>` : ""}</div>
-    <div class="card-body">${task.children.length ? task.children.map((child) => `<a class="task-dependency-row" href="#${taskHref(child.id)}"><span class="task-priority-dot" style="--priority:#7cc4ff"></span><span class="grow">${esc(child.title)}</span>${badge(statusLabel(child.status), child.status === "done" ? "ok" : "neutral")}</a>`).join("") : `<p class="faint small">Noch keine Unteraufgaben.</p>`}</div>
+    <div class="card-body">${task.children.length ? task.children.map((child) => `<a class="task-dependency-row" href="#${taskHref(child.id)}"><span class="task-priority-dot" style="--priority:var(--priority-normal)"></span><span class="grow">${esc(child.title)}</span>${badge(statusLabel(child.status), child.status === "done" ? "ok" : "neutral")}</a>`).join("") : `<p class="faint small">Noch keine Unteraufgaben.</p>`}</div>
   </div>`;
 }
 
@@ -66,7 +66,7 @@ function renderComments(task) {
   return `<div class="card task-detail-card">
     <div class="card-head">${icon("mail", 17)}<h3>Diskussion</h3><span class="grow"></span><span class="faint tiny">${task.comments.length} Kommentare</span></div>
     <div class="card-body">
-      <div class="task-comments">${task.comments.length ? task.comments.map((comment) => `<div class="task-comment"><div class="task-comment-head">${avatar(comment.author_name || "System", comment.avatar_color, "avatar--xs")}<b>${esc(comment.author_name || "System")}</b><span class="faint tiny">${esc(timeAgo(comment.created_at))}</span><span class="grow"></span>${comment.author_id === task.created_by || task.can_manage ? `<button class="icon-btn" data-comment-remove="${esc(comment.id)}">${icon("x", 12)}</button>` : ""}</div><div class="task-comment-body">${commentBody(comment.body)}</div></div>`).join("") : `<p class="faint small">Noch keine Kommentare. Starten Sie die Diskussion.</p>`}</div>
+      <div class="task-comments">${task.comments.length ? task.comments.map((comment) => `<div class="task-comment"><div class="task-comment-head">${avatar(comment.author_name || "System", comment.avatar_color, "avatar--xs", comment.author_avatar_file)}<b>${esc(comment.author_name || "System")}</b><span class="faint tiny">${esc(timeAgo(comment.created_at))}</span><span class="grow"></span>${comment.author_id === task.created_by || task.can_manage ? `<button class="icon-btn" data-comment-remove="${esc(comment.id)}">${icon("x", 12)}</button>` : ""}</div><div class="task-comment-body">${commentBody(comment.body)}</div></div>`).join("") : `<p class="faint small">Noch keine Kommentare. Starten Sie die Diskussion.</p>`}</div>
       ${task.can_edit ? `<form id="comment-form" class="task-comment-form"><textarea class="input textarea" id="comment-text" rows="3" placeholder="Kommentar schreiben … @username erwähnt Kolleginnen und Kollegen"></textarea><div class="row between"><span class="faint tiny">Enter sendet nicht – klicken Sie auf Senden.</span><button class="btn btn--sm btn--primary" type="submit">${icon("send", 13)} Senden</button></div></form>` : ""}
     </div>
   </div>`;
@@ -119,14 +119,14 @@ function renderDetail(task, projectTasks, ctx) {
           <div class="card-body task-side-fields">
             <div class="field"><label>Status</label>${task.can_edit ? `<select class="input input--sm" id="detail-column">${columns.map((column) => `<option value="${esc(column.id)}" ${column.id === task.column_id ? "selected" : ""}>${esc(column.name)}</option>`).join("")}</select>` : statusBadge(task.status)}</div>
             <div class="field"><label>Sprint</label>${task.can_edit ? `<select class="input input--sm" id="detail-sprint"><option value="">Backlog</option>${sprints.map((sprint) => `<option value="${esc(sprint.id)}" ${sprint.id === task.sprint_id ? "selected" : ""}>${esc(sprint.name)}</option>`).join("")}</select>` : `<span>${esc(task.sprint_name || "Backlog")}</span>`}</div>
-            <div class="task-side-row"><span>Verantwortlich</span><b>${task.assignee_name ? `${avatar(task.assignee_name, task.assignee_color, "avatar--xs")} ${esc(task.assignee_name)}` : "Nicht zugewiesen"}</b></div>
+            <div class="task-side-row"><span>Verantwortlich</span><b>${task.assignee_name ? `${avatar(task.assignee_name, task.assignee_color, "avatar--xs", task.assignee_avatar_file)} ${esc(task.assignee_name)}` : "Nicht zugewiesen"}</b></div>
             <div class="task-side-row"><span>Fällig</span><b class="${task.overdue ? "danger-text" : ""}">${task.due_at ? esc(fmtDateTime(task.due_at)) : "—"}</b></div>
             <div class="task-side-row"><span>Start</span><b>${task.start_at ? esc(fmtDateTime(task.start_at)) : "—"}</b></div>
             <div class="task-side-row"><span>Geschätzt</span><b>${task.estimate_minutes ? esc(fmtDur(task.estimate_minutes)) : "—"}</b></div>
             <div class="task-side-row"><span>Erfasst</span><b>${task.spent_minutes ? esc(fmtDur(task.spent_minutes)) : "—"}</b></div>
             <div class="task-side-row"><span>Kategorie</span><b>${esc(task.category || "—")}</b></div>
             <div class="task-side-row"><span>Wiederholung</span><b>${esc(({ none: "Keine", daily: "Täglich", weekly: "Wöchentlich", biweekly: "Alle 2 Wochen", monthly: "Monatlich" })[task.recurrence] || task.recurrence || "Keine")}</b></div>
-            ${task.event_title ? `<div class="task-side-row"><span>Veranstaltung</span>${ctx.has("events.view") ? `<a href="#/events/${esc(task.event_id)}">${esc(task.event_title)}</a>` : `<span>${esc(task.event_title)}</span>`}</div>` : ""}
+            ${task.event_title ? `<div class="task-side-row"><span>Veranstaltung</span>${ctx.has("events.view") && ctx.has("plugin.events.use") ? `<a href="#/events/${esc(task.event_id)}">${esc(task.event_title)}</a>` : `<span>${esc(task.event_title)}</span>`}</div>` : ""}
             ${task.parent_title ? `<div class="task-side-row"><span>Hauptaufgabe</span><a href="#${taskHref(task.parent_id)}">${esc(task.parent_title)}</a></div>` : ""}
           </div>
         </div>

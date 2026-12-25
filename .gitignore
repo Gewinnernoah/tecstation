@@ -9,10 +9,13 @@
 !/GO-LIVE-CHECKLISTE.md
 !/INSTALLATION.md
 !/README.md
+!/TODO.md
+!/.oxlintrc.json
 !/bun.lock
 !/install.cmd
 !/install.sh
 !/package.json
+!/tsconfig.json
 !/src/
 !/tests/
 !/tools/

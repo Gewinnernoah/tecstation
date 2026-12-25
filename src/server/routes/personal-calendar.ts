@@ -1,10 +1,12 @@
 import { randomBytes } from "node:crypto";
 import { can, getSetting, now, q } from "../db";
+import { hiddenTicketNotificationsSql } from "../ticket-scope";
 import { bad, DEL, GET, POST, rateLimit } from "../http";
 import { schedule, scheduleState } from "../domain";
 import { buildCalendarIcs, icsResponse, type IcsEntry } from "../ics";
 import { readPluginStoreValue } from "../plugins";
 import { zonedTimeToUtc } from "../time";
+import { maintenanceDueSummary } from "./maintenance";
 
 function taskScope(user: any) {
   if (can(user, "tasks.manage")) return { sql: "1=1", args: [] as any[] };
@@ -262,9 +264,11 @@ GET("/api/my-day", async (ctx) => {
     : [];
 
   const notifications = q<any>(
-    `SELECT * FROM notifications WHERE read = 0 AND (user_id = ? OR (user_id IS NULL AND role IN (?, 'all')))
-     ORDER BY created_at DESC LIMIT 8`
-  ).all(user.id, user.role);
+    `SELECT n.* FROM notifications n WHERE (n.user_id = ? OR (n.user_id IS NULL AND n.role IN (?, 'all')))${hiddenTicketNotificationsSql(can(user, "tickets.view"))}
+     AND NOT EXISTS (SELECT 1 FROM notification_reads nr WHERE nr.notification_id = n.id AND nr.user_id = ?)
+     ORDER BY n.created_at DESC LIMIT 8`
+  ).all(user.id, user.role, user.id);
+  const maintenance = can(user, "inventory.manage") ? maintenanceDueSummary(user.id, ts) : null;
 
   return ctx.json({
     now: ts,
@@ -280,6 +284,7 @@ GET("/api/my-day", async (ctx) => {
     loans: { mine: mineLoans, ...staffLoans },
     prints,
     notifications,
+    maintenance,
   });
 });
 

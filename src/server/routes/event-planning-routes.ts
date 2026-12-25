@@ -94,7 +94,7 @@ PATCH("/api/events/:id/tasks/:taskId", async (ctx) => {
     for (const [key, value] of Object.entries(body)) {
       if (["title", "description", "assignee_id", "due_at", "priority", "category", "sort", "depends_on_id"].includes(key)) {
         if (key === "title" && !String(value || "").trim()) throw bad("Bitte einen Aufgabentitel eingeben.", 400);
-        if (key === "priority" && !TASK_PRIORITIES.includes(value)) throw bad("Ungültige Priorität.", 400);
+        if (key === "priority" && !TASK_PRIORITIES.includes(String(value))) throw bad("Ungültige Priorität.", 400);
         if (key === "depends_on_id" && value === task.id) throw bad("Eine Aufgabe kann nicht von sich selbst abhängen.", 400);
         if (key === "depends_on_id" && value && !q<any>("SELECT id FROM event_tasks WHERE id = ? AND event_id = ?").get(value, ctx.params.id)) {
           throw bad("Die Abhängigkeit muss zu dieser Veranstaltung gehören.", 400);

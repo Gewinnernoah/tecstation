@@ -6,6 +6,7 @@ export const PLAN_STALE_MS = 24 * 3600000;
 export function roomSearchText(room) {
   return [
     room.name,
+    room.number,
     room.building,
     room.floor,
     room.notes,

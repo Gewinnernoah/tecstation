@@ -49,7 +49,7 @@ export function findScheduleConflicts(input: ConflictInput): ScheduleConflict[] 
     const events = q<any>(
       `SELECT e.id, e.title, e.starts_at, e.ends_at, e.room_id, e.organizer_id, r.name AS room_name
        FROM events e LEFT JOIN rooms r ON r.id = e.room_id
-       WHERE e.id != ? AND e.starts_at < ? AND e.ends_at > ?
+       WHERE e.id != ? AND e.status != 'cancelled' AND e.starts_at < ? AND e.ends_at > ?
        ORDER BY e.starts_at`,
     ).all(exclude_event_id || "", ends_at, starts_at);
     for (const event of events) {
@@ -127,7 +127,7 @@ export function findScheduleConflicts(input: ConflictInput): ScheduleConflict[] 
       if (itemIds.length) {
         const reserved = q<any>(
           `SELECT DISTINCT i.id, i.name FROM loan_items li JOIN items i ON i.id = li.item_id
-           WHERE li.loan_id = ? AND li.item_id IN (${placeholders(itemIds)})`,
+           WHERE li.loan_id = ? AND li.returned = 0 AND li.item_id IN (${placeholders(itemIds)})`,
         ).all(loan.id, ...itemIds);
         if (reserved.length) {
           add({

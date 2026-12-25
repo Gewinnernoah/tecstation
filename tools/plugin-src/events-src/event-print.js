@@ -1,5 +1,5 @@
-import { esc, fmtDate, fmtTime, ITEM_STATUS, PRIORITY, printDocument } from "../ui.js";
-import { APPROVAL_LABELS, MATERIAL_AREA_LABELS, SCHEDULE_KIND_LABELS } from "../../../shared/domain.js";
+import { esc, fmtDate, fmtTime, ITEM_STATUS, PRIORITY, printDocument } from "/js/ui.js";
+import { APPROVAL_LABELS, MATERIAL_AREA_LABELS, SCHEDULE_KIND_LABELS } from "/shared/domain.js";
 import { eventStatusLabel, eventTypeLabel, taskStatus } from "./event-shared.js";
 
 function printEvent(event, school) {

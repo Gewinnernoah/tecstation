@@ -3,6 +3,11 @@
  * Every value here can be overridden at runtime through the admin UI (settings table).
  */
 
+import { DEFAULT_BRANDING } from "../shared/branding.js";
+
+export const PASSWORD_MIN_LENGTH = 8;
+export const PASSWORD_MAX_LENGTH = 64;
+
 export type PermissionKey =
   | "inventory.view"
   | "inventory.manage"
@@ -13,6 +18,7 @@ export type PermissionKey =
   | "lending.return"
   | "lending.override_break"
   | "lending.view_all"
+  | "tickets.view"
   | "tickets.view_all"
   | "tickets.manage"
   | "tickets.configure"
@@ -21,7 +27,7 @@ export type PermissionKey =
   | "prints.configure"
   | "monitoring.view"
   | "monitoring.manage"
-  | "analytics.view"
+  | "members.view"
   | "events.view"
   | "events.manage"
   | "tasks.view"
@@ -44,7 +50,6 @@ export type PermissionKey =
   | "passwords.category_manage.network"
   | "passwords.category_manage.other"
   | "audit.view"
-  | "diagnostics.view"
   | "kiosk.use"
   | "insights.view"
   | "export.data";
@@ -59,6 +64,7 @@ export const PERMISSIONS: PermissionKey[] = [
   "lending.return",
   "lending.override_break",
   "lending.view_all",
+  "tickets.view",
   "tickets.view_all",
   "tickets.manage",
   "tickets.configure",
@@ -67,7 +73,7 @@ export const PERMISSIONS: PermissionKey[] = [
   "prints.configure",
   "monitoring.view",
   "monitoring.manage",
-  "analytics.view",
+  "members.view",
   "events.view",
   "events.manage",
   "tasks.view",
@@ -90,7 +96,6 @@ export const PERMISSIONS: PermissionKey[] = [
   "passwords.category_manage.network",
   "passwords.category_manage.other",
   "audit.view",
-  "diagnostics.view",
   "kiosk.use",
   "insights.view",
   "export.data",
@@ -114,7 +119,7 @@ export const PERMISSION_GROUPS: { label: string; permissions: PermissionKey[] }[
   },
   {
     label: "Support",
-    permissions: ["tickets.view_all", "tickets.manage", "tickets.configure"],
+    permissions: ["tickets.view", "tickets.view_all", "tickets.manage", "tickets.configure"],
   },
   {
     label: "3D-Druck",
@@ -125,8 +130,12 @@ export const PERMISSION_GROUPS: { label: string; permissions: PermissionKey[] }[
     permissions: ["monitoring.view", "monitoring.manage"],
   },
   {
-    label: "Auswertungen, Aufgaben & Veranstaltungen",
-    permissions: ["analytics.view", "insights.view", "events.view", "events.manage", "tasks.view", "tasks.manage", "kb.manage"],
+    label: "Mitgliederbereich",
+    permissions: ["members.view"],
+  },
+  {
+    label: "Aufgaben, Veranstaltungen & Hinweise",
+    permissions: ["insights.view", "events.view", "events.manage", "tasks.view", "tasks.manage", "kb.manage"],
   },
   {
     label: "Sicherheit",
@@ -153,7 +162,6 @@ export const PERMISSION_GROUPS: { label: string; permissions: PermissionKey[] }[
       "users.manage",
       "settings.manage",
       "audit.view",
-      "diagnostics.view",
       "kiosk.use",
       "export.data",
     ],
@@ -170,15 +178,16 @@ export const PERMISSION_LABELS: Record<PermissionKey, string> = {
   "lending.return": "Rückgaben annehmen",
   "lending.override_break": "Außerhalb der Pausen ausgeben",
   "lending.view_all": "Alle Ausleihen sehen (nicht nur eigene)",
+  "tickets.view": "Eigene Support-Tickets melden & ansehen",
   "tickets.view_all": "Alle Support-Tickets sehen",
   "tickets.manage": "Tickets bearbeiten & schließen",
   "tickets.configure": "Ticketkategorien & SLAs konfigurieren",
   "prints.request": "3D-Druckaufträge einreichen",
   "prints.manage": "Druckaufträge genehmigen & ausführen",
   "prints.configure": "Drucker & Filamentbestand verwalten",
-  "monitoring.view": "Gebäude- & Netzwerküberwachung ansehen",
+  "monitoring.view": "Netzwerküberwachung & Wandanzeige ansehen",
   "monitoring.manage": "Räume, Pläne & Überwachung bearbeiten",
-  "analytics.view": "Statistiken & Berichte ansehen",
+  "members.view": "E-Mail und „Räume & Plan“ sehen",
   "events.view": "Veranstaltungspläne ansehen",
   "events.manage": "Veranstaltungen, Aufgaben & Material planen",
   "tasks.view": "Projekte und Aufgaben ansehen",
@@ -201,7 +210,6 @@ export const PERMISSION_LABELS: Record<PermissionKey, string> = {
   "passwords.category_manage.network": "Kategorie „Netzwerk / Geräte“ bearbeiten",
   "passwords.category_manage.other": "Kategorie „Sonstiges“ bearbeiten",
   "audit.view": "Audit-Protokolle lesen",
-  "diagnostics.view": "Diagnose & Wartung ausführen",
   "kiosk.use": "Ausleihkiosk verwenden",
   "insights.view": "Automatische Hinweise ansehen",
   "export.data": "Daten exportieren (CSV)",
@@ -226,6 +234,7 @@ export const ROLE_PERMISSIONS: Record<string, PermissionKey[]> = {
     "lending.return",
     "lending.override_break",
     "lending.view_all",
+    "tickets.view",
     "tickets.view_all",
     "tickets.manage",
     "prints.request",
@@ -233,7 +242,7 @@ export const ROLE_PERMISSIONS: Record<string, PermissionKey[]> = {
     "prints.configure",
     "monitoring.view",
     "monitoring.manage",
-    "analytics.view",
+    "members.view",
     "events.view",
     "events.manage",
     "tasks.view",
@@ -245,8 +254,8 @@ export const ROLE_PERMISSIONS: Record<string, PermissionKey[]> = {
     "insights.view",
     "export.data",
   ],
-  teacher: ["inventory.view", "lending.request", "prints.request", "events.view", "tasks.view"],
-  student: ["inventory.view", "lending.request", "prints.request", "events.view", "tasks.view"],
+  teacher: ["inventory.view", "lending.request", "prints.request", "events.view"],
+  student: ["inventory.view", "lending.request", "prints.request", "events.view", "tickets.view", "tasks.view"],
 };
 
 export const TICKET_CATEGORY_DEFAULTS = [
@@ -302,6 +311,8 @@ export const TICKET_CATEGORY_DEFAULTS = [
   },
 ];
 
+import { DEFAULT_LOGIN_SETTINGS } from "../shared/login-page.js";
+
 export const DEFAULT_SETTINGS: Record<string, any> = {
   school: {
     name: "Ihre Schule",
@@ -314,18 +325,19 @@ export const DEFAULT_SETTINGS: Record<string, any> = {
     lending_desk: "TEC-Raum, Gebäude A",
   },
   branding: {
-    accent: "#5be3a6",
-    accent_soft: "#1f3d33",
+    accent: DEFAULT_BRANDING.accent,
+    accent_soft: DEFAULT_BRANDING.accent_soft,
     logo: "",
-    wall_title: "TEC-Raum",
+    wall_title: DEFAULT_BRANDING.wall_title,
   },
+  login: structuredClone(DEFAULT_LOGIN_SETTINGS),
   security: {
     session_idle_minutes: 20,
     admin_idle_exempt: false,
     staff_fingerprint_required: false,
     max_failed_logins: 6,
     lockout_minutes: 10,
-    password_min_length: 10,
+    password_min_length: PASSWORD_MIN_LENGTH,
     allow_password_login: true,
     webauthn_rp_name: "TEC Station",
     kiosk_idle_minutes: 5,
@@ -435,6 +447,22 @@ export const DEFAULT_SETTINGS: Record<string, any> = {
     external_enabled: false,
     webhook_url: "",
     webhook_min_level: "warn",
+    channel_rules: {
+      webhook: {
+        enabled: true,
+        categories: ["loans", "inventory", "tickets", "prints", "events", "tasks", "system"],
+        quiet_start: "",
+        quiet_end: "",
+        digest_minutes: 0,
+      },
+      email: {
+        enabled: true,
+        categories: ["loans", "inventory", "tickets", "prints", "events", "tasks", "system"],
+        quiet_start: "",
+        quiet_end: "",
+        digest_minutes: 0,
+      },
+    },
     email_enabled: false,
     email_to: "",
     smtp_host: "",
@@ -525,7 +553,7 @@ export const PERMISSION_PRESETS = [
     id: "preset-caretaker",
     name: "Hausmeister",
     description: "Räume, Reparaturen und Tickets verwalten.",
-    permissions: ["inventory.view", "inventory.manage", "tickets.view_all", "tickets.manage", "monitoring.view", "monitoring.manage", "events.view"],
+    permissions: ["inventory.view", "inventory.manage", "tickets.view_all", "tickets.manage", "monitoring.view", "monitoring.manage", "members.view", "events.view"],
   },
   {
     id: "preset-media-scouts",

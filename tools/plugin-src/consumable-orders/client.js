@@ -428,13 +428,6 @@ export default function register(host) {
           const live = liveById.get(String(order.consumable_id));
           const itemName = live?.name || order.name || "Artikel";
           const unit = order.unit || live?.unit || "Stück";
-          if (
-            !confirmAction(
-              `Bestellung über ${order.quantity} ${unit} ${itemName} als geliefert buchen? Der Bestand wird um ${order.quantity} ${unit} erhöht.`
-            )
-          ) {
-            return;
-          }
           receiveButton.disabled = true;
           try {
             await host.api.post(`/orders/${encodeURIComponent(order.id)}/receiving`, {});

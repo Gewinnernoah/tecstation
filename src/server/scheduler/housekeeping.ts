@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, statSync, unlinkSync } from "node:fs";
+import { existsSync, readdirSync, rmSync, statSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { getSetting, now, q } from "../db";
 import { config } from "../config";
@@ -9,7 +9,7 @@ function collectReferencedFiles(): Set<string> {
   const add = (value: any) => {
     if (typeof value !== "string" || !value) return;
     const normalized = value.replace(/\\/g, "/").replace(/^\.\//, "");
-    if (normalized.startsWith("uploads/") || normalized.startsWith("signatures/")) referenced.add(normalized);
+    if (normalized.startsWith("uploads/")) referenced.add(normalized);
   };
   const addJson = (value: any) => {
     try {
@@ -21,13 +21,11 @@ function collectReferencedFiles(): Set<string> {
   };
   for (const row of q<any>("SELECT photo FROM items WHERE photo IS NOT NULL").all()) add(row.photo);
   for (const row of q<any>("SELECT photo FROM rooms WHERE photo IS NOT NULL").all()) add(row.photo);
+  for (const row of q<any>("SELECT avatar_file FROM users WHERE avatar_file IS NOT NULL").all()) add(row.avatar_file);
+  for (const row of q<any>("SELECT photo FROM maintenance_evidence WHERE photo IS NOT NULL").all()) add(row.photo);
   for (const row of q<any>("SELECT file FROM attachments WHERE file IS NOT NULL").all()) add(row.file);
   for (const row of q<any>("SELECT file FROM print_jobs WHERE file IS NOT NULL").all()) add(row.file);
   for (const row of q<any>("SELECT photo FROM event_logs WHERE photo IS NOT NULL").all()) add(row.photo);
-  for (const row of q<any>("SELECT signature_issue, signature_return FROM loans").all()) {
-    add(row.signature_issue);
-    add(row.signature_return);
-  }
   for (const row of q<any>("SELECT photos FROM repairs WHERE photos IS NOT NULL").all()) addJson(row.photos);
   for (const row of q<any>("SELECT photos FROM item_events WHERE photos IS NOT NULL").all()) addJson(row.photos);
   for (const row of q<any>("SELECT condition_photos_out, condition_photos_in FROM loan_items").all()) {
@@ -64,13 +62,13 @@ function pruneOrphanFiles(baseDir: string, prefix: string, cutoff: number, refer
   let bytes = 0;
   if (!existsSync(baseDir)) return { files, bytes };
   const walk = (dir: string, rel: string) => {
-    let entries: ReturnType<typeof readdirSync>;
+    let entries: any[];
     try {
       entries = readdirSync(dir, { withFileTypes: true });
     } catch {
       return;
     }
-    for (const entry of entries as any[]) {
+    for (const entry of entries) {
       const full = join(dir, entry.name);
       const childRel = rel ? `${rel}/${entry.name}` : entry.name;
       if (entry.isDirectory()) {
@@ -94,6 +92,43 @@ function pruneOrphanFiles(baseDir: string, prefix: string, cutoff: number, refer
   return { files, bytes };
 }
 
+/** Remove signature files left by older versions; signatures are no longer kept. */
+function purgeLegacySignatures() {
+  let files = 0;
+  let bytes = 0;
+  if (!existsSync(config.signatureDir)) return { files, bytes };
+  const walk = (dir: string) => {
+    let entries: any[];
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(full);
+        continue;
+      }
+      try {
+        const stat = statSync(full);
+        unlinkSync(full);
+        files += 1;
+        bytes += stat.size;
+      } catch {
+        /* locked or vanished files are retried on the next pass */
+      }
+    }
+  };
+  walk(config.signatureDir);
+  try {
+    rmSync(config.signatureDir, { recursive: true, force: true });
+  } catch {
+    /* leftovers are retried on the next pass */
+  }
+  return { files, bytes };
+}
+
 export function housekeeping() {
   const ts = now();
   const retention = getSetting("retention") || {};
@@ -107,7 +142,8 @@ export function housekeeping() {
   const sessions = q("DELETE FROM sessions WHERE revoked = 1 AND last_seen < ?").run(ts - 7 * 86400000);
   const challenges = q("DELETE FROM webauthn_challenges WHERE expires_at < ?").run(ts);
   const twoFactorChallenges = q("DELETE FROM two_factor_challenges WHERE expires_at < ? OR used = 1").run(ts);
-  const oldNotifications = q("DELETE FROM notifications WHERE read = 1 AND created_at < ?").run(ts - readNotificationDays * 86400000);
+  const oldNotifications = q("DELETE FROM notifications WHERE read = 1 AND user_id IS NOT NULL AND created_at < ?").run(ts - readNotificationDays * 86400000);
+  q("DELETE FROM notification_reads WHERE notification_id NOT IN (SELECT id FROM notifications)").run();
   const oldLogins = q("DELETE FROM logins WHERE ts < ?").run(ts - 180 * 86400000);
   const oldAudit = q("DELETE FROM audit_log WHERE ts < ?").run(ts - auditDays * 86400000);
   const oldExternal = q("DELETE FROM external_notifications WHERE status != 'pending' AND created_at < ?").run(ts - 90 * 86400000);
@@ -117,8 +153,8 @@ export function housekeeping() {
     const referenced = collectReferencedFiles();
     const cutoff = ts - orphanDays * 86400000;
     const uploads = pruneOrphanFiles(config.uploadDir, "uploads", cutoff, referenced);
-    const signatures = pruneOrphanFiles(config.signatureDir, "signatures", cutoff, referenced);
-    orphan = { files: uploads.files + signatures.files, bytes: uploads.bytes + signatures.bytes };
+    const legacySignatures = purgeLegacySignatures();
+    orphan = { files: uploads.files + legacySignatures.files, bytes: uploads.bytes + legacySignatures.bytes };
   } catch (err: any) {
     log("warn", "retention upload cleanup failed", { error: String(err?.message || err) });
   }

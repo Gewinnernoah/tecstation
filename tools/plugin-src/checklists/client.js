@@ -59,11 +59,12 @@ export default function register(host) {
         <div class="page-head">
           <div class="page-head-main">
             <div class="page-title">Checklisten</div>
-            <div class="page-sub">Gemeinsame Listen für Aufbau, Abbau, Ausleihe und Technik. Haken setzen wirkt sofort für alle.</div>
+            <div class="page-sub">Wiederkehrende Abläufe zum Abhaken (Aufbau, Abbau, Ausleihe, Technik). Unabhängig von der Schichtübergabe – Haken setzen wirkt sofort für alle.</div>
           </div>
           <div class="page-actions">
             <span class="badge badge--info">${lists.length} Listen</span>
             <span class="badge badge--warn">${openItems} offene Punkte</span>
+            <a class="btn btn--soft btn--sm" href="#/plugins/shift-handover">Schichtübergabe öffnen</a>
           </div>
         </div>
 

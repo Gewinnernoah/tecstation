@@ -1,6 +1,6 @@
 import { api } from "../api.js";
 import { page } from "../router.js";
-import { esc, fmtDate, fmtTime, icon, openModal, PRINT_STATUS, toast } from "../ui.js";
+import { esc, fmtDate, fmtTime, icon, openModal, toast } from "../ui.js";
 import { pageHeader } from "./shared.js";
 
 function startOfWeek(value) {
@@ -105,21 +105,32 @@ async function openCalendarSubscribe() {
   }
 }
 
-function itemLinks(loans, events, staff, canViewLoans = true) {
-  return `${loans.map((loan) => {
-    const tone = loan.status === "overdue" ? "crit" : loan.status === "requested" ? "warn" : loan.status === "issued" ? "info" : "ok";
-    const tag = canViewLoans ? "a" : "div";
-    const href = canViewLoans ? ` href="#/loans/${esc(loan.id)}"` : "";
-    return `<${tag} class="cal-item cal-item--${tone}"${href}>
-      <div class="cal-time">${esc(fmtTime(loan.starts_at))}–${esc(fmtTime(loan.due_at))}</div>
-      <div class="cal-title">${esc(loan.item_names || "Reservation")}</div>
-      <div class="cal-sub">${esc(staff ? loan.teacher_name || "" : "")}${staff && loan.room_name ? " · " : ""}${esc(loan.room_name || "")}</div>
-    </${tag}>`;
-  }).join("")}${events.map((event) => `<a class="cal-item cal-item--event" href="#/events/${esc(event.id)}">
+function loanItem(loan, staff, canViewLoans = true) {
+  const tone = loan.status === "overdue" ? "crit" : loan.status === "requested" ? "warn" : loan.status === "issued" ? "info" : "ok";
+  const tag = canViewLoans ? "a" : "div";
+  const href = canViewLoans ? ` href="#/loans/${esc(loan.id)}"` : "";
+  return `<${tag} class="cal-item cal-item--${tone}"${href}>
+    <div class="cal-time">${esc(fmtTime(loan.starts_at))}–${esc(fmtTime(loan.due_at))}</div>
+    <div class="cal-title">${esc(loan.item_names || "Reservation")}</div>
+    <div class="cal-sub">${esc(staff ? loan.teacher_name || "" : "")}${staff && loan.room_name ? " · " : ""}${esc(loan.room_name || "")}</div>
+  </${tag}>`;
+}
+function eventItem(event, canOpen = true) {
+  const itemTag = canOpen ? "a" : "div";
+  return `<${itemTag} class="cal-item cal-item--event"${canOpen ? ` href="#/events/${esc(event.id)}"` : ""}>
     <div class="cal-time">${esc(fmtTime(event.starts_at))}–${esc(fmtTime(event.ends_at))}</div>
     <div class="cal-title">${icon("star", 12)} ${esc(event.title)}</div>
     <div class="cal-sub">${esc({ planning: "Planung", setup: "Aufbau", live: "Durchführung", teardown: "Nachbereitung", done: "abgeschlossen", cancelled: "abgesagt" }[event.status] || event.status || "geplant")}</div>
-  </a>`).join("")}`;
+  </${itemTag}>`;
+}
+function itemLinks(loans, events, staff, canViewLoans = true, options = {}) {
+  const entries = sortByStart(loans, events);
+  const limit = Number.isFinite(options.limit) && options.moreHref ? Math.max(0, options.limit) : entries.length;
+  const shown = entries.slice(0, limit);
+  const more = entries.length - shown.length;
+  const html = shown.map((entry) => (entry._kind === "event" ? eventItem(entry, options.canOpenEvents !== false) : loanItem(entry, staff, canViewLoans))).join("");
+  if (more <= 0) return html;
+  return `${html}<a class="cal-more" href="${esc(options.moreHref)}">+${more} weitere</a>`;
 }
 function sortByStart(loans, events) {
   return [...loans.map((entry) => ({ ...entry, _kind: "loan" })), ...events.map((entry) => ({ ...entry, _kind: "event" }))].sort((a, b) => a.starts_at - b.starts_at);
@@ -127,14 +138,14 @@ function sortByStart(loans, events) {
 page("/calendar", {
   permission: "inventory.view",
   title: "Verfügbarkeitskalender",
-  refreshOn: ["loans", "events", "prints"],
+  refreshOn: ["loans", "events"],
   async load(ctx) {
     return load3(ctx);
   },
   render(data, ctx) {
     const staff = ctx.has("lending.view_all");
     const canViewLoans = ctx.has("lending.request");
-    const canViewPrints = ctx.has("prints.request");
+    const canOpenEvents = ctx.has("events.view") && ctx.has("plugin.events.use");
     const view = data.view;
     const anchorDate = new Date(`${data.anchor}T00:00:00`);
     const today = new Date();
@@ -160,59 +171,59 @@ page("/calendar", {
         ? anchorDate.toLocaleDateString("de-DE", { month: "long", year: "numeric" })
         : `${fmtDate(data.from)} – ${fmtDate(data.to - 1)}`;
     const nav = (delta) => `#/calendar?date=${shiftAnchor(view, data.anchor, delta)}&view=${view}`;
-    return `<div class="page">
+    return `<div class="page calendar-page" data-calendar-view="${view}">
       ${pageHeader({
         title: "Verfügbarkeitskalender",
         sub: staff ? "Alle Reservierungen, Veranstaltungen und Abholungen im gewählten Zeitraum." : "Ihre Reservierungen und Schulveranstaltungen im gewählten Zeitraum.",
-        actions: `<button class="btn btn--soft" id="calendar-subscribe">${icon("calendar", 15)} Abonnieren</button><a class="btn btn--soft" href="/api/calendar/export.ics" download>${icon("download", 15)} ICS</a>${ctx.has("lending.request") ? `<a class="btn btn--primary" href="#/reserve">${icon("plus", 16)} Reservieren</a>` : ""}`,
+        actions: `<button class="btn btn--soft" id="calendar-subscribe">${icon("calendar", 15)} Abonnieren</button><a class="btn btn--soft" href="/api/calendar/export.ics" download>${icon("download", 15)} ICS</a>${ctx.has("lending.request") && ctx.user?.role !== "teacher" ? `<a class="btn btn--primary" href="#/reserve">${icon("plus", 16)} Reservieren</a>` : ""}`,
       })}
-      <div class="toolbar">
+      <div class="calendar-toolbar">
         <div class="btn-row">
-          <a class="btn btn--sm" href="${nav(-1)}">${icon("chevron-left", 15)}</a>
+          <a class="btn btn--sm" href="${nav(-1)}" aria-label="Vorheriger Zeitraum">${icon("chevron-left", 15)}</a>
           <a class="btn btn--sm" href="#/calendar?date=${isoDay(today)}&view=${view}">Heute</a>
-          <a class="btn btn--sm" href="${nav(1)}">${icon("chevron-right", 15)}</a>
+          <a class="btn btn--sm" href="${nav(1)}" aria-label="Nächster Zeitraum">${icon("chevron-right", 15)}</a>
         </div>
-        <div style="font-weight:650;font-size:15px">${esc(label)}</div>
+        <div class="calendar-label">${esc(label)}</div>
         <span class="grow"></span>
+        <div class="calendar-legend" aria-label="Legende">
+          <span class="row" style="gap:5px"><span class="traffic traffic--ok"></span><span class="faint tiny">genehmigt</span></span>
+          <span class="row" style="gap:5px"><span class="traffic traffic--warn"></span><span class="faint tiny">angefragt</span></span>
+          <span class="row" style="gap:5px"><span class="traffic traffic--info"></span><span class="faint tiny">ausgeliehen</span></span>
+          <span class="row" style="gap:5px"><span class="traffic traffic--crit"></span><span class="faint tiny">überfällig</span></span>
+        </div>
         <div class="event-view-toggle">
           ${[["day", "Tag"], ["week", "Woche"], ["month", "Monat"]].map(([key, text]) => `<a class="chip chip--button ${view === key ? "chip--accent" : ""}" href="#/calendar?date=${data.anchor}&view=${key}">${text}</a>`).join("")}
         </div>
       </div>
-      <div class="row row--wrap" style="gap:12px;justify-content:flex-end">
-        <span class="row" style="gap:5px"><span class="traffic traffic--ok"></span><span class="faint tiny">genehmigt</span></span>
-        <span class="row" style="gap:5px"><span class="traffic traffic--warn"></span><span class="faint tiny">angefragt</span></span>
-        <span class="row" style="gap:5px"><span class="traffic traffic--info"></span><span class="faint tiny">ausgeliehen</span></span>
-        <span class="row" style="gap:5px"><span class="traffic traffic--crit"></span><span class="faint tiny">überfällig</span></span>
-      </div>
+      <div class="calendar-stage calendar-stage--${view}">
 
-      ${view === "day" ? `<div class="card mt-2"><div class="card-head">${icon("calendar", 17)}<h3>${esc(anchorDate.toLocaleDateString("de-DE", { weekday: "long", day: "2-digit", month: "long" }))}</h3><span class="grow"></span><span class="faint tiny">${(loansByDay.get(0) || []).length} Ausleihen · ${(eventsByDay.get(0) || []).length} Veranstaltungen</span></div><div class="card-body"><div class="day-agenda">${itemLinks(loansByDay.get(0) || [], eventsByDay.get(0) || [], staff, canViewLoans) || `<div class="week-empty">Keine Einträge an diesem Tag.</div>`}</div></div></div>` : ""}
+      ${view === "day" ? `<div class="card calendar-day-card"><div class="card-head">${icon("calendar", 17)}<h3>${esc(anchorDate.toLocaleDateString("de-DE", { weekday: "long", day: "2-digit", month: "long" }))}</h3><span class="grow"></span><span class="faint tiny">${(loansByDay.get(0) || []).length} Ausleihen · ${(eventsByDay.get(0) || []).length} Veranstaltungen</span></div><div class="card-body calendar-day-body"><div class="day-agenda">${itemLinks(loansByDay.get(0) || [], eventsByDay.get(0) || [], staff, canViewLoans, { canOpenEvents }) || `<div class="week-empty">Keine Einträge an diesem Tag.</div>`}</div></div></div>` : ""}
 
-      ${view === "week" ? `<div class="week-grid mt-2">${days.map((day, index) => {
+      ${view === "week" ? `<div class="week-grid calendar-week-grid">${days.map((day, index) => {
         const isToday = day.getTime() === today.getTime();
         const weekend = [0, 6].includes(day.getDay());
+        const dayHref = `#/calendar?date=${isoDay(day)}&view=day`;
         return `<div class="week-day ${isToday ? "week-day--today" : ""} ${weekend ? "week-day--weekend" : ""}">
-          <div class="week-day-head"><div><b>${esc(day.toLocaleDateString("de-DE", { weekday: "short" }))}</b><span class="faint">${day.getDate()}.${String(day.getMonth() + 1).padStart(2, "0")}.</span></div><a class="icon-btn" href="#/calendar?date=${isoDay(day)}&view=day" title="Tagesansicht">${icon("plus", 14)}</a></div>
-          <div class="week-day-body">${itemLinks(loansByDay.get(index) || [], eventsByDay.get(index) || [], staff, canViewLoans) || `<div class="week-empty">—</div>`}</div>
+          <div class="week-day-head"><div><b>${esc(day.toLocaleDateString("de-DE", { weekday: "short" }))}</b><span class="faint">${day.getDate()}.${String(day.getMonth() + 1).padStart(2, "0")}.</span></div><a class="icon-btn" href="${dayHref}" title="Tagesansicht">${icon("plus", 14)}</a></div>
+          <div class="week-day-body">${itemLinks(loansByDay.get(index) || [], eventsByDay.get(index) || [], staff, canViewLoans, { limit: 4, moreHref: dayHref, canOpenEvents }) || `<div class="week-empty">—</div>`}</div>
         </div>`;
       }).join("")}</div>` : ""}
 
-      ${view === "month" ? `<div class="month-grid mt-2">${["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"].map((day) => `<div class="month-head">${day}</div>`).join("")}
+      ${view === "month" ? `<div class="month-grid calendar-month-grid" style="--calendar-weeks:${Math.max(1, Math.round(days.length / 7))}">${["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"].map((day) => `<div class="month-head">${day}</div>`).join("")}
         ${days.map((day, index) => {
           const inMonth = day.getMonth() === anchorDate.getMonth();
           const isToday = day.getTime() === today.getTime();
-          const loans = loansByDay.get(index) || [];
-          const events = eventsByDay.get(index) || [];
+          const entries = sortByStart(loansByDay.get(index) || [], eventsByDay.get(index) || []);
+          const shown = entries.slice(0, 3);
+          const more = entries.length - shown.length;
+          const eventCount = (eventsByDay.get(index) || []).length;
           return `<a class="month-cell ${inMonth ? "" : "month-cell--outside"} ${isToday ? "month-cell--today" : ""}" href="#/calendar?date=${isoDay(day)}&view=day">
-            <div class="month-cell-head"><b>${day.getDate()}</b>${events.length ? `<span class="chip chip--accent tiny">${events.length} Veranstaltung${events.length === 1 ? "" : "en"}</span>` : ""}</div>
-            <div class="month-cell-items">${sortByStart(loans.slice(0, 2), events.slice(0, 2)).slice(0, 3).map((entry) => `<div class="month-item ${entry._kind === "event" ? "month-item--event" : ""}">${esc(entry._kind === "event" ? entry.title : entry.item_names || "Reservierung")}</div>`).join("")}</div>
-            ${loans.length + events.length > 3 ? `<div class="faint tiny">+${loans.length + events.length - 3} weitere</div>` : ""}
+            <div class="month-cell-head"><b>${day.getDate()}</b>${eventCount ? `<span class="chip chip--accent tiny">${eventCount} Veranstaltung${eventCount === 1 ? "" : "en"}</span>` : ""}</div>
+            <div class="month-cell-items">${shown.map((entry) => `<div class="month-item ${entry._kind === "event" ? "month-item--event" : ""}">${esc(entry._kind === "event" ? entry.title : entry.item_names || "Reservierung")}</div>`).join("")}</div>
+            ${more ? `<span class="month-more">+${more}</span>` : ""}
           </a>`;
         }).join("")}</div>` : ""}
-
-      ${canViewPrints ? `<div class="card">
-        <div class="card-head">${icon("printer", 17)}<h3>Druckwarteschlange</h3><span class="grow"></span><a class="card-link" href="#/prints">Alle Drucke</a></div>
-        <div class="card-body">${(data.prints || []).length ? `<div class="tags">${data.prints.map((job) => `<a class="chip chip--button" href="#/prints/${esc(job.id)}">${icon("layers", 12)} ${esc(job.title)} · ${esc(PRINT_STATUS[job.status]?.[0] || job.status)}</a>`).join("")}</div>` : `<span class="faint small">Keine offenen Druckaufträge.</span>`}</div>
-      </div>` : ""}
+      </div>
     </div>`;
   },
   mount(root, data) {

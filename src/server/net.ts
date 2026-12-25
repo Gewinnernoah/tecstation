@@ -13,6 +13,7 @@ export type NetworkSample = {
   loss_pct?: number | null;
   signal_dbm?: number | null;
   source?: string | null;
+  kind?: string | null;
   note?: string | null;
 };
 

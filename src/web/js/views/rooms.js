@@ -1,6 +1,6 @@
 import { api } from "../api.js";
 import { page, shouldSkipAutoRefresh } from "../router.js";
-import { badge, confirmDialog, emptyState, esc, fmtDateTime, fmtTime, handleFormError, icon, lineChart, networkSourceLabel, openModal, printDocument, ticketStatusBadge, timeAgo, toast, traffic, withBusy } from "../ui.js";
+import { accentColor, badge, confirmDialog, emptyState, esc, fmtDateTime, fmtTime, handleFormError, icon, lineChart, networkSourceLabel, openModal, printDocument, ticketStatusBadge, timeAgo, toast, traffic, withBusy } from "../ui.js";
 import { pageHeader } from "./shared.js";
 import { runSpeedtest } from "./tickets.js";
 import { roomPlanHref } from "../room-plan.js";
@@ -12,22 +12,31 @@ import { EVENT_STATUS_LABELS, LOAN_STATUS_LABELS, REPAIR_STATUS_LABELS } from ".
 const ROOM_STATUS_LABELS = { ok: "In Ordnung", maintenance: "Wartung", closed: "Geschlossen" };
 const OUTAGE_SEVERITY_LABELS = { minor: "Gering", major: "Erheblich", critical: "Kritisch" };
 
-function networkPill(network) {
-  if (!network?.sample)
-    return `<span class="chip">${icon("wifi", 12)} keine Daten</span>`;
-  const level = network.level;
-  return `<span class="chip chip--${level === "good" ? "ok" : level === "warn" ? "warn" : "crit"}">${icon("wifi", 12)} ${network.score}/100</span>`;
-}
-function roomCard(room, { showItemCount = true } = {}) {
-  return `<a class="room-card" href="#/rooms/${esc(room.id)}" data-floor="${esc(room.floor || "")}" data-search="${esc(roomSearchText(room))}">
-    <div class="room-photo">${room.photo ? `<img src="/files/${esc(room.photo)}" alt="${esc(room.name)}" loading="lazy" />` : icon("building", 28)}</div>
-    <div class="room-body">
-      <div class="row between"><b>${esc(room.name)}</b>${networkPill(room.network)}</div>
-      <div class="faint tiny">${esc([room.building, room.floor].filter(Boolean).join(" · ") || "—")} ${room.seats ? `· ${room.seats} Plätze` : ""}</div>
-      <div class="tags mt-2">${(room.tech || []).slice(0, 4).map((t) => `<span class="chip">${esc(typeof t === "string" ? t : t.name || "")}</span>`).join("") || `<span class="faint tiny">Keine Technik hinterlegt</span>`}</div>
-      <div class="row between mt-2"><span class="faint tiny">${showItemCount ? `${room.item_count || 0} Gerät${room.item_count === 1 ? "" : "e"}` : esc(room.notes || "")}</span>
-        ${badge(ROOM_STATUS_LABELS[room.status] || room.status || "In Ordnung", room.status === "closed" ? "crit" : room.status === "maintenance" ? "warn" : "ok")}</div>
-    </div></a>`;
+function roomRow(room, { showItemCount = true, showFloor = false } = {}) {
+  const tech = (room.tech || []).map((entry) => (typeof entry === "string" ? entry : entry.name || "")).filter(Boolean);
+  const meta = [
+    room.number ? `Nr. ${room.number}` : "",
+    room.building,
+    showFloor ? room.floor : "",
+    room.seats ? `${room.seats} Plätze` : "",
+    showItemCount ? `${room.item_count || 0} Gerät${room.item_count === 1 ? "" : "e"}` : ""
+  ].filter(Boolean);
+  const network = room.network;
+  const netTone = network?.level === "good" ? "ok-text" : network?.level === "warn" ? "warn-text" : network?.level === "crit" ? "danger-text" : "faint";
+  const status = room.status || "ok";
+  const statusTone = status === "closed" ? "danger-text" : status === "maintenance" ? "warn-text" : "muted";
+  return `<a class="room-row" href="#/rooms/${esc(room.id)}" data-floor="${esc(room.floor || "")}" data-search="${esc(roomSearchText(room))}">
+    <span class="room-row-main">
+      <span class="room-row-name">${esc(room.name)}</span>
+      <span class="room-row-meta">${esc(meta.join(" · ") || "—")}</span>
+      ${tech.length ? `<span class="room-row-tech">${esc(tech.slice(0, 4).join(", "))}${tech.length > 4 ? ` +${tech.length - 4}` : ""}</span>` : ""}
+    </span>
+    <span class="room-row-side">
+      <span class="room-row-net ${netTone}">${network?.sample ? `${icon("wifi", 13)} ${network.score}/100` : "keine Netzwerkdaten"}</span>
+      <span class="room-row-status ${statusTone}">${esc(ROOM_STATUS_LABELS[status] || status)}</span>
+      ${icon("chevron-right", 16, "room-row-chevron")}
+    </span>
+  </a>`;
 }
 function archivedRoomCard(room) {
   return `<div class="card archive-room-card">
@@ -51,6 +60,14 @@ function roomListHtml(rooms, archivedRooms = []) {
     return emptyState({ iconName: "building", title: "Noch keine Räume", text: "Fügen Sie Räume hinzu, um Technik zu dokumentieren und das Netzwerk zu überwachen." });
   const floors = [...new Set(rooms.map((room) => room.floor).filter(Boolean))]
     .sort((a, b) => floorRank(a) - floorRank(b) || String(a).localeCompare(String(b), "de", { numeric: true }));
+  const groups = [...rooms.reduce((map, room) => {
+    const key = room.floor || "";
+    if (!map.has(key)) map.set(key, []);
+    map.get(key).push(room);
+    return map;
+  }, new Map()).entries()]
+    .map(([name, entries]) => ({ name, rooms: entries.sort((a, b) => String(a.name).localeCompare(String(b.name), "de", { numeric: true })) }))
+    .sort((a, b) => floorRank(a.name) - floorRank(b.name) || a.name.localeCompare(b.name, "de", { numeric: true }));
   return `<div class="toolbar" id="room-filters">
       <div class="grow"><input class="input" id="room-search" type="search" placeholder="Raum, Gebäude, Etage oder Technik suchen …" aria-label="Räume durchsuchen" autocomplete="off" /></div>
       <select class="select" id="room-floor" aria-label="Nach Etage filtern" style="max-width:210px">
@@ -59,7 +76,10 @@ function roomListHtml(rooms, archivedRooms = []) {
       </select>
       <span class="faint tiny" id="room-count" aria-live="polite">${rooms.length} ${rooms.length === 1 ? "Raum" : "Räume"}</span>
     </div>
-    <div class="grid grid--3" id="room-grid">${rooms.map((room) => roomCard(room)).join("")}</div>
+    <div class="room-overview" id="room-grid">${groups.map((group) => `<section class="room-floor-group" data-floor-group>
+      <div class="room-floor-head"><span class="room-floor-title">${esc(group.name || "Ohne Etage")}</span><span class="faint tiny">${group.rooms.length} ${group.rooms.length === 1 ? "Raum" : "Räume"}</span></div>
+      <div class="room-list">${group.rooms.map((room) => roomRow(room)).join("")}</div>
+    </section>`).join("")}</div>
     <div id="room-filter-empty" hidden>${emptyState({ iconName: "search", title: "Keine passenden Räume", text: "Versuchen Sie einen anderen Suchbegriff oder wählen Sie eine andere Etage." })}</div>
     ${archivedRooms.length ? `<details class="archive-rooms mt-2" open>
       <summary class="section-title">Archivierte Räume <span class="faint tiny">${archivedRooms.length}</span></summary>
@@ -78,13 +98,13 @@ function planHtml(data, ctx) {
     : [];
   const positioned = floorList.filter((room) => room.plan_x != null && room.plan_y != null);
   const unplaced = floorList.filter((room) => room.plan_x == null || room.plan_y == null);
-  const canManage = ctx.has("monitoring.manage");
+  const canEditPlan = ctx.user?.role === "admin";
   const state = planStateFromQuery(ctx.query);
   const metricOptions = Object.entries(PLAN_METRICS).map(([key, info]) => `<option value="${key}" ${state.metric === key ? "selected" : ""}>${esc(info.label)} (${esc(info.unit)})</option>`).join("");
   const hourOptions = PLAN_HOURS.map((hours) => `<option value="${hours}" ${state.hours === hours ? "selected" : ""}>${hours === 1 ? "letzte Stunde" : hours === 24 ? "letzte 24 Stunden" : "letzte 7 Tage"}</option>`).join("");
   return `<div class="card plan-card" id="plan-card">
     <div class="card-head">${icon("map", 17)}<h3>Gebäudeplan & Wi-Fi heatmap</h3><span class="grow"></span>
-      ${canManage && active ? `<button class="btn btn--sm btn--soft" id="plan-reset">Plan zurücksetzen</button>
+      ${canEditPlan && active ? `<button class="btn btn--sm btn--soft" id="plan-reset">Plan zurücksetzen</button>
       <label class="btn btn--sm btn--soft">${icon("upload", 13)} Plan ersetzen<input type="file" id="plan-upload" accept="image/*" hidden /></label>` : ""}
     </div>
     ${plans.length ? `<div class="tabs plan-floor-tabs">${plans.map((plan) => {
@@ -102,7 +122,7 @@ function planHtml(data, ctx) {
             </div>
             <button class="btn btn--sm btn--soft" type="button" id="plan-fullscreen">Vollbild</button>
             <button class="btn btn--sm btn--soft" type="button" id="plan-print">Drucken</button>
-            ${canManage ? `<button class="btn btn--sm btn--soft" type="button" id="plan-edit-toggle">Positionen bearbeiten</button>` : ""}
+            ${canEditPlan ? `<button class="btn btn--sm btn--soft" type="button" id="plan-edit-toggle">Positionen bearbeiten</button>` : ""}
           </div>
           <div class="plan-toolbar plan-toolbar--meta">
             <label class="plan-select-label">Messwert <select class="select" id="plan-metric">${metricOptions}</select></label>
@@ -125,7 +145,7 @@ function planHtml(data, ctx) {
           <div class="plan-legend" id="plan-legend" aria-live="polite"><span class="faint tiny">Messwerte werden geladen …</span></div>
           <div class="plan-other" id="plan-other-floors" hidden></div>
           <div id="plan-search-empty" class="hint mt-1" hidden>Kein Raum in diesem Gebäude passt zur Suche.</div>
-          ${canManage ? `<div class="plan-editbar" id="plan-editbar" hidden>
+          ${canEditPlan ? `<div class="plan-editbar" id="plan-editbar" hidden>
             <div class="row between plan-editbar-head">
               <div><b>Positionen bearbeiten</b><div class="faint tiny">Marker ziehen oder unten einen Raum wählen und auf den Plan klicken.</div></div>
               <div class="row"><button class="btn btn--sm" type="button" id="plan-undo" disabled>Rückgängig</button><button class="btn btn--sm btn--primary" type="button" id="plan-edit-done">Fertig</button></div>
@@ -134,12 +154,12 @@ function planHtml(data, ctx) {
           </div>` : ""}
           <div class="row between plan-meta-row mt-1"><span class="faint tiny" id="plan-meta">${esc(building || "Gebäude")} · ${positioned.length} von ${floorList.length} Räumen positioniert${active.uploaded_at ? ` · Plan ${esc(timeAgo(active.uploaded_at))}` : ""}</span>
             <span class="faint tiny" id="plan-freshness">Farbe: ${esc(PLAN_METRICS[state.metric].label)} · Zeitraum: ${esc(planHoursLabel(state.hours))}</span></div>
-          ${unplaced.length ? `<div class="hint mt-1" id="plan-unplaced-hint">${unplaced.length} ${unplaced.length === 1 ? "Raum hat" : "Räume haben"} noch keine Position. ${canManage ? "Mit „Positionen bearbeiten“ direkt im Plan setzen." : "Ein Administrator kann die Position festlegen."}</div>` : ""}` : `<div class="empty">${icon("map", 26)}<h4>Kein Gebäudeplan für diese Etage</h4><p>Laden Sie einen Grundriss als PNG, JPG, SVG oder WebP hoch. Die Raumpositionen werden dann als Live-Heatmap angezeigt.</p>
-            ${canManage ? `<label class="btn btn--primary">${icon("upload", 15)} Plan hochladen<input type="file" id="plan-upload-empty" accept="image/*" hidden /></label>` : ""}</div>`}
+          ${unplaced.length ? `<div class="hint mt-1" id="plan-unplaced-hint">${unplaced.length} ${unplaced.length === 1 ? "Raum hat" : "Räume haben"} noch keine Position. ${canEditPlan ? "Mit „Positionen bearbeiten“ direkt im Plan setzen." : "Ein Administrator kann die Position festlegen."}</div>` : ""}` : `<div class="empty">${icon("map", 26)}<h4>Kein Gebäudeplan für diese Etage</h4><p>${canEditPlan ? "Laden Sie einen Grundriss als PNG, JPG, SVG oder WebP hoch. Die Raumpositionen werden dann als Live-Heatmap angezeigt." : "Ein Administrator kann einen Grundriss als PNG, JPG, SVG oder WebP hochladen. Die Raumpositionen werden dann als Live-Heatmap angezeigt."}</p>
+            ${canEditPlan ? `<label class="btn btn--primary">${icon("upload", 15)} Plan hochladen<input type="file" id="plan-upload-empty" accept="image/*" hidden /></label>` : ""}</div>`}
     </div>
   </div>
   ${active && floorList.length ? `<section class="plan-rooms"><div class="section-title mt-2">Räume im ${esc(active.label)} <span class="faint tiny">${floorList.length}</span></div>
-    <div class="grid grid--3">${floorList.map((room) => roomCard(room, { showItemCount: false })).join("")}</div></section>` : ""}`;
+    <div class="room-list">${floorList.map((room) => roomRow(room, { showItemCount: false, showFloor: true })).join("")}</div></section>` : ""}`;
 }
 async function loadRooms(ctx) {
   const tab = ctx.query.get("tab") || "rooms";
@@ -152,7 +172,7 @@ async function loadRooms(ctx) {
   return { tab, ...data };
 }
 page("/rooms", {
-  permission: "monitoring.view",
+  permission: "members.view",
   title: "Räume & Plan",
   refreshOn: ["rooms", "network"],
   async load(ctx) {
@@ -164,7 +184,7 @@ page("/rooms", {
       ${pageHeader({
       title: "Räume & Gebäude",
       sub: "Raumtechnik, verfügbare Anschlüsse und aktuelle WLAN-Qualität.",
-      actions: `<a class="btn" href="#/monitoring">${icon("activity", 16)} Netzwerk</a>${canManage ? `<button class="btn btn--primary" id="add-room">${icon("plus", 16)} Raum hinzufügen</button>` : ""}`
+      actions: `${ctx.has("monitoring.view") && ctx.has("plugin.network-diagnostics.use") ? `<a class="btn" href="#/monitoring">${icon("activity", 16)} Netzwerk</a>` : ""}${canManage ? `<button class="btn btn--primary" id="add-room">${icon("plus", 16)} Raum hinzufügen</button>` : ""}`
     })}
       <div class="tabs">
         <a class="tab ${data.tab === "rooms" ? "active" : ""}" href="#/rooms">${icon("building", 15)} Räume</a>
@@ -191,7 +211,7 @@ page("/rooms", {
     const roomCount = root.querySelector("#room-count");
     const roomFilterEmpty = root.querySelector("#room-filter-empty");
     if (roomSearch && roomFloor && roomGrid) {
-      const cards = [...roomGrid.querySelectorAll(".room-card")];
+      const cards = [...roomGrid.querySelectorAll(".room-row")];
       const applyRoomFilter = () => {
         const query = roomSearch.value.trim().toLowerCase();
         const floor = roomFloor.value;
@@ -201,6 +221,9 @@ page("/rooms", {
           card.style.display = matches ? "" : "none";
           if (matches)
             visible++;
+        });
+        roomGrid.querySelectorAll("[data-floor-group]").forEach((group) => {
+          group.hidden = ![...group.querySelectorAll(".room-row")].some((row) => row.style.display !== "none");
         });
         if (roomCount)
           roomCount.textContent = query || floor ? `${visible} von ${cards.length} Räumen` : `${cards.length} ${cards.length === 1 ? "Raum" : "Räume"}`;
@@ -226,6 +249,7 @@ page("/rooms", {
   }
 });
 function openRoomModal(room, ctx) {
+  const canEditPlan = ctx.user?.role === "admin";
   const tech = Array.isArray(room?.tech) ? room.tech.join(", ") : "";
   const connections = Array.isArray(room?.connections) ? room.connections.join(", ") : "";
   openModal({
@@ -233,14 +257,15 @@ function openRoomModal(room, ctx) {
     size: "wide",
     body: `<form id="room-form" class="form-grid">
       <div class="field span-2"><label>Name *</label><input class="input" name="name" required value="${esc(room?.name || "")}" /></div>
+      <div class="field"><label>Raumnummer</label><input class="input" name="number" value="${esc(room?.number || "")}" placeholder="z. B. 204" /></div>
       <div class="field"><label>Gebäude</label><input class="input" name="building" value="${esc(room?.building || "")}" /></div>
       <div class="field"><label>Etage</label><input class="input" name="floor" value="${esc(room?.floor || "")}" /></div>
       <div class="field"><label>Sitzplätze</label><input class="input" type="number" name="seats" value="${room?.seats ?? ""}" /></div>
       <div class="field"><label>Status</label><select class="select" name="status">${["ok", "maintenance", "closed"].map((s) => `<option value="${s}" ${room?.status === s ? "selected" : ""}>${ROOM_STATUS_LABELS[s]}</option>`).join("")}</select></div>
       <div class="field"><label>Erforderlicher Adapter</label><select class="select" name="requires_adapter"><option value="">Keiner</option>${["HDMI", "VGA", "USB-C", "DisplayPort"].map((a) => `<option value="${a}" ${room?.requires_adapter === a ? "selected" : ""}>${a}</option>`).join("")}</select></div>
       <div class="field"><label>Gateway IP</label><input class="input" name="gateway_ip" value="${esc(room?.gateway_ip || "")}" /></div>
-      <div class="field"><label>Plan X (%)</label><input class="input" type="number" name="plan_x" min="0" max="100" step="0.1" value="${room?.plan_x ?? ""}" /></div>
-      <div class="field"><label>Plan Y (%)</label><input class="input" type="number" name="plan_y" min="0" max="100" step="0.1" value="${room?.plan_y ?? ""}" /></div>
+      ${canEditPlan ? `<div class="field"><label>Plan X (%)</label><input class="input" type="number" name="plan_x" min="0" max="100" step="0.1" value="${room?.plan_x ?? ""}" /></div>
+      <div class="field"><label>Plan Y (%)</label><input class="input" type="number" name="plan_y" min="0" max="100" step="0.1" value="${room?.plan_y ?? ""}" /></div>` : ""}
       <div class="field span-all"><label>Installierte Technik <span class="faint tiny">(durch Kommas getrennt)</span></label><input class="input" name="tech" value="${esc(tech)}" placeholder="Beamer, HDMI, Lautsprecher, Dokumentenkamera" /></div>
       <div class="field span-all"><label>Verfügbare Anschlüsse</label><input class="input" name="connections" value="${esc(connections)}" placeholder="HDMI-Wandanschluss, LAN-Dose, USB-C, Strom" /></div>
       <div class="field span-all"><label>Notizen</label><textarea class="textarea" name="notes">${esc(room?.notes || "")}</textarea></div>
@@ -253,14 +278,17 @@ function openRoomModal(room, ctx) {
           return;
         const body = {
           name: form.name.value.trim(),
+          number: form.number.value.trim(),
           building: form.building.value.trim(),
           floor: form.floor.value.trim(),
           seats: form.seats.value ? Number(form.seats.value) : null,
           status: form.status.value,
           requires_adapter: form.requires_adapter.value,
           gateway_ip: form.gateway_ip.value.trim(),
-          plan_x: form.plan_x.value === "" ? null : Number(form.plan_x.value),
-          plan_y: form.plan_y.value === "" ? null : Number(form.plan_y.value),
+          ...(canEditPlan ? {
+            plan_x: form.plan_x.value === "" ? null : Number(form.plan_x.value),
+            plan_y: form.plan_y.value === "" ? null : Number(form.plan_y.value),
+          } : {}),
           tech: form.tech.value.split(",").map((s) => s.trim()).filter(Boolean),
           connections: form.connections.value.split(",").map((s) => s.trim()).filter(Boolean),
           notes: form.notes.value.trim(),
@@ -282,7 +310,7 @@ function openRoomModal(room, ctx) {
   });
 }
 page("/rooms/:id", {
-  permission: "monitoring.view",
+  permission: "members.view",
   title: "Raum",
   refreshOn: ["rooms", "network", "tickets"],
   async load(ctx) {
@@ -292,27 +320,29 @@ page("/rooms/:id", {
     const room = data.room;
     const network = data.network;
     const canManage = ctx.has("monitoring.manage");
-    const canViewInventory = ctx.has("inventory.view");
+    const canViewInventory = ctx.has("inventory.view") && ctx.user?.role !== "teacher";
     const canViewLoans = ctx.has("lending.request");
-    const canViewEvents = ctx.has("events.view");
+    const canViewEvents = ctx.has("events.view") && ctx.has("plugin.events.use");
+    const canViewTickets = ctx.has("tickets.view");
     const history = data.history || { tickets: data.tickets || [], loans: data.loans_today || [], repairs: [], events: data.events || [] };
     const actions = `${!room.archived ? `<a class="btn" href="#${roomPlanHref(room)}">${icon("map", 15)} Plan</a>` : ""}
-      ${!room.archived ? `<a class="btn btn--soft" href="#/tickets?new=1&room_id=${esc(room.id)}">${icon("ticket", 15)} Ticket melden</a>` : ""}
-      ${!room.archived ? `<button class="btn btn--soft" id="room-qr">${icon("qr", 15)} Raum-QR</button>` : ""}
+      ${!room.archived && canViewTickets ? `<a class="btn btn--soft" href="#/tickets?new=1&room_id=${esc(room.id)}">${icon("ticket", 15)} Ticket melden</a>` : ""}
+      ${!room.archived && canViewTickets ? `<button class="btn btn--soft" id="room-qr">${icon("qr", 15)} Raum-QR</button>` : ""}
       ${canManage && room.archived ? `<button class="btn btn--primary" id="restore-room">${icon("refresh", 15)} Wiederherstellen</button>` : ""}
       ${canManage && !room.archived ? `<button class="btn btn--soft" id="edit-room">${icon("edit", 15)} Bearbeiten</button>` : ""}
       ${canManage && !room.archived ? `<button class="btn btn--soft" id="report-outage">${icon("alert", 15)} Ausfall melden</button>` : ""}
       ${!room.archived && canManage ? `<button class="btn btn--primary" id="measure-room">${icon("activity", 15)} Jetzt messen</button>` : ""}
       ${canManage && !room.archived && room.seed_key ? `<button class="btn btn--soft btn--danger" id="remove-room">${icon("trash", 15)} Archivieren</button>` : ""}`;
     return `<div class="page">
-      ${pageHeader({ title: esc(room.name), sub: `${esc([room.building, room.floor].filter(Boolean).join(" · ") || "—")}${room.seats ? ` · ${room.seats} Plätze` : ""}`, actions, back: "/rooms" })}
+      ${pageHeader({ title: esc(room.number ? `${room.name} · Nr. ${room.number}` : room.name), sub: `${esc([room.building, room.floor].filter(Boolean).join(" · ") || "—")}${room.seats ? ` · ${room.seats} Plätze` : ""}`, actions, back: "/rooms" })}
 
       <div class="widgets">
         <div class="card w-8">
           <div class="room-hero">${room.photo ? `<img src="/files/${esc(room.photo)}" alt="${esc(room.name)}" />` : `<div class="room-hero-empty">${icon("building", 40)}</div>`}
             ${canManage && !room.archived ? `<label class="room-photo-edit">${icon("camera", 14)} Foto ändern<input type="file" id="room-photo" accept="image/*" hidden /></label>` : ""}</div>
           <div class="card-body">
-            <div class="row row--wrap" style="gap:6px">${badge(ROOM_STATUS_LABELS[room.status] || room.status || "In Ordnung", room.status === "closed" ? "crit" : room.status === "maintenance" ? "warn" : "ok")}
+            <div class="row row--wrap" style="gap:6px">${room.number ? `<span class="chip mono">Nr. ${esc(room.number)}</span>` : ""}
+              ${badge(ROOM_STATUS_LABELS[room.status] || room.status || "In Ordnung", room.status === "closed" ? "crit" : room.status === "maintenance" ? "warn" : "ok")}
               ${room.archived ? badge("archiviert", "neutral") : ""}
               ${room.requires_adapter ? badge(`${room.requires_adapter}-Adapter`, "warn") : ""}
               ${room.gateway_ip ? `<span class="chip mono">${esc(room.gateway_ip)}</span>` : ""}</div>
@@ -335,7 +365,7 @@ page("/rooms/:id", {
                 <div class="row between mt-1"><span class="faint small">Verlust</span><b>${network.sample.loss_pct ?? "—"} %</b></div>
                 <div class="faint tiny mt-2">Gemessen ${esc(timeAgo(network.sample.ts))} · ${esc(networkSourceLabel(network.sample.source))}</div>
                 ${(network.reasons || []).length ? `<div class="divider"></div><div class="faint tiny">${network.reasons.map((r) => `<div>• ${esc(r)}</div>`).join("")}</div>` : ""}` : `<p class="faint small">Noch keine Messwerte. Nutzen Sie „Jetzt messen“ in diesem Raum oder einen WLAN-Test aus einem Ticket.</p>`}
-            ${network?.sample ? `<div class="mt-2">${lineChart({ series: [{ values: (data.samples || []).slice(-40).map((s) => s.latency_ms || 0), color: "#7cc4ff" }], labels: (data.samples || []).slice(-40).map((s) => fmtTime(s.ts)), height: 110 })}</div>` : ""}
+            ${network?.sample ? `<div class="mt-2">${lineChart({ series: [{ values: (data.samples || []).slice(-40).map((s) => s.latency_ms || 0), color: "var(--chart-2)" }], labels: (data.samples || []).slice(-40).map((s) => fmtTime(s.ts)), height: 110 })}</div>` : ""}
           </div>
         </div>
 
@@ -353,14 +383,14 @@ page("/rooms/:id", {
           </div>
         </div>
 
-        <div class="card w-4">
+        ${canViewTickets ? `<div class="card w-4">
           <div class="card-head">${icon("ticket", 17)}<h3>Tickets</h3><span class="grow"></span><span class="faint tiny">${(data.tickets || []).length}</span></div>
           <div class="card-body card-body--flush">
             ${(data.tickets || []).length ? `<div class="list">${data.tickets.slice(0, 8).map((ticket) => `<a class="list-item list-item--link" href="#/tickets/${esc(ticket.id)}" style="text-decoration:none">
                   <div class="list-main"><div class="list-title">${esc(ticket.title)}</div><div class="list-sub">${esc(ticket.code)} · ${esc(timeAgo(ticket.created_at))}</div></div>
                   ${ticketStatusBadge(ticket.status)}</a>`).join("")}</div>` : `<div class="empty" style="padding:24px"><p class="faint">Keine Tickets für diesen Raum.</p><a class="btn btn--soft btn--sm mt-1" href="#/tickets?new=1&room_id=${esc(room.id)}">${icon("plus", 13)} Ticket melden</a></div>`}
           </div>
-        </div>
+        </div>` : ""}
 
         <div class="card w-12">
           <div class="card-head">${icon("history", 17)}<h3>Verlauf</h3><span class="grow"></span><span class="faint tiny">Tickets, Reparaturen, Ausleihen und Veranstaltungen</span></div>
@@ -380,14 +410,14 @@ page("/rooms/:id", {
           <div class="card-head">${icon("activity", 17)}<h3>Netzwerkverlauf</h3></div>
           <div class="card-body">${lineChart({
       series: [
-        { values: (data.samples || []).map((s) => s.latency_ms || 0), color: "#7cc4ff" },
-        { values: (data.samples || []).map((s) => (s.down_mbps || 0) * 2), color: "#5be3a6" }
+        { values: (data.samples || []).map((s) => s.latency_ms || 0), color: "var(--chart-2)" },
+        { values: (data.samples || []).map((s) => (s.down_mbps || 0) * 2), color: accentColor() }
       ],
       labels: (data.samples || []).map((s) => fmtTime(s.ts)),
       height: 150
     })}
-          <div class="row" style="gap:14px;margin-top:4px"><span class="row" style="gap:5px"><i class="legend-dot" style="background:#7cc4ff"></i><span class="faint tiny">Latenz (ms)</span></span>
-            <span class="row" style="gap:5px"><i class="legend-dot" style="background:#5be3a6"></i><span class="faint tiny">Download (Mbit/s ×2)</span></span></div></div>
+          <div class="row" style="gap:14px;margin-top:4px"><span class="row" style="gap:5px"><i class="legend-dot" style="background:var(--chart-2)"></i><span class="faint tiny">Latenz (ms)</span></span>
+            <span class="row" style="gap:5px"><i class="legend-dot" style="background:var(--accent)"></i><span class="faint tiny">Download (Mbit/s ×2)</span></span></div></div>
         </div>
 
         <div class="card w-6">
@@ -411,7 +441,7 @@ page("/rooms/:id", {
         const svg = await response.text();
         printDocument(`Raum-QR · ${room.name}`, `<div class="head"><div><h1>Ticket melden · ${esc(room.name)}</h1><div class="school">${esc([room.building, room.floor].filter(Boolean).join(" · "))}</div></div></div>
           <div style="text-align:center;padding:10mm 0"><div style="display:inline-block;padding:5mm;border:1px solid #333">${svg}</div>
-          <p style="margin-top:5mm;font-size:12pt">QR-Code scannen, um ein Ticket mit vorausgewähltem Raum zu öffnen.</p></div>`, { schoolName: data.school?.name || "TEC Station" });
+          <p style="margin-top:5mm;font-size:12pt">QR-Code scannen, um ein Ticket mit vorausgewähltem Raum zu öffnen.</p></div>`, { schoolName: data.school?.name || "" });
       } catch (err) {
         toast(err.message, "error");
       }
@@ -509,81 +539,5 @@ page("/rooms/:id", {
     });
   }
 });
-page("/monitoring", {
-  permission: "monitoring.view",
-  title: "Netzwerk",
-  refreshOn: ["network", "rooms", "tickets"],
-  async load() {
-    return api.get("/api/facilities/monitor");
-  },
-  render(data) {
-    const summary = data.summary || {};
-    const probes = data.probes || [];
-    return `<div class="page">
-      ${pageHeader({ title: "Netzwerk- & Gebäudeüberwachung", sub: `Live-Messung alle ${summary.interval_seconds || "—"} s · aktualisiert ${esc(fmtTime(data.updated_at))}`, actions: `<a class="btn" href="#/rooms?tab=plan">${icon("map", 16)} Plan</a>${summary.targets ? `<span class="chip">Ziele ${esc(summary.targets.map((t) => t.label || t.name || t.host || t.url || t.target || String(t)).join(", "))}</span>` : ""}` })}
 
-      <div class="widgets">
-        <div class="card stat ${summary.active_outages ? "stat--crit" : ""} w-3"><div class="stat-label">Aktive Ausfälle</div><div class="stat-value">${summary.active_outages || 0}</div><div class="stat-foot">${data.outages?.length || 0} erfasst</div></div>
-        <div class="card stat w-3"><div class="stat-label">Räume online</div><div class="stat-value">${summary.online || 0}<small>/${summary.rooms || 0}</small></div><div class="stat-foot">in den letzten 6 Std. gemessen</div></div>
-        <div class="card stat ${summary.avg_score != null && summary.avg_score < 60 ? "stat--warn" : "stat--ok"} w-3"><div class="stat-label">Durchschnittsqualität</div><div class="stat-value">${summary.avg_score ?? "—"}</div><div class="stat-foot">${summary.measured || 0} Räume mit Daten</div></div>
-        <div class="card stat w-3"><div class="stat-label">Messverfügbarkeit</div><div class="stat-value">${data.probe_uptime ?? "—"}<small>%</small></div><div class="stat-foot">letzte 24 Std.</div></div>
-
-        <div class="card w-8">
-          <div class="card-head">${icon("map", 17)}<h3>Raumqualität</h3><span class="grow"></span><a class="card-link" href="#/rooms?tab=plan">Heatmap</a></div>
-          <div class="card-body card-body--flush">
-            ${(data.rooms || []).length ? `<div class="table-wrap"><table class="table"><thead><tr><th>Raum</th><th>Qualität</th><th>Latenz</th><th>Download</th><th>Verlust</th><th>Letzte Messung</th><th>Offene Tickets</th></tr></thead>
-                <tbody>${data.rooms.map((room) => `<tr class="is-clickable" data-room="${esc(room.room_id)}">
-                  <td><b>${esc(room.name)}</b><div class="cell-sub">${esc(room.building || "")}</div></td>
-                  <td>${traffic(room.level, `${room.score}/100`)}</td>
-                  <td>${room.sample?.latency_ms ?? "—"} ms</td><td>${room.sample?.down_mbps ?? "—"} Mbit/s</td><td>${room.sample?.loss_pct ?? "—"} %</td>
-                  <td class="cell-sub">${room.sample ? esc(timeAgo(room.sample.ts)) : "nie"}</td>
-                  <td>${(data.tickets_by_room || []).find((t) => t.room_id === room.room_id)?.c || 0}</td></tr>`).join("")}</tbody></table></div>` : emptyState({ iconName: "wifi", title: "Keine Raumdaten", text: "Messen Sie Räume oder lassen Sie den Scheduler das Netzwerk prüfen." })}
-          </div>
-        </div>
-
-        <div class="card w-4">
-          <div class="card-head">${icon("alert", 17)}<h3>Handlungsbedarf</h3></div>
-          <div class="card-body">
-            ${(data.poor_rooms || []).length ? data.poor_rooms.map((room) => `<a class="list-item list-item--link" href="#/rooms/${esc(room.room_id)}" style="text-decoration:none">
-                  <span class="traffic traffic--${room.level}"></span>
-                  <div class="list-main"><div class="list-title">${esc(room.name)}</div><div class="list-sub">${esc((room.reasons || []).slice(0, 2).join(" · "))}</div></div>
-                  <b class="${room.level === "crit" ? "danger-text" : "warn-text"}">${room.score}</b></a>`).join("") : `<div class="note note--ok">${icon("check", 14)}<div>Alle Räume im Zielbereich.</div></div>`}
-            <div class="divider"></div>
-            <div class="section-title">Letzte Messung</div>
-            ${data.latest_probe ? `<div class="small">${esc(fmtDateTime(data.latest_probe.ts))}</div>
-              <div class="row between mt-1"><span class="faint small">Latenz</span><b>${data.latest_probe.latency_ms ?? "—"} ms</b></div>
-              <div class="row between"><span class="faint small">Herunterladen</span><b>${data.latest_probe.down_mbps ?? "—"} Mbit/s</b></div>
-              <div class="row between"><span class="faint small">Verlust</span><b>${data.latest_probe.loss_pct ?? "—"} %</b></div>` : `<p class="faint small">Noch keine Messdaten.</p>`}
-          </div>
-        </div>
-
-        <div class="card w-8">
-          <div class="card-head">${icon("activity", 17)}<h3>Messverlauf</h3><span class="grow"></span><span class="faint tiny">Latenz & Durchsatz</span></div>
-          <div class="card-body">${lineChart({
-      series: [
-        { values: probes.slice().reverse().map((p) => p.latency_ms || 0), color: "#7cc4ff" },
-        { values: probes.slice().reverse().map((p) => p.down_mbps || 0), color: "#5be3a6" }
-      ],
-      labels: probes.slice().reverse().map((p) => fmtTime(p.ts)),
-      height: 160
-    })}</div>
-        </div>
-
-        <div class="card w-4">
-          <div class="card-head">${icon("alert", 17)}<h3>Ausfälle</h3></div>
-          <div class="card-body card-body--flush">
-            ${(data.outages || []).length ? `<div class="list">${data.outages.slice(0, 8).map((outage) => `<div class="list-item"><div class="list-main">
-                  <div class="list-title">${esc(outage.room_name || outage.building || "Netzwerk")} ${outage.open ? badge("aktiv", "crit") : badge("behoben", "ok")}</div>
-                  <div class="list-sub">${esc(fmtDateTime(outage.started_at))} · ${esc(OUTAGE_SEVERITY_LABELS[outage.severity] || outage.severity)}</div>
-                  ${outage.cause ? `<div class="faint tiny">${esc(outage.cause)}</div>` : ""}</div></div>`).join("")}</div>` : `<div class="empty" style="padding:24px"><p class="faint">Keine Ausfälle erfasst.</p></div>`}
-          </div>
-        </div>
-      </div>
-    </div>`;
-  },
-  mount(root) {
-    root.querySelectorAll("[data-room]").forEach((row) => row.addEventListener("click", () => location.hash = `#/rooms/${row.getAttribute("data-room")}`));
-  }
-});
-
-export { loadRooms, networkPill, openRoomModal, planHtml };
+export { loadRooms, roomRow, openRoomModal, planHtml };

@@ -186,8 +186,22 @@ Hinweise:
 2. Gib den Schulnamen und deinen Namen ein.
 3. Wähle die Zeitzone.
 4. Lege das erste Administratorkonto an. Wähle einen Administrator-Benutzernamen und ein starkes Passwort. Gib das Passwort zweimal ein.
-5. Optional: Setze den Haken bei **Demo-Schule für Tests installieren**. Damit kannst du alle Funktionen mit Beispieldaten ausprobieren.
-6. Klicke auf **Installation erstellen**. Danach bist du automatisch als Administrator angemeldet.
+5. Im Abschnitt **Weitere Einstellungen** kannst du fast alle Grundeinstellungen prüfen und anpassen. Alle Bereiche sind mit Standardwerten vorbelegt:
+   - **Schule & Kontakt:** Kurzname, Adresse, Ort, Website, Kontakt-E-Mail und Ausleihschalter
+   - **Erscheinungsbild:** Akzentfarben und Titel der Monitoring-Wand
+   - **Sicherheit & Anmeldung:** Sitzungen, Passwortregeln, Sperren und 2FA-Pflicht
+   - **Stundenplan:** Schultage, Schulbeginn/-ende, Abholung in Pausen und Kulanzzeit
+   - **Ausleihe:** Genehmigung, Grenzen, Dauer, Unterschriften und Stornierung
+   - **Monitoring & Netzwerk:** Messintervall und Warn-/Kritischschwellen
+   - **3D-Druck:** Dateiendungen, Größenlimits und Voreinstellungen
+   - **Inventar & Etiketten:** Etikettenvorlage und Dubletten-Erkennung
+   - **Aufbewahrung:** Fristen für verwaiste Uploads, Importdateien und gelesene Hinweise
+   - **Benachrichtigungen:** Erinnerungen, Webhook und SMTP-Einstellungen
+   - **Tickets & SLAs:** Antwort- und Lösungszeiten je Priorität sowie Eskalation
+   Klicke auf einen Bereich, um ihn zu öffnen, oder auf **Alle aufklappen**. Nicht geänderte Werte werden mit den Standardwerten gespeichert. Die gewählte Passwort-Mindestlänge (8–64 Zeichen, Standard 8) gilt auch für dein Administratorkonto. Die Passwortanmeldung bleibt während der Einrichtung aktiv; bei verpflichtender 2FA muss die Einrichtungsfrist mindestens 1 Tag betragen. Beides lässt sich später in der Verwaltung ändern.
+6. Nicht im Assistenten enthalten sind Logo-Upload, Stundenplan-Perioden und -Voreinstellungen, Monitoring-Messziele und Gebäudepläne. Sie bleiben zunächst auf den Standardwerten und lassen sich später in der Verwaltung bzw. per CLI ändern. Alle Befehle stehen in [API.md](API.md) Abschnitt 14.
+7. Optional: Setze den Haken bei **Demo-Schule für Tests installieren**. Damit kannst du alle Funktionen mit Beispieldaten ausprobieren.
+8. Klicke auf **Installation erstellen**. Danach bist du automatisch als Administrator angemeldet.
 
 Dein Administratorkonto ist das Konto, das du gerade angelegt hast.
 
@@ -220,7 +234,7 @@ bun run setup -- --port 8899
 
 Standardmäßig läuft TEC Station nur auf dem einen Computer und ist nur über `http://127.0.0.1:8787` erreichbar.
 
-Damit andere Computer im Schulnetz zugreifen können, brauchst du einen vorgeschalteten Webserver. Er stellt eine verschlüsselte Verbindung (HTTPS) her. Eine Beispielkonfiguration für Caddy und Hinweise für nginx stehen in [README.md](README.md) im Abschnitt **Production deployment**.
+Damit andere Computer im Schulnetz zugreifen können, brauchst du einen vorgeschalteten Webserver. Er stellt eine verschlüsselte Verbindung (HTTPS) her. Eine Beispielkonfiguration für Caddy und Hinweise für nginx stehen in [README.md](README.md) im Abschnitt **Produktivbetrieb**.
 
 Öffne den Server nicht direkt mit `HOST=0.0.0.0` im Schulnetz. Nutze dafür einen verschlüsselten Zugang über einen vertrauenswürdigen Webserver.
 
@@ -228,7 +242,7 @@ Damit andere Computer im Schulnetz zugreifen können, brauchst du einen vorgesch
 
 Für den täglichen Betrieb soll TEC Station nach einem Neustart des Computers automatisch laufen. Richte TEC Station dafür als Dienst ein.
 
-Beispiele für Linux und Windows stehen in [README.md](README.md) unter **Production deployment** und in [BETRIEB.md](BETRIEB.md) im Abschnitt **Updates und Rollback**.
+Beispiele für Linux und Windows stehen in [README.md](README.md) unter **Produktivbetrieb** und in [BETRIEB.md](BETRIEB.md) im Abschnitt **Updates und Rollback**.
 
 ## Optional: Bedienplatz mit eigenem Fenster
 
@@ -243,11 +257,13 @@ Dafür muss Chrome oder Edge installiert sein. Weitere Varianten stehen in [READ
 ## Optional: Erweiterungen hinzufügen
 
 1. Melde dich als Administrator an.
-2. Öffne **Admin → Erweiterungen**.
-3. Wähle eine Plugin-ZIP-Datei aus. Der Upload startet automatisch.
-4. Die Erweiterung wird automatisch geprüft und sofort aktiviert. Ein Neustart ist nicht nötig.
+2. Öffne **Admin → Einstellungen → Erweiterungen**.
+3. Gib den GitHub-Link des Repositories oder Releases ein, zum Beispiel `https://github.com/Gewinnernoah/tecstation-plugin-3d-print`, und wähle **Installieren**.
+4. Der Server liest das neueste Release (oder das angegebene Release), prüft die ZIP-Datei und aktiviert die Erweiterung sofort. Ein Neustart ist nicht nötig. Auf jeder Karte aktiver Erweiterungen findest du **Doku (GitHub)** bzw. **Doku** und den Repository-Link.
 
-Du kannst eine ZIP-Datei auch direkt in den Ordner `plugins` im Datenordner legen. Standardmäßig ist das `data/plugins`. Bei einem eigenen Datenordner liegt der Plugin-Ordner in diesem Datenordner. TEC Station erkennt die Datei automatisch.
+Eine neue Erweiterung ist standardmäßig nur für Administratoren sichtbar. Wenn weitere Konten sie nutzen dürfen, vergib ihre eigene Berechtigung `plugin.<id>.use` unter **Benutzer & Berechtigungen** in der Gruppe **Erweiterungen** – direkt beim Benutzer oder über eine Berechtigungsgruppe.
+
+Im Panel kannst du Erweiterungen per GitHub-Link installieren, automatisch oder manuell aktualisieren, entfernen und die Liste abgelehnter Pakete leeren. Einen Browser-ZIP-Upload gibt es nicht mehr. Für eine lokale Installation auf dem Server (nur bei gestopptem Server) gibt es die CLI `bun run plugins -- install <GitHub-Link>`; im Serverbetrieb kann eine ZIP-Datei auch im Plugin-Ordner `plugins` des Datenordners abgelegt werden. Die Oberfläche zeigt keinen Ordnerpfad an.
 
 Das Paketformat und die Regeln für Erweiterungen stehen in [README.md](README.md) unter **Plugins (extensions)** und in [BETRIEB.md](BETRIEB.md) im Abschnitt **Erweiterungen (Plugins)**. Die Plugin-API und alle HTTP-Endpunkte stehen in [API.md](API.md).
 
@@ -256,8 +272,8 @@ Das Paketformat und die Regeln für Erweiterungen stehen in [README.md](README.m
 - Sichere deine Daten regelmäßig. Eine vollständige Sicherung besteht aus mehreren Teilen. Die Anleitung steht in [BETRIEB.md](BETRIEB.md) unter **Sicherung (Backup)**.
 - Für Sicherungen, die auch den Passwort-Tresor enthalten, brauchst du eine Backup-Passphrase. Das ist ein langes geheimes Passwort. Lege es vor dem ersten Start fest und bewahre es sicher auf. Wie du es setzt, steht in [BETRIEB.md](BETRIEB.md) unter **Produktivstart und Go-Live-Migration**.
 - Nutze immer nur einen TEC-Station-Prozess pro Datenordner.
-- Bewahre deine Plugin-ZIP-Dateien zusätzlich auf. Sicherungen enthalten die Erweiterungsdaten, aber nicht den Erweiterungscode.
-- Weitere Hinweise zu Produktion, Sicherheit und Wiederherstellung stehen in [README.md](README.md), [BETRIEB.md](BETRIEB.md), [DATENBANK.md](DATENBANK.md) und [API.md](API.md). Die konkrete Checkliste für die Umstellung der Live-Datenbank von Schema 13 auf 16 steht in [GO-LIVE-CHECKLISTE.md](GO-LIVE-CHECKLISTE.md).
+- Bewahre die GitHub-Links (und bei Bedarf die Release-ZIP-Dateien) deiner Erweiterungen zusätzlich auf. Sicherungen enthalten die Erweiterungsdaten und den Code der installierten Erweiterungen; ein Restore stellt sie ohne erneuten Download wieder her.
+- Weitere Hinweise zu Produktion, Sicherheit und Wiederherstellung stehen in [README.md](README.md), [BETRIEB.md](BETRIEB.md), [DATENBANK.md](DATENBANK.md) und [API.md](API.md). Die konkrete Checkliste für die Umstellung der Live-Datenbank von Schema 13 auf 27 steht in [GO-LIVE-CHECKLISTE.md](GO-LIVE-CHECKLISTE.md).
 
 ## Wenn etwas nicht klappt
 

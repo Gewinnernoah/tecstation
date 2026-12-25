@@ -37,16 +37,19 @@ CREATE TABLE IF NOT EXISTS users (
   active INTEGER DEFAULT 1,
   permissions TEXT DEFAULT '[]',
   denied_permissions TEXT DEFAULT '[]',
+  permission_preset_id TEXT,
   auto_logout_exempt INTEGER DEFAULT 0,
   idle_minutes INTEGER,
   subject TEXT,
   class_code TEXT,
   card_code TEXT,
   avatar_color TEXT,
+  avatar_file TEXT,
   created_at INTEGER NOT NULL,
   last_login_at INTEGER,
   failed_attempts INTEGER DEFAULT 0,
-  locked_until INTEGER
+  locked_until INTEGER,
+  anonymized_at INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS webauthn_credentials (
@@ -150,6 +153,8 @@ CREATE TABLE IF NOT EXISTS items (
   maintenance_interval_days INTEGER,
   notes TEXT,
   requires_charge INTEGER DEFAULT 0,
+  requires_license INTEGER DEFAULT 0,
+  requires_instruction INTEGER DEFAULT 0,
   last_charged_at INTEGER,
   photo TEXT,
   archived INTEGER DEFAULT 0,
@@ -177,6 +182,7 @@ CREATE TABLE IF NOT EXISTS kit_items (
 CREATE TABLE IF NOT EXISTS rooms (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,
+  number TEXT,
   building TEXT,
   floor TEXT,
   plan_x REAL,
@@ -235,6 +241,7 @@ CREATE TABLE IF NOT EXISTS loans (
   status TEXT NOT NULL,
   purpose TEXT,
   room_id TEXT,
+  series_id TEXT,
   starts_at INTEGER NOT NULL,
   due_at INTEGER NOT NULL,
   issued_at INTEGER,
@@ -260,7 +267,51 @@ CREATE TABLE IF NOT EXISTS loan_items (
   condition_photos_out TEXT DEFAULT '[]',
   condition_photos_in TEXT DEFAULT '[]',
   returned INTEGER DEFAULT 0,
-  note TEXT
+  note TEXT,
+  return_requested_at INTEGER,
+  return_requested_by TEXT,
+  return_request_note TEXT,
+  return_confirmed_at INTEGER,
+  return_confirmed_by TEXT
+);
+
+-- Recurring reservation series (e.g. weekly class bookings).
+CREATE TABLE IF NOT EXISTS loan_series (
+  id TEXT PRIMARY KEY,
+  teacher_id TEXT NOT NULL,
+  requested_by TEXT,
+  purpose TEXT,
+  room_id TEXT,
+  starts_at INTEGER NOT NULL,
+  due_at INTEGER NOT NULL,
+  weeks INTEGER NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+-- Recurring inspection and maintenance tasks with completion evidence.
+CREATE TABLE IF NOT EXISTS maintenance_tasks (
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  description TEXT,
+  interval_days INTEGER NOT NULL,
+  due_at INTEGER NOT NULL,
+  assignee_id TEXT,
+  active INTEGER DEFAULT 1,
+  created_by TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS maintenance_evidence (
+  id TEXT PRIMARY KEY,
+  task_id TEXT NOT NULL,
+  completed_by TEXT,
+  completed_at INTEGER NOT NULL,
+  note TEXT NOT NULL,
+  photo TEXT,
+  next_due_at INTEGER NOT NULL,
+  created_at INTEGER NOT NULL
 );
 
 -- Support tickets, categories, shared comments and attachments.
@@ -507,6 +558,12 @@ CREATE TABLE IF NOT EXISTS notifications (
   read INTEGER DEFAULT 0,
   created_at INTEGER NOT NULL,
   dedupe_key TEXT
+);
+CREATE TABLE IF NOT EXISTS notification_reads (
+  notification_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  read_at INTEGER NOT NULL,
+  PRIMARY KEY (notification_id, user_id)
 );
 
 -- Knowledge base: help articles.
@@ -877,6 +934,14 @@ CREATE TABLE IF NOT EXISTS permission_presets (
   updated_at INTEGER NOT NULL
 );
 
+-- Multiple permission groups per user; users.permission_preset_id mirrors the first group.
+CREATE TABLE IF NOT EXISTS user_permission_presets (
+  user_id TEXT NOT NULL,
+  preset_id TEXT NOT NULL,
+  assigned_at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, preset_id)
+);
+
 CREATE TABLE IF NOT EXISTS calendar_tokens (
   user_id TEXT PRIMARY KEY,
   token TEXT UNIQUE NOT NULL,
@@ -914,8 +979,12 @@ CREATE INDEX IF NOT EXISTS idx_loans_status ON loans(status);
 CREATE INDEX IF NOT EXISTS idx_loans_teacher ON loans(teacher_id);
 CREATE INDEX IF NOT EXISTS idx_loans_due ON loans(due_at);
 CREATE INDEX IF NOT EXISTS idx_loans_start ON loans(starts_at);
+CREATE INDEX IF NOT EXISTS idx_loans_series ON loans(series_id);
 CREATE INDEX IF NOT EXISTS idx_loan_items_loan ON loan_items(loan_id);
 CREATE INDEX IF NOT EXISTS idx_loan_items_item ON loan_items(item_id);
+CREATE INDEX IF NOT EXISTS idx_loan_series_teacher ON loan_series(teacher_id);
+CREATE INDEX IF NOT EXISTS idx_maintenance_tasks_due ON maintenance_tasks(active, due_at);
+CREATE INDEX IF NOT EXISTS idx_maintenance_evidence_task ON maintenance_evidence(task_id, completed_at);
 CREATE INDEX IF NOT EXISTS idx_tickets_status ON tickets(status);
 CREATE INDEX IF NOT EXISTS idx_tickets_room ON tickets(room_id);
 CREATE INDEX IF NOT EXISTS idx_tickets_created ON tickets(created_at);
@@ -927,6 +996,7 @@ CREATE INDEX IF NOT EXISTS idx_print_events_job ON print_events(job_id, ts);
 CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit_log(ts);
 CREATE INDEX IF NOT EXISTS idx_audit_entries ON audit_entries(audit_id);
 CREATE INDEX IF NOT EXISTS idx_notif_user ON notifications(user_id, read);
+CREATE INDEX IF NOT EXISTS idx_notification_reads_user ON notification_reads(user_id, notification_id);
 CREATE INDEX IF NOT EXISTS idx_notif_dedupe ON notifications(dedupe_key);
 CREATE INDEX IF NOT EXISTS idx_event_tasks ON event_tasks(event_id);
 CREATE INDEX IF NOT EXISTS idx_event_schedule ON event_schedule(event_id, starts_at);
@@ -959,6 +1029,7 @@ CREATE INDEX IF NOT EXISTS idx_import_batch_rows_batch ON import_batch_rows(batc
 CREATE INDEX IF NOT EXISTS idx_filament_tx_filament ON filament_transactions(filament_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_filament_tx_job ON filament_transactions(job_id);
 CREATE INDEX IF NOT EXISTS idx_external_notifications_status ON external_notifications(status, created_at);
+CREATE INDEX IF NOT EXISTS idx_user_permission_presets_preset ON user_permission_presets(preset_id);
 CREATE INDEX IF NOT EXISTS idx_logins_ts ON logins(ts);
 `;
 

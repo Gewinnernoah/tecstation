@@ -6,6 +6,7 @@ import {
   effectivePermissions,
   getSetting,
   now,
+  permissionPresetIdsForUser,
   q,
   uid,
 } from "./db";
@@ -15,6 +16,7 @@ import { decryptTotpSecret } from "./secrets";
 import { log } from "./logger";
 import { ensureTwoFactorRequirement, formatDeadline } from "./two-factor-policy";
 import { requestOrigin } from "./http";
+import { PASSWORD_MIN_LENGTH } from "./defaults";
 
 export const SESSION_COOKIE = config.sessionCookie;
 
@@ -34,9 +36,12 @@ export async function verifyPassword(password: string, hash: string): Promise<bo
   }
 }
 
-export function validatePassword(password: string): string | null {
+export function validatePassword(password: string, minLength?: number): string | null {
   const security = getSetting("security");
-  const min = Number(security.password_min_length) || 10;
+  const configured = typeof minLength === "number" && Number.isFinite(minLength)
+    ? minLength
+    : (Number(security.password_min_length) || PASSWORD_MIN_LENGTH);
+  const min = Math.max(PASSWORD_MIN_LENGTH, configured);
   if (!password || password.length < min) return `Das Passwort muss mindestens ${min} Zeichen lang sein.`;
   if (!/[a-zA-Z]/.test(password) || !/[0-9]/.test(password))
     return "Das Passwort muss Buchstaben und mindestens eine Ziffer enthalten.";
@@ -74,8 +79,8 @@ export function resolveSession(req: Request): SessionInfo {
   }
   const row = q<any>(
     `SELECT s.id AS session_id, s.last_seen, s.created_at AS session_created, s.kind, s.user_id, s.ip, s.user_agent,
-            u.id, u.username, u.display_name, u.email, u.role, u.active, u.permissions, u.denied_permissions,
-            u.auto_logout_exempt, u.idle_minutes, u.must_change_password, u.subject, u.class_code, u.card_code, u.avatar_color,
+            u.id, u.username, u.display_name, u.email, u.role, u.active, u.permissions, u.denied_permissions, u.permission_preset_id,
+            u.auto_logout_exempt, u.idle_minutes, u.must_change_password, u.subject, u.class_code, u.card_code, u.avatar_color, u.avatar_file,
             u.last_login_at, u.totp_enabled
      FROM sessions s JOIN users u ON u.id = s.user_id
      WHERE s.token_hash = ? AND s.revoked = 0`
@@ -102,6 +107,8 @@ export function resolveSession(req: Request): SessionInfo {
     q("UPDATE sessions SET last_seen = ? WHERE id = ?").run(ts, row.session_id);
   }
 
+  const presetIds = permissionPresetIdsForUser(row.id);
+  if (!presetIds.length && row.permission_preset_id) presetIds.push(String(row.permission_preset_id));
   const user = {
     id: row.id,
     username: row.username,
@@ -111,6 +118,8 @@ export function resolveSession(req: Request): SessionInfo {
     active: row.active,
     permissions: row.permissions,
     denied_permissions: row.denied_permissions,
+    permission_preset_id: presetIds[0] || null,
+    permission_preset_ids: presetIds,
     auto_logout_exempt: row.auto_logout_exempt,
     idle_minutes: row.idle_minutes,
     must_change_password: row.must_change_password,
@@ -119,6 +128,7 @@ export function resolveSession(req: Request): SessionInfo {
     class_code: row.class_code,
     card_code: row.card_code,
     avatar_color: row.avatar_color,
+    avatar_file: row.avatar_file || null,
     last_login_at: row.last_login_at,
     session_id: row.session_id,
     session_kind: row.kind,
@@ -146,6 +156,8 @@ export function publicUser(user: any) {
     class_code: user.class_code,
     card_code: user.card_code,
     avatar_color: user.avatar_color,
+    avatar_file: user.avatar_file || null,
+    avatar_url: user.avatar_file ? `/files/${user.avatar_file}` : null,
     must_change_password: user.must_change_password,
     auto_logout_exempt: user.auto_logout_exempt,
     idle_minutes: user.idle_minutes,
@@ -196,11 +208,17 @@ export async function authenticate(username: string, password: string, ip: strin
     logLogin(uname, null, false, "password", ip, "unknown user");
     return { ok: false, error: "Benutzername oder Passwort ist nicht korrekt." };
   }
-  if (!user.active) {
-    logLogin(uname, user.id, false, "password", ip, "inactive");
-    return { ok: false, error: "Dieses Konto ist deaktiviert. Bitte wenden Sie sich an eine Administration." };
-  }
   const ts = now();
+  if (!user.active) {
+    const inactivePasswordOk = await verifyPassword(password, user.password_hash);
+    logLogin(uname, user.id, false, "password", ip, "inactive");
+    return {
+      ok: false,
+      error: inactivePasswordOk
+        ? "Dieses Konto ist deaktiviert. Bitte wenden Sie sich an eine Administration."
+        : "Benutzername oder Passwort ist nicht korrekt.",
+    };
+  }
   if (user.locked_until && user.locked_until > ts) {
     const mins = Math.ceil((user.locked_until - ts) / 60000);
     logLogin(uname, user.id, false, "password", ip, "locked");
@@ -209,16 +227,34 @@ export async function authenticate(username: string, password: string, ip: strin
 
   const ok = await verifyPassword(password, user.password_hash);
   if (!ok) {
-    const attempts = (user.failed_attempts || 0) + 1;
-    const max = Number(security.max_failed_logins) || 6;
-    const lockUntil = attempts >= max ? ts + (Number(security.lockout_minutes) || 10) * 60000 : null;
-    q("UPDATE users SET failed_attempts = ?, locked_until = ? WHERE id = ?").run(lockUntil ? 0 : attempts, lockUntil, user.id);
-    logLogin(uname, user.id, false, "password", ip, "wrong password");
-    audit(user.id, "auth.login_failed", "user", user.id, { attempts }, ip);
-    if (lockUntil) {
+    const max = Math.max(1, Number(security.max_failed_logins) || 6);
+    const lockMinutes = Math.max(1, Number(security.lockout_minutes) || 10);
+    const lockUntil = ts + lockMinutes * 60000;
+    // Increment atomically and set the lock in the same UPDATE so parallel
+    // requests cannot overwrite each other's counter with a stale value.
+    const failed = q<any>(
+      `UPDATE users
+       SET failed_attempts = CASE WHEN COALESCE(failed_attempts, 0) + 1 >= ? THEN 0 ELSE COALESCE(failed_attempts, 0) + 1 END,
+           locked_until = CASE WHEN COALESCE(failed_attempts, 0) + 1 >= ? THEN ? ELSE locked_until END
+       WHERE id = ? AND (locked_until IS NULL OR locked_until <= ?)
+       RETURNING failed_attempts, locked_until`
+    ).get(max, max, lockUntil, user.id, ts);
+    if (!failed) {
+      logLogin(uname, user.id, false, "password", ip, "locked");
       return {
         ok: false,
-        error: `Zu viele Fehlversuche. Das Konto ist für ${Number(security.lockout_minutes) || 10} Minuten gesperrt.`,
+        error: `Das Konto ist gesperrt. Bitte in ${lockMinutes} Minuten erneut versuchen.`,
+        locked: true,
+      };
+    }
+    const lockedNow = Number(failed.locked_until) === lockUntil;
+    const attempts = lockedNow ? max : Number(failed.failed_attempts) || 1;
+    logLogin(uname, user.id, false, "password", ip, "wrong password");
+    audit(user.id, "auth.login_failed", "user", user.id, { attempts }, ip);
+    if (lockedNow) {
+      return {
+        ok: false,
+        error: `Zu viele Fehlversuche. Das Konto ist für ${lockMinutes} Minuten gesperrt.`,
         locked: true,
       };
     }
@@ -429,7 +465,11 @@ export function consumeChallenge(id: string, kind: "register" | "login", challen
 
 export function credentialOptionsFor(userId: string | null, challenge: string, rpId: string) {
   const creds = userId
-    ? q<any>("SELECT credential_id, transports FROM webauthn_credentials WHERE user_id = ?").all(userId)
+    ? q<any>(
+        `SELECT w.credential_id, w.transports FROM webauthn_credentials w
+         JOIN users u ON u.id = w.user_id
+         WHERE w.user_id = ? AND u.active = 1 AND u.role IN ('admin','staff')`,
+      ).all(userId)
     : [];
   return {
     publicKey: {
@@ -474,6 +514,7 @@ export function registrationOptionsFor(user: any, challenge: string, rpId: strin
 }
 
 export function registerCredential(user: any, rawResponse: any, challengeId: string, req: Request, label: string) {
+  if (!canUsePasskey(user)) throw new Error("Fingerabdruck-Anmeldung ist nur für Ausleihteam und Administration verfügbar.");
   const clientData = JSON.parse(Buffer.from(b64urlDecode(rawResponse.response.clientDataJSON)).toString("utf8"));
   const challenge = consumeChallenge(challengeId, "register", clientData.challenge);
   if (!challenge) throw new Error("Die Registrierung ist abgelaufen. Bitte erneut versuchen.");
@@ -511,6 +552,10 @@ export function authenticateWithPasskey(rawResponse: any, challengeId: string, r
   if (!cred) return { ok: false, error: "Dieser Fingerabdruck ist auf diesem Gerät nicht registriert." };
   const user = q<any>("SELECT * FROM users WHERE id = ?").get(cred.user_id);
   if (!user || !user.active) return { ok: false, error: "Dieses Konto ist deaktiviert." };
+  if (!canUsePasskey(user)) {
+    logLogin(user.username, user.id, false, "passkey", ip, "role not allowed");
+    return { ok: false, error: "Fingerabdruck-Anmeldung ist nur für Ausleihteam und Administration verfügbar." };
+  }
 
   try {
     const stored = JSON.parse(cred.public_key);
@@ -537,6 +582,10 @@ export function passkeysForUser(userId: string) {
   return q<any>("SELECT id, label, created_at, last_used_at FROM webauthn_credentials WHERE user_id = ? ORDER BY created_at DESC").all(userId);
 }
 
+export function canUsePasskey(user: any) {
+  return user?.role === "admin" || user?.role === "staff";
+}
+
 export function canLoginWithoutPassword(user: any) {
-  return can(user, "kiosk.use") && q("SELECT count(*) AS c FROM webauthn_credentials WHERE user_id = ?").get(user.id)?.c > 0;
+  return canUsePasskey(user) && can(user, "kiosk.use") && q("SELECT count(*) AS c FROM webauthn_credentials WHERE user_id = ?").get(user.id)?.c > 0;
 }

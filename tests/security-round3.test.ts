@@ -160,6 +160,88 @@ describe("security hardening round 3", () => {
     );
     expect(preset.status).toBe(403);
 
+    const foreignGroup = await api("POST", "/api/admin/permission-presets", {
+      name: "Fremdgruppe",
+      permissions: ["tickets.manage"],
+    });
+    expect(foreignGroup.status).toBe(201);
+    const assignForeignGroup = await api(
+      "POST",
+      "/api/admin/users",
+      { username: "evil.group", display_name: "Evil Group", role: "teacher", password: "StrongPass2026!", permission_preset_id: foreignGroup.data.preset.id },
+      managerCookie,
+    );
+    expect(assignForeignGroup.status).toBe(403);
+    const patchForeignGroup = await api(
+      "PATCH",
+      `/api/admin/users/${otherId}`,
+      { permission_preset_id: foreignGroup.data.preset.id },
+      managerCookie,
+    );
+    expect(patchForeignGroup.status).toBe(403);
+
+    const ownGroup = await api(
+      "POST",
+      "/api/admin/permission-presets",
+      { name: "Manager-Gruppe", permissions: ["users.manage"] },
+      managerCookie,
+    );
+    expect(ownGroup.status).toBe(201);
+    const escalateGroup = await api(
+      "PATCH",
+      `/api/admin/permission-presets/${ownGroup.data.preset.id}`,
+      { permissions: ["users.manage", "tickets.manage"] },
+      managerCookie,
+    );
+    expect(escalateGroup.status).toBe(403);
+    const selfGroup = await api(
+      "PATCH",
+      `/api/admin/users/${managerId}`,
+      { permission_preset_id: ownGroup.data.preset.id },
+      managerCookie,
+    );
+    expect(selfGroup.status).toBe(403);
+    const selfGroupList = await api(
+      "PATCH",
+      `/api/admin/users/${managerId}`,
+      { permission_preset_ids: [ownGroup.data.preset.id] },
+      managerCookie,
+    );
+    expect(selfGroupList.status).toBe(403);
+    const mixedForeignGroup = await api(
+      "PATCH",
+      `/api/admin/users/${otherId}`,
+      { permission_preset_ids: [ownGroup.data.preset.id, foreignGroup.data.preset.id] },
+      managerCookie,
+    );
+    expect(mixedForeignGroup.status).toBe(403);
+    const createMixedForeignGroup = await api(
+      "POST",
+      "/api/admin/users",
+      {
+        username: "evil.mixedgroup",
+        display_name: "Evil Mixed Group",
+        role: "teacher",
+        password: "StrongPass2026!",
+        permission_preset_ids: [ownGroup.data.preset.id, foreignGroup.data.preset.id],
+      },
+      managerCookie,
+    );
+    expect(createMixedForeignGroup.status).toBe(403);
+
+    const foreignMemberId = await createUser("group.member", "teacher");
+    const assignForeignMember = await api("PATCH", `/api/admin/users/${foreignMemberId}`, {
+      permission_preset_id: foreignGroup.data.preset.id,
+    });
+    expect(assignForeignMember.status).toBe(200);
+    const deleteForeignGroup = await api(
+      "DELETE",
+      `/api/admin/permission-presets/${foreignGroup.data.preset.id}`,
+      undefined,
+      managerCookie,
+    );
+    expect(deleteForeignGroup.status).toBe(403);
+
     const createStaff = await api(
       "POST",
       "/api/admin/users",
@@ -188,17 +270,11 @@ describe("security hardening round 3", () => {
       headers: { origin: base, cookie: managerCookie },
       body: csvForm,
     });
-    const analyzed: any = await analyze.json();
-    expect(analyze.status).toBe(200);
-    const preview = await api(
-      "POST",
-      "/api/imports/preview",
-      { token: analyzed.token, mapping: analyzed.suggested_mapping },
-      managerCookie,
-    );
-    expect(preview.status).toBe(200);
-    expect(preview.data.summary.errors).toBeGreaterThan(0);
-    expect(preview.data.rows[0].issues.some((issue: any) => issue.field === "Rolle")).toBe(true);
+    expect(analyze.status).toBe(404);
+    const commit = await api("POST", "/api/imports/commit", { token: "x", mapping: {} }, managerCookie);
+    expect(commit.status).toBe(404);
+    const undo = await api("POST", "/api/imports/batches/any/undo", {}, managerCookie);
+    expect(undo.status).toBe(404);
   });
 
   test("internal item comments stay hidden and cannot be created without inventory.manage", async () => {

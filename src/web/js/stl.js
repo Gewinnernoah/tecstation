@@ -85,7 +85,7 @@ function parseStl(buffer) {
   const positions = [];
   const regex = /vertex\s+([-\d.eE+]+)\s+([-\d.eE+]+)\s+([-\d.eE+]+)/g;
   let match;
-  while (match = regex.exec(text)) {
+  while ((match = regex.exec(text))) {
     positions.push(Number(match[1]), Number(match[2]), Number(match[3]));
     if (positions.length > 12000000)
       throw new Error("Model is too detailed to preview.");
@@ -100,11 +100,11 @@ function parseObj(text) {
   const positions = [];
   const regexV = /^v\s+([-\d.eE+]+)\s+([-\d.eE+]+)\s+([-\d.eE+]+)/gm;
   let match;
-  while (match = regexV.exec(text))
+  while ((match = regexV.exec(text)))
     vertices.push(Number(match[1]), Number(match[2]), Number(match[3]));
   const faceRegex = /^f\s+(.+)$/gm;
   let faces = 0;
-  while (match = faceRegex.exec(text)) {
+  while ((match = faceRegex.exec(text))) {
     const parts = match[1].trim().split(/\s+/);
     if (parts.length < 3)
       continue;
