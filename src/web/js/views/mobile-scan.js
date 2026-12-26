@@ -85,7 +85,7 @@ page("/scan", {
           </div>
 
           <div class="scanner scan-mobile-scanner">
-            <input class="input scan-input scan-mobile-input" id="mobile-scan-input" autocomplete="off" autocapitalize="characters" spellcheck="false" enterkeyhint="done" placeholder="Code scannen oder Gerätenamen eingeben…" aria-label="Scan-Code" />
+            <input class="input scan-input scan-mobile-input" id="mobile-scan-input" autocomplete="off" autocapitalize="characters" spellcheck="false" enterkeyhint="done" placeholder="Code oder Inventarnummer…" aria-label="Scan-Code" />
             <div id="mobile-scan-suggestions" class="mt-1"></div>
             <div class="row row--wrap mt-2" style="gap:8px">
               <button class="btn btn--primary btn--lg grow" type="button" id="mobile-scan-submit">${icon("scan", 18)} Prüfen</button>
@@ -161,12 +161,12 @@ page("/scan", {
     const syncPlaceholder = () => {
       if (!input) return;
       input.placeholder = mode === "audit"
-        ? "Inventarnummer, Barcode oder NFC scannen…"
+        ? "Code oder Inventarnummer…"
         : mode === "lending"
-          ? "Gerät scannen oder Namen eingeben (Ausleihe)…"
+          ? "Gerät oder Name scannen…"
           : mode === "relocate"
-            ? pendingRelocateItem ? "Regal- oder Schrank-Etikett scannen…" : "Gerät scannen oder Namen eingeben…"
-            : "Name, Inventarnummer, Barcode oder NFC eingeben…";
+            ? pendingRelocateItem ? "Regal- oder Schrank-Etikett…" : "Gerät scannen…"
+            : "Name oder Code scannen…";
       input.setAttribute("aria-label", mode === "relocate" ? (pendingRelocateItem ? "Etikett des neuen Lagerorts scannen" : "Gerät scannen") : input.placeholder);
     };
     const updateRelocateUi = () => {
@@ -411,7 +411,7 @@ page("/scan", {
       pendingRelocateItem = null;
       renderList();
       renderStats();
-      setStatus(mode === "audit" && !auditId ? `<div class="note note--warn">${icon("alert", 15)}<div>Keine laufende Inventur. Starten Sie zuerst eine Inventur im Inventar.</div></div>` : "");
+      setStatus("");
       updateRelocateUi();
       scanner.stop();
       focusInput();
@@ -421,9 +421,6 @@ page("/scan", {
     renderStats();
     renderList();
     syncModeUi();
-    if (mode === "audit" && !runningHasAudit(auditSelect)) {
-      setStatus(`<div class="note note--warn">${icon("alert", 15)}<div>Keine laufende Inventur. Starten Sie zuerst eine Inventur im Inventar.</div></div>`);
-    }
     return () => {
       scanner.stop();
       if (activeScanner === scanner)
@@ -431,9 +428,5 @@ page("/scan", {
     };
   }
 });
-
-function runningHasAudit(select) {
-  return Boolean(select && select.options && select.options.length && !select.disabled);
-}
 
 export { modeLabel, resultRow };

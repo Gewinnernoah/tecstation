@@ -2432,8 +2432,8 @@ body:has(.calendar-page) { height: 100vh; height: 100dvh; overflow: hidden; }
 
 /* ---- typography */
 .page-title, .brand-title, .card-head h3, .modal-head h3, .stat-value,
-.auth-side h1, .auth-side h2, .scan-title, .wall-clock, .calendar-label,
-.task-detail-title h1, .task-project-title-row h1, .donut-center,
+.auth-side h1, .auth-side h2, .scan-title, .wall-clock, .wall-school, .calendar-label,
+.kiosk-title, .kiosk-clock, .task-detail-title h1, .task-project-title-row h1, .donut-center,
 .analytics-hero h2, .analytics-section-title h2, .sc-verdict-title {
   font-family: var(--font-display);
 }
@@ -2568,7 +2568,10 @@ body:has(.calendar-page) { height: 100vh; height: 100dvh; overflow: hidden; }
 .plan-marker-label { background: rgba(255, 253, 249, .95); border: 1px solid var(--border); color: var(--text); }
 .plan-tooltip { background: var(--surface); box-shadow: 0 14px 34px -18px rgba(29, 36, 32, .3); }
 .room-card { background: var(--surface); }
-.room-photo-edit { color: var(--text); }
+.room-photo-edit { background: rgba(255, 253, 249, .94); border-color: var(--border); color: var(--text); box-shadow: var(--shadow-sm); }
+.progress { background: var(--surface-3); }
+.tabs, .segmented, .task-project-tabs, .saved-views-list, .analytics-range { scrollbar-width: none; }
+.tabs::-webkit-scrollbar, .segmented::-webkit-scrollbar, .task-project-tabs::-webkit-scrollbar, .saved-views-list::-webkit-scrollbar, .analytics-range::-webkit-scrollbar { display: none; }
 
 /* ---- kiosk, wall, login */
 .kiosk-scan { background: var(--surface); }
@@ -2628,3 +2631,26 @@ body:has(.calendar-page) { height: 100vh; height: 100dvh; overflow: hidden; }
 .wall-head .brand-mark, .kiosk .brand-mark { background: #1d2420; border-color: transparent; color: color-mix(in srgb, var(--accent-soft) 70%, #ffffff); }
 .wall-head .brand-mark--logo, .kiosk .brand-mark--logo { background: #fff; color: inherit; }
 .task-label { color: color-mix(in srgb, var(--label, var(--accent)) 42%, #1d2420); }
+
+/* ---- card and table consistency */
+.article-card { padding: 16px; }
+.catalog-card { border-radius: var(--radius); }
+.task-project-card { border-radius: var(--radius); padding: 14px 16px; border-left-color: color-mix(in srgb, var(--project, var(--accent)) 55%, var(--text)); }
+.task-project-card:hover { border-color: color-mix(in srgb, var(--project, var(--accent)) 55%, var(--text)); }
+/* Compact ticket list table so all columns fit at 1280px without horizontal scroll. */
+.tickets-table { font-size: 12.5px; }
+.tickets-table td .cell-main.mono { white-space: nowrap; }
+@media (min-width: 761px) {
+  .tickets-table th, .tickets-table td { padding-left: 8px; padding-right: 8px; }
+  .tickets-table .chip, .tickets-table .badge { padding: 2px 7px; font-size: 10.5px; }
+  .tickets-table .badge { gap: 4px; }
+}
+
+/* ---- mobile scan, task project, kiosk */
+@media (max-width: 480px) {
+  .scan-mobile .segmented { gap: 0; }
+  .scan-mobile .segmented button { padding-left: 7px; padding-right: 7px; font-size: 13px; }
+  .scan-mobile .scan-mobile-input { height: 54px; font-size: 16px; letter-spacing: .01em; }
+  .task-project-tab { padding-left: 9px; padding-right: 9px; }
+  .kiosk-input, .kiosk .scan-input { font-size: 17px; letter-spacing: .03em; }
+}

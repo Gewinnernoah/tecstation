@@ -523,7 +523,7 @@ page("/tickets", {
       <div class="card">
         <div class="card-head">${icon("ticket", 17)}<h3>Tickets</h3><span class="grow"></span><span class="faint tiny">${total ? `${data.offset + 1}–${data.offset + (data.tickets || []).length} von ${total}` : "0 angezeigt"}</span></div>
         <div class="card-body card-body--flush">
-          ${(data.tickets || []).length ? `<div class="table-wrap"><table class="table">
+          ${(data.tickets || []).length ? `<div class="table-wrap"><table class="table tickets-table">
               <thead><tr><th>Ticket</th><th>Titel</th><th>Kategorie</th><th>Raum / Gerät</th><th>Gemeldet von</th><th>Priorität</th><th>SLA</th><th>Status</th><th></th></tr></thead>
               <tbody>${data.tickets.map((ticket) => `<tr class="is-clickable" data-href="#/tickets/${esc(ticket.id)}">
                     <td><div class="cell-main mono">${esc(ticket.code)}</div><div class="cell-sub">${esc(timeAgo(ticket.created_at))}</div></td>

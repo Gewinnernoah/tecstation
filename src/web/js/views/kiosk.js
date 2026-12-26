@@ -254,7 +254,7 @@ page("/kiosk", {
         <section class="kiosk-scan">
           <div class="kiosk-scan-title">${icon("scan", 26)} Gerät scannen</div>
           <div class="kiosk-scan-sub">Barcode, NFC-Tag, Inventarnummer oder Gerätename – nach dem Scannen Enter drücken. Auf Tablet und Handy auch per Kamera.</div>
-          <input class="kiosk-input" id="kiosk-scan-input" autocomplete="off" placeholder="Hier scannen oder Gerätenamen eingeben…" />
+          <input class="kiosk-input" id="kiosk-scan-input" autocomplete="off" placeholder="Gerät scannen oder suchen…" />
           <div id="kiosk-scan-suggestions" class="mt-1"></div>
           <div class="row mt-2" style="gap:8px">${cameraButtonHtml({ id: "kiosk-camera-btn", className: "btn btn--soft btn--lg" })}</div>
           <div id="kiosk-camera-status" class="mt-2" role="status" aria-live="polite"></div>
@@ -599,7 +599,7 @@ page("/kiosk", {
       if (!batchBody)
         return;
       if (!batchUser) {
-        batchBody.innerHTML = `<input class="kiosk-input" id="kiosk-card-input" autocomplete="off" placeholder="Benutzerkarte oder Benutzername scannen…" />
+        batchBody.innerHTML = `<input class="kiosk-input" id="kiosk-card-input" autocomplete="off" placeholder="Karte oder Name scannen…" />
           <div class="scanner-hint"><span>Ausweiskarte, Benutzername oder E-Mail</span><span>Danach mehrere Geräte scannen</span></div>`;
         const cardInput = batchBody.querySelector("#kiosk-card-input");
         cardInput?.addEventListener("keydown", (event) => {
