@@ -96,17 +96,93 @@ describe("shared camera scan", () => {
   });
 
   test("reports unsupported browsers without requesting the camera", async () => {
-    let requested = 0;
-    await withCameraEnv({ getUserMedia: async () => { requested += 1; return null; } }, async () => {
+    await withCameraEnv({}, async () => {
       const errors: any[] = [];
       const scanner = createCameraScanner({
         onError: (message: string, info: any) => errors.push({ message, ...info }),
       });
       await scanner.start();
-      expect(requested).toBe(0);
       expect(errors).toHaveLength(1);
       expect(errors[0].unsupported).toBe(true);
       expect(errors[0].message).toContain("nicht unterstützt");
+      expect(errors[0].message).toContain("HTTPS");
+      expect(scanner.isActive()).toBe(false);
+    });
+  });
+
+  test("starts the camera without BarcodeDetector using the jsQR fallback", async () => {
+    let requested = 0;
+    const tracks: Array<{ stopped: number; stop(): void }> = [];
+    await withCameraEnv({
+      getUserMedia: async () => {
+        requested += 1;
+        const next = fakeStream();
+        tracks.push(next.track);
+        return next.stream;
+      },
+    }, async () => {
+      const errors: any[] = [];
+      const video = fakeElement();
+      const wrap = fakeElement();
+      const scanner = createCameraScanner({
+        video,
+        wrap,
+        intervalMs: 5,
+        onError: (message: string, info: any) => errors.push({ message, ...info }),
+      });
+      await scanner.start();
+      expect(errors).toEqual([]);
+      expect(requested).toBe(1);
+      expect(scanner.isActive()).toBe(true);
+      expect(wrap.hidden).toBe(false);
+      expect(video.srcObject).not.toBeNull();
+      scanner.stop();
+      expect(scanner.isActive()).toBe(false);
+      expect(wrap.hidden).toBe(true);
+      expect(tracks[0].stopped).toBe(1);
+    });
+  });
+
+  test("retries without facingMode constraints when the first camera request is rejected", async () => {
+    const constraints: any[] = [];
+    await withCameraEnv({
+      detector: class FakeDetector {},
+      getUserMedia: async (options: any) => {
+        constraints.push(options);
+        if (constraints.length === 1) {
+          const err: any = new Error("constraint");
+          err.name = "OverconstrainedError";
+          throw err;
+        }
+        return fakeStream().stream;
+      },
+    }, async () => {
+      const scanner = createCameraScanner({ video: fakeElement(), wrap: fakeElement(), intervalMs: 5 });
+      await scanner.start();
+      expect(constraints.length).toBe(2);
+      expect(constraints[0].video).toEqual({ facingMode: { ideal: "environment" } });
+      expect(constraints[1]).toEqual({ video: true, audio: false });
+      expect(scanner.isActive()).toBe(true);
+      scanner.stop();
+    });
+  });
+
+  test("reports a missing camera with a clear message", async () => {
+    await withCameraEnv({
+      detector: class FakeDetector {},
+      getUserMedia: async () => {
+        const err: any = new Error("missing");
+        err.name = "NotFoundError";
+        throw err;
+      },
+    }, async () => {
+      const errors: any[] = [];
+      const scanner = createCameraScanner({
+        video: fakeElement(),
+        onError: (message: string, info: any) => errors.push({ message, ...info }),
+      });
+      await scanner.start();
+      expect(errors).toEqual([{ message: "Keine Kamera gefunden.", unsupported: false }]);
       expect(scanner.isActive()).toBe(false);
     });
   });

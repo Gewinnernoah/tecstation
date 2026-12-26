@@ -6,6 +6,7 @@ import { currentPeriod, nextBreakWindow, type ScheduleSettings, breakWindows } f
 export const LOAN_OPEN_STATUSES = ["requested", "approved", "issued", "overdue"];
 export const LOAN_BLOCKING_STATUSES = ["approved", "issued", "overdue"];
 export { ITEM_STATUSES } from "../shared/domain.js";
+import { roomText } from "../shared/domain.js";
 export const ITEM_AUDIENCES = ["all", "teachers", "staff"] as const;
 
 /** Which borrower roles may take a device, based on the device's audience setting. */
@@ -34,7 +35,7 @@ export function storageOf(id: string | null | undefined) {
 
 export function storageLabel(s: any): string {
   if (!s) return "Nicht zugewiesen";
-  return [s.building, s.room, s.cabinet, s.shelf].filter(Boolean).join(" · ");
+  return [s.building, roomText(s.room), s.cabinet, s.compartment || s.shelf].filter(Boolean).join(" · ");
 }
 
 export function roomOf(id: string | null | undefined) {
@@ -70,7 +71,7 @@ export function serializeItem(row: any, extras: { loan?: any; storage?: any } = 
     archived: Boolean(row.archived),
     storage,
     storage_label: storageLabel(storage),
-    shelf_label: storage ? [storage.cabinet, storage.shelf].filter(Boolean).join(" ") : "—",
+    shelf_label: storage ? [storage.cabinet, storage.compartment || storage.shelf].filter(Boolean).join(" ") : "—",
     active_loan: extras.loan || null,
     qr_payload: `TEC:${row.inv_no}`,
   };
@@ -277,7 +278,7 @@ export function loanDetail(loanId: string) {
     `SELECT l.*, t.display_name AS teacher_name, t.username AS teacher_username,
             rb.display_name AS requested_by_name, ab.display_name AS approved_by_name,
             ib.display_name AS issued_by_name, retb.display_name AS returned_by_name,
-            r.name AS room_name, r.building AS room_building
+            CASE WHEN trim(coalesce(r.name,'')) GLOB '[0-9]*' AND trim(coalesce(r.name,'')) NOT GLOB '*[^0-9A-Za-z]*' THEN 'R' || trim(r.name) ELSE r.name END AS room_name, r.building AS room_building
      FROM loans l
      LEFT JOIN users t ON t.id = l.teacher_id
      LEFT JOIN users rb ON rb.id = l.requested_by
@@ -294,7 +295,7 @@ export function loanDetail(loanId: string) {
             li.return_confirmed_at, li.return_confirmed_by,
             rru.display_name AS return_requested_by_name, rcu.display_name AS return_confirmed_by_name,
             i.id, i.inv_no, i.name, i.category, i.serial, i.status, i.barcode, i.nfc_uid, i.requires_charge,
-            s.building, s.room, s.cabinet, s.shelf
+            s.building, s.room, s.cabinet, s.shelf, s.compartment
      FROM loan_items li JOIN items i ON i.id = li.item_id
      LEFT JOIN users rru ON rru.id = li.return_requested_by
      LEFT JOIN users rcu ON rcu.id = li.return_confirmed_by
@@ -306,7 +307,7 @@ export function loanDetail(loanId: string) {
     overrides: parseJson(loan.overrides, []),
     items: items.map((i) => ({
       ...i,
-      storage_label: [i.building, i.room, i.cabinet, i.shelf].filter(Boolean).join(" · "),
+      storage_label: [i.building, roomText(i.room), i.cabinet, i.compartment || i.shelf].filter(Boolean).join(" · "),
     })),
     comments: q<any>(
       `SELECT c.*, u.display_name AS author_name FROM comments c LEFT JOIN users u ON u.id = c.author_id

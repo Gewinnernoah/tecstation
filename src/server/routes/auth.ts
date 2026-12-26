@@ -27,7 +27,7 @@ import { hiddenTicketNotificationsSql } from "../ticket-scope";
 import { DEFAULT_SETTINGS, PASSWORD_MIN_LENGTH } from "../defaults";
 import { ALL_SETTING_GROUPS, validateSettingGroup } from "../settings-validation";
 import { bad, clearSessionCookie, GET, hasImageSignature, HttpError, mimeFor, PATCH, POST, DEL, parseFormLimited, rateLimit, saveUpload, sessionCookie, type Ctx } from "../http";
-import { firstLogo } from "../../shared/branding.js";
+import { DEFAULT_AVATAR_COLOR, firstLogo } from "../../shared/branding.js";
 import { scheduleState } from "../domain";
 import { checkSecondFactor } from "../second-factor";
 import { roleRequiresTwoFactor, twoFactorPolicy } from "../two-factor-policy";
@@ -240,7 +240,7 @@ POST(
         throw bad("Die Einrichtung wurde bereits abgeschlossen.", 409, "ALREADY_SETUP");
       q(
         "INSERT INTO users (id, username, display_name, role, password_hash, active, permissions, denied_permissions, created_at, avatar_color) VALUES (?,?,?,?,?,1,'[]','[]',?,?)"
-      ).run(id, username, displayName, "admin", passwordHash, ts, "#5be3a6");
+      ).run(id, username, displayName, "admin", passwordHash, ts, DEFAULT_AVATAR_COLOR);
       for (const group of ALL_SETTING_GROUPS) setSetting(group, settings[group]);
       audit(id, "setup.completed", "system", null, { schoolName, timezone, groups: [...ALL_SETTING_GROUPS] }, ctx.ip);
     });

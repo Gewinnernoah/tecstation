@@ -48,9 +48,10 @@ GET("/api/tasks", async (ctx) => {
 POST("/api/tasks", async (ctx) => {
   requirePerm(ctx.user, "tasks.view");
   const body = await ctx.body();
-  const projectId = String(body.project_id || "");
-  const { project } = assertProject(ctx.user, projectId, "contribute");
-  const id = createTaskRecord(ctx.user, project.id, body);
+  const rawProject = body.project_id;
+  const projectId = rawProject === undefined || rawProject === null || rawProject === "" || rawProject === "none" ? null : String(rawProject);
+  if (projectId) assertProject(ctx.user, projectId, "contribute");
+  const id = createTaskRecord(ctx.user, projectId, body);
   changed("tasks");
   return ctx.json({ ok: true, id, task: taskDetail(ctx.user, id) }, 201);
 }, { permission: "tasks.view" });
@@ -71,16 +72,26 @@ PATCH("/api/tasks/:id", async (ctx) => {
   let nextStatus = task.status;
   let nextColumnId = task.column_id;
   let columnChanged = false;
-  const nextBoardId = "board_id" in body ? (body.board_id ? String(body.board_id) : null) : task.board_id;
-  if ("board_id" in body) {
-    if ("board_id" in body && body.board_id && !q<any>("SELECT id FROM task_boards WHERE id = ? AND project_id = ?").get(nextBoardId, task.project_id)) {
+  const standalone = !task.project_id;
+  if (standalone && "board_id" in body && body.board_id) throw bad("Aufgaben ohne Projekt haben kein Board.", 400, "BOARD_NOT_ALLOWED");
+  if (standalone && "column_id" in body && body.column_id) throw bad("Aufgaben ohne Projekt haben keine Spalte.", 400, "COLUMN_NOT_ALLOWED");
+  let nextBoardId = "board_id" in body ? (body.board_id ? String(body.board_id) : null) : task.board_id;
+  if (standalone) nextBoardId = null;
+  if (!standalone && "board_id" in body) {
+    if (body.board_id && !q<any>("SELECT id FROM task_boards WHERE id = ? AND project_id = ?").get(nextBoardId, task.project_id)) {
       throw bad("Board nicht gefunden.", 404, "BOARD_NOT_FOUND");
     }
     if (!nextBoardId) throw bad("Board ist erforderlich.", 400, "BOARD_REQUIRED");
   }
   const boardChanged = nextBoardId !== task.board_id;
 
-  if ("column_id" in body) {
+  if (standalone) {
+    if ("status" in body) {
+      if (!TASK_STATUSES.includes(body.status)) throw bad("Ungültiger Status.", 400);
+      nextStatus = body.status;
+      columnChanged = true;
+    }
+  } else if ("column_id" in body) {
     if (!body.column_id) throw bad("Spalte ist erforderlich.", 400);
     if (!nextBoardId) throw bad("Board ist erforderlich.", 400, "BOARD_REQUIRED");
     const column = columnFor(nextBoardId, String(body.column_id));
@@ -157,20 +168,20 @@ PATCH("/api/tasks/:id", async (ctx) => {
     if (!(key in body)) continue;
     const value = body[key] || null;
     if (key === "assignee_id" && value && !q<any>("SELECT id FROM users WHERE id = ? AND active = 1").get(value)) throw bad("Person nicht gefunden.", 404);
-    if (key === "sprint_id" && value && !q<any>("SELECT id FROM task_sprints WHERE id = ? AND project_id = ?").get(value, task.project_id)) throw bad("Sprint nicht gefunden.", 404);
+    if (key === "sprint_id" && value && (!task.project_id || !q<any>("SELECT id FROM task_sprints WHERE id = ? AND project_id = ?").get(value, task.project_id))) throw bad("Sprint nicht gefunden.", 404);
     if (key === "event_id" && value && !can(ctx.user, "events.view")) throw bad("Für die Verknüpfung mit Veranstaltungen fehlt die Berechtigung.", 403, "FORBIDDEN");
     if (key === "event_id" && value && !q<any>("SELECT id FROM events WHERE id = ?").get(value)) throw bad("Veranstaltung nicht gefunden.", 404);
     if (key === "parent_id") {
       if (value === task.id) throw bad("Eine Aufgabe kann nicht ihre eigene Unteraufgabe sein.", 400);
       if (value) {
-        let parent = q<any>("SELECT id, parent_id FROM tasks WHERE id = ? AND project_id = ? AND archived = 0").get(value, task.project_id);
-        if (!parent) throw bad("Übergeordnete Aufgabe nicht gefunden.", 404);
+        let parent = q<any>("SELECT id, parent_id, project_id FROM tasks WHERE id = ? AND archived = 0").get(value);
+        if (!parent || (parent.project_id || null) !== (task.project_id || null)) throw bad("Übergeordnete Aufgabe nicht gefunden.", 404);
         const seen = new Set<string>();
         while (parent) {
           if (parent.id === task.id) throw bad("Ungültige Hierarchie: Die Aufgabe kann nicht unter einer eigenen Unteraufgabe hängen.", 400, "HIERARCHY_CYCLE");
           if (!parent.parent_id || seen.has(parent.id)) break;
           seen.add(parent.id);
-          parent = q<any>("SELECT id, parent_id FROM tasks WHERE id = ? AND project_id = ? AND archived = 0").get(parent.parent_id, task.project_id);
+          parent = q<any>("SELECT id, parent_id, project_id FROM tasks WHERE id = ? AND archived = 0").get(parent.parent_id);
         }
       }
     }
@@ -225,7 +236,7 @@ PATCH("/api/tasks/:id", async (ctx) => {
     q(`UPDATE tasks SET ${updates.join(", ")} WHERE id = ?`).run(...args);
   }
   if (columnChanged && nextStatus === "done" && task.status !== "done") {
-    notifyProjectLeads(task.project_id, `Aufgabe erledigt: ${body.title || task.title}`, `Projekt: ${project.name}`, `/tasks/task/${task.id}`, ctx.user.id);
+    if (project) notifyProjectLeads(task.project_id, `Aufgabe erledigt: ${body.title || task.title}`, `Projekt: ${project.name}`, `/tasks/task/${task.id}`, ctx.user.id);
     if ((task.recurrence || "none") !== "none") createRecurringNext({ ...task, ...body, status: "done" }, ctx.user.id);
   }
   if (body.assignee_id !== undefined && body.assignee_id && body.assignee_id !== task.assignee_id && body.assignee_id !== ctx.user.id) {
@@ -233,7 +244,7 @@ PATCH("/api/tasks/:id", async (ctx) => {
       userId: body.assignee_id,
       kind: "task.assigned",
       title: "Aufgabe zugewiesen",
-      body: `${project.key} · ${body.title || task.title}`,
+      body: `${project ? project.key : "Ohne Projekt"} · ${body.title || task.title}`,
       link: `/tasks/task/${task.id}`,
       level: "info",
     });
@@ -268,7 +279,7 @@ DEL("/api/tasks/:id", async (ctx) => {
   q("DELETE FROM task_time_entries WHERE task_id = ?").run(task.id);
   q("DELETE FROM task_activity WHERE task_id = ?").run(task.id);
   q("DELETE FROM tasks WHERE id = ?").run(task.id);
-  addActivity(project.id, null, ctx.user.id, "task.deleted", { title: task.title });
+  addActivity(project?.id ?? null, null, ctx.user.id, "task.deleted", { title: task.title });
   audit(ctx.user.id, "task.deleted", "task", task.id, { title: task.title }, ctx.ip);
   changed("tasks");
   return ctx.json({ ok: true });
@@ -278,12 +289,12 @@ POST("/api/tasks/:id/duplicate", async (ctx) => {
   requirePerm(ctx.user, "tasks.view");
   const { task } = assertTask(ctx.user, ctx.params.id, "contribute");
   const body = await ctx.body();
-  const id = createTaskRecord(ctx.user, task.project_id, {
+  const id = createTaskRecord(ctx.user, task.project_id || null, {
     title: `${task.title} (Kopie)`,
     description: task.description,
-    board_id: task.board_id,
-    column_id: task.column_id,
-    sprint_id: body.sprint_id || task.sprint_id,
+    board_id: task.board_id || null,
+    column_id: task.column_id || null,
+    sprint_id: body.sprint_id || task.sprint_id || null,
     parent_id: task.parent_id,
     priority: task.priority,
     assignee_id: body.assignee_id || task.assignee_id,
@@ -311,7 +322,7 @@ POST("/api/tasks/:id/checklist", async (ctx) => {
   const sort = q<any>("SELECT coalesce(max(sort), -1) AS s FROM task_checklist WHERE task_id = ?").get(task.id)?.s ?? -1;
   const id = uid();
   insertRow("task_checklist", { id, task_id: task.id, label, done: 0, sort: sort + 1, created_at: now() });
-  addActivity(project.id, task.id, ctx.user.id, "checklist.added", { label });
+  addActivity(project?.id ?? null, task.id, ctx.user.id, "checklist.added", { label });
   changed("tasks");
   return ctx.json({ ok: true, id, task: taskDetail(ctx.user, task.id) }, 201);
 }, { permission: "tasks.view" });
@@ -328,7 +339,7 @@ PATCH("/api/tasks/checklist/:itemId", async (ctx) => {
     body.sort === undefined ? item.sort : intParam(body.sort, item.sort, 0, 10000),
     item.id
   );
-  addActivity(project.id, task.id, ctx.user.id, "checklist.updated", { label: item.label, done: body.done ? 1 : 0 });
+  addActivity(project?.id ?? null, task.id, ctx.user.id, "checklist.updated", { label: item.label, done: body.done ? 1 : 0 });
   changed("tasks");
   return ctx.json({ ok: true, task: taskDetail(ctx.user, task.id) });
 }, { permission: "tasks.view" });
@@ -339,7 +350,7 @@ DEL("/api/tasks/checklist/:itemId", async (ctx) => {
   if (!item) throw bad("Checklistenpunkt nicht gefunden.", 404);
   const { task, project } = assertTask(ctx.user, item.task_id, "contribute");
   q("DELETE FROM task_checklist WHERE id = ?").run(item.id);
-  addActivity(project.id, task.id, ctx.user.id, "checklist.deleted", { label: item.label });
+  addActivity(project?.id ?? null, task.id, ctx.user.id, "checklist.deleted", { label: item.label });
   changed("tasks");
   return ctx.json({ ok: true, task: taskDetail(ctx.user, task.id) });
 }, { permission: "tasks.view" });
@@ -370,7 +381,7 @@ POST("/api/tasks/:id/comments", async (ctx) => {
       level: "info",
     });
   }
-  addActivity(project.id, task.id, ctx.user.id, "comment.added", { preview: text.slice(0, 120) });
+  addActivity(project?.id ?? null, task.id, ctx.user.id, "comment.added", { preview: text.slice(0, 120) });
   changed("tasks");
   return ctx.json({ ok: true, task: taskDetail(ctx.user, task.id) }, 201);
 }, { permission: "tasks.view" });
@@ -407,7 +418,7 @@ POST("/api/tasks/:id/attachments", async (ctx) => {
       created_at: now(),
     });
   }
-  addActivity(project.id, task.id, ctx.user.id, "attachment.added", { count: files.length });
+  addActivity(project?.id ?? null, task.id, ctx.user.id, "attachment.added", { count: files.length });
   changed("tasks");
   return ctx.json({ ok: true, task: taskDetail(ctx.user, task.id) }, 201);
 }, { permission: "tasks.view" });
@@ -419,7 +430,7 @@ DEL("/api/tasks/:id/attachments/:attachmentId", async (ctx) => {
   if (!attachment) throw bad("Anhang nicht gefunden.", 404);
   if (attachment.uploaded_by !== ctx.user.id && !["admin", "lead"].includes(role)) throw bad("Diesen Anhang dürfen Sie nicht löschen.", 403);
   q("DELETE FROM attachments WHERE id = ?").run(attachment.id);
-  addActivity(project.id, task.id, ctx.user.id, "attachment.deleted", { name: attachment.name });
+  addActivity(project?.id ?? null, task.id, ctx.user.id, "attachment.deleted", { name: attachment.name });
   changed("tasks");
   return ctx.json({ ok: true, task: taskDetail(ctx.user, task.id) });
 }, { permission: "tasks.view" });
@@ -433,7 +444,7 @@ POST("/api/tasks/:id/dependencies", async (ctx) => {
   const dependsOnId = String(body.depends_on_id || "");
   if (!dependsOnId) throw bad("Bitte eine Aufgabe auswählen.", 400);
   addDependency(task.id, dependsOnId, task.project_id);
-  addActivity(project.id, task.id, ctx.user.id, "dependency.added", { depends_on_id: dependsOnId });
+  addActivity(project?.id ?? null, task.id, ctx.user.id, "dependency.added", { depends_on_id: dependsOnId });
   changed("tasks");
   return ctx.json({ ok: true, task: taskDetail(ctx.user, task.id) }, 201);
 }, { permission: "tasks.view" });
@@ -442,7 +453,7 @@ DEL("/api/tasks/:id/dependencies/:dependsOnId", async (ctx) => {
   requirePerm(ctx.user, "tasks.view");
   const { task, project } = assertTask(ctx.user, ctx.params.id, "contribute");
   q("DELETE FROM task_dependencies WHERE task_id = ? AND depends_on_id = ?").run(task.id, ctx.params.dependsOnId);
-  addActivity(project.id, task.id, ctx.user.id, "dependency.removed", { depends_on_id: ctx.params.dependsOnId });
+  addActivity(project?.id ?? null, task.id, ctx.user.id, "dependency.removed", { depends_on_id: ctx.params.dependsOnId });
   changed("tasks");
   return ctx.json({ ok: true, task: taskDetail(ctx.user, task.id) });
 }, { permission: "tasks.view" });
@@ -470,7 +481,7 @@ POST("/api/tasks/:id/time/start", async (ctx) => {
     note: null,
     created_at: now(),
   });
-  addActivity(project.id, task.id, ctx.user.id, "timer.started", {});
+  addActivity(project?.id ?? null, task.id, ctx.user.id, "timer.started", {});
   changed("tasks");
   return ctx.json({ ok: true, task: taskDetail(ctx.user, task.id) });
 }, { permission: "tasks.view" });
@@ -483,7 +494,7 @@ POST("/api/tasks/:id/time/stop", async (ctx) => {
   const minutes = Math.max(1, Math.round((now() - running.started_at) / 60000));
   q("UPDATE task_time_entries SET ended_at=?, minutes=? WHERE id=?").run(now(), minutes, running.id);
   q("UPDATE tasks SET spent_minutes = coalesce(spent_minutes,0) + ?, updated_at=? WHERE id=?").run(minutes, now(), task.id);
-  addActivity(project.id, task.id, ctx.user.id, "timer.stopped", { minutes });
+  addActivity(project?.id ?? null, task.id, ctx.user.id, "timer.stopped", { minutes });
   changed("tasks");
   return ctx.json({ ok: true, task: taskDetail(ctx.user, task.id) });
 }, { permission: "tasks.view" });
@@ -505,7 +516,7 @@ POST("/api/tasks/:id/time", async (ctx) => {
     created_at: now(),
   });
   q("UPDATE tasks SET spent_minutes = coalesce(spent_minutes,0) + ?, updated_at=? WHERE id=?").run(minutes, now(), task.id);
-  addActivity(project.id, task.id, ctx.user.id, "time.logged", { minutes });
+  addActivity(project?.id ?? null, task.id, ctx.user.id, "time.logged", { minutes });
   changed("tasks");
   return ctx.json({ ok: true, task: taskDetail(ctx.user, task.id) }, 201);
 }, { permission: "tasks.view" });

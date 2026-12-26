@@ -7,7 +7,7 @@ import { roomPlanHref } from "../room-plan.js";
 import { floorRooms as roomsOnFloor, inPlanBuilding, isStale, planBuilding, roomPlanLabel, roomSearchText } from "../plan-model.js";
 import { PLAN_HOURS, mountPlan, planHoursLabel, planStateFromQuery } from "../plan-view.js";
 import { PLAN_METRICS } from "../plan-metrics.js";
-import { EVENT_STATUS_LABELS, LOAN_STATUS_LABELS, REPAIR_STATUS_LABELS } from "../../../shared/domain.js";
+import { EVENT_STATUS_LABELS, LOAN_STATUS_LABELS, REPAIR_STATUS_LABELS, roomDisplayLabel, roomNumberLabel, roomText } from "../../../shared/domain.js";
 
 const ROOM_STATUS_LABELS = { ok: "In Ordnung", maintenance: "Wartung", closed: "Geschlossen" };
 const OUTAGE_SEVERITY_LABELS = { minor: "Gering", major: "Erheblich", critical: "Kritisch" };
@@ -15,7 +15,7 @@ const OUTAGE_SEVERITY_LABELS = { minor: "Gering", major: "Erheblich", critical: 
 function roomRow(room, { showItemCount = true, showFloor = false } = {}) {
   const tech = (room.tech || []).map((entry) => (typeof entry === "string" ? entry : entry.name || "")).filter(Boolean);
   const meta = [
-    room.number ? `Nr. ${room.number}` : "",
+    room.number && roomText(room.name) !== roomNumberLabel(room.number) ? roomNumberLabel(room.number) : "",
     room.building,
     showFloor ? room.floor : "",
     room.seats ? `${room.seats} Plätze` : "",
@@ -27,7 +27,7 @@ function roomRow(room, { showItemCount = true, showFloor = false } = {}) {
   const statusTone = status === "closed" ? "danger-text" : status === "maintenance" ? "warn-text" : "muted";
   return `<a class="room-row" href="#/rooms/${esc(room.id)}" data-floor="${esc(room.floor || "")}" data-search="${esc(roomSearchText(room))}">
     <span class="room-row-main">
-      <span class="room-row-name">${esc(room.name)}</span>
+      <span class="room-row-name">${esc(roomDisplayLabel(room))}</span>
       <span class="room-row-meta">${esc(meta.join(" · ") || "—")}</span>
       ${tech.length ? `<span class="room-row-tech">${esc(tech.slice(0, 4).join(", "))}${tech.length > 4 ? ` +${tech.length - 4}` : ""}</span>` : ""}
     </span>
@@ -41,7 +41,7 @@ function roomRow(room, { showItemCount = true, showFloor = false } = {}) {
 function archivedRoomCard(room) {
   return `<div class="card archive-room-card">
     <div class="card-body">
-      <div class="row between"><a href="#/rooms/${esc(room.id)}"><b>${esc(room.name)}</b></a>${badge("archiviert", "neutral")}</div>
+      <div class="row between"><a href="#/rooms/${esc(room.id)}"><b>${esc(roomDisplayLabel(room))}</b></a>${badge("archiviert", "neutral")}</div>
       <div class="faint tiny mt-1">${esc([room.building, room.floor].filter(Boolean).join(" · ") || "—")}</div>
       <div class="row between mt-2"><span class="faint tiny">${room.seed_key ? "Basisraum" : "Raum"}${room.updated_at ? ` · ${esc(timeAgo(room.updated_at))}` : ""}</span>
         <button class="btn btn--sm btn--soft" data-restore-room="${esc(room.id)}">${icon("refresh", 13)} Wiederherstellen</button></div>
@@ -137,7 +137,7 @@ function planHtml(data, ctx) {
     const stale = isStale(room.network?.sample?.ts);
     const level = stale ? "unknown" : room.network?.level || "unknown";
     return `<a class="plan-marker plan-marker--${level}${hasData ? "" : " plan-marker--compact"}${stale ? " plan-marker--stale" : ""}" href="#/rooms/${esc(room.id)}" data-room-id="${esc(room.id)}" data-has-data="${hasData ? "1" : "0"}" data-search="${esc(roomSearchText(room))}" style="left:${room.plan_x}%;top:${room.plan_y}%" aria-label="${esc(roomPlanLabel(room))}" draggable="false">
-                    <span class="plan-marker-dot"></span><span class="plan-marker-label">${esc(room.name)}</span></a>`;
+                    <span class="plan-marker-dot"></span><span class="plan-marker-label">${esc(roomDisplayLabel(room))}</span></a>`;
   }).join("")}
               <div class="plan-tooltip" id="plan-tooltip" role="tooltip" hidden></div>
             </div>
@@ -253,11 +253,11 @@ function openRoomModal(room, ctx) {
   const tech = Array.isArray(room?.tech) ? room.tech.join(", ") : "";
   const connections = Array.isArray(room?.connections) ? room.connections.join(", ") : "";
   openModal({
-    title: room ? `${room.name} bearbeiten` : "Raum hinzufügen",
+    title: room ? `${roomDisplayLabel(room)} bearbeiten` : "Raum hinzufügen",
     size: "wide",
     body: `<form id="room-form" class="form-grid">
       <div class="field span-2"><label>Name *</label><input class="input" name="name" required value="${esc(room?.name || "")}" /></div>
-      <div class="field"><label>Raumnummer</label><input class="input" name="number" value="${esc(room?.number || "")}" placeholder="z. B. 204" /></div>
+      <div class="field"><label>Raumnummer</label><input class="input" name="number" value="${esc(room?.number || "")}" placeholder="z. B. 204" /><div class="hint">Wird als R${esc(String(room?.number || "204").replace(/^r/i, ""))} angezeigt.</div></div>
       <div class="field"><label>Gebäude</label><input class="input" name="building" value="${esc(room?.building || "")}" /></div>
       <div class="field"><label>Etage</label><input class="input" name="floor" value="${esc(room?.floor || "")}" /></div>
       <div class="field"><label>Sitzplätze</label><input class="input" type="number" name="seats" value="${room?.seats ?? ""}" /></div>
@@ -334,14 +334,14 @@ page("/rooms/:id", {
       ${!room.archived && canManage ? `<button class="btn btn--primary" id="measure-room">${icon("activity", 15)} Jetzt messen</button>` : ""}
       ${canManage && !room.archived && room.seed_key ? `<button class="btn btn--soft btn--danger" id="remove-room">${icon("trash", 15)} Archivieren</button>` : ""}`;
     return `<div class="page">
-      ${pageHeader({ title: esc(room.number ? `${room.name} · Nr. ${room.number}` : room.name), sub: `${esc([room.building, room.floor].filter(Boolean).join(" · ") || "—")}${room.seats ? ` · ${room.seats} Plätze` : ""}`, actions, back: "/rooms" })}
+      ${pageHeader({ title: esc(room.number && roomText(room.name) !== roomNumberLabel(room.number) ? `${roomText(room.name)} · ${roomNumberLabel(room.number)}` : roomDisplayLabel(room)), sub: `${esc([room.building, room.floor].filter(Boolean).join(" · ") || "—")}${room.seats ? ` · ${room.seats} Plätze` : ""}`, actions, back: "/rooms" })}
 
       <div class="widgets">
         <div class="card w-8">
           <div class="room-hero">${room.photo ? `<img src="/files/${esc(room.photo)}" alt="${esc(room.name)}" />` : `<div class="room-hero-empty">${icon("building", 40)}</div>`}
             ${canManage && !room.archived ? `<label class="room-photo-edit">${icon("camera", 14)} Foto ändern<input type="file" id="room-photo" accept="image/*" hidden /></label>` : ""}</div>
           <div class="card-body">
-            <div class="row row--wrap" style="gap:6px">${room.number ? `<span class="chip mono">Nr. ${esc(room.number)}</span>` : ""}
+            <div class="row row--wrap" style="gap:6px">${room.number ? `<span class="chip mono">${esc(roomNumberLabel(room.number))}</span>` : ""}
               ${badge(ROOM_STATUS_LABELS[room.status] || room.status || "In Ordnung", room.status === "closed" ? "crit" : room.status === "maintenance" ? "warn" : "ok")}
               ${room.archived ? badge("archiviert", "neutral") : ""}
               ${room.requires_adapter ? badge(`${room.requires_adapter}-Adapter`, "warn") : ""}

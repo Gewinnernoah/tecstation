@@ -4,6 +4,8 @@ import { bad, GET, POST } from "../../http";
 import { changed } from "../../realtime";
 import { audienceAllows, checkAvailability, ensureTeacherActive, intParam, parseTs, refreshOverdueLoans, scheduleState } from "../../domain";
 import { loanDetail, findLoanConflicts, alternativeWindows, loanList } from "./shared";
+import { autoReturnDueInfo } from "../../time";
+import { LOAN_STATUS_LABELS } from "../../../shared/domain.js";
 
 /** All booking conflicts for a loan window: event room/equipment reservations and other loans. */
 function findBookingConflicts(startsAt: number, dueAt: number, roomId: string | null, itemIds: string[], excludeLoanId: string | null) {
@@ -37,7 +39,7 @@ GET(
     refreshOverdueLoans();
     const pending = loanList(ctx, { sql: "l.status = 'requested'", limit: 100 });
     const pickups = q<any>(
-      `SELECT l.*, t.display_name AS teacher_name, r.name AS room_name,
+      `SELECT l.*, t.display_name AS teacher_name, CASE WHEN trim(coalesce(r.name,'')) GLOB '[0-9]*' AND trim(coalesce(r.name,'')) NOT GLOB '*[^0-9A-Za-z]*' THEN 'R' || trim(r.name) ELSE r.name END AS room_name,
               (SELECT group_concat(i.name, ', ') FROM loan_items li JOIN items i ON i.id = li.item_id WHERE li.loan_id = l.id) AS item_names
        FROM loans l LEFT JOIN users t ON t.id = l.teacher_id LEFT JOIN rooms r ON r.id = l.room_id
        WHERE l.status = 'approved' AND l.starts_at <= ? ORDER BY l.starts_at ASC`
@@ -126,7 +128,7 @@ GET(
     const viewAll = can(ctx.user, "lending.view_all");
     const rows = q<any>(
       `SELECT l.id, l.code, l.teacher_id, l.starts_at, l.due_at, l.overdue_escalation, l.room_id,
-              r.name AS room_name, u.display_name AS teacher_name,
+              CASE WHEN trim(coalesce(r.name,'')) GLOB '[0-9]*' AND trim(coalesce(r.name,'')) NOT GLOB '*[^0-9A-Za-z]*' THEN 'R' || trim(r.name) ELSE r.name END AS room_name, u.display_name AS teacher_name,
               (SELECT group_concat(i.name, ', ') FROM loan_items li JOIN items i ON i.id = li.item_id WHERE li.loan_id = l.id) AS item_names,
               (SELECT count(*) FROM loan_items li WHERE li.loan_id = l.id) AS item_count
        FROM loans l LEFT JOIN users u ON u.id = l.teacher_id LEFT JOIN rooms r ON r.id = l.room_id
@@ -176,10 +178,14 @@ GET(
       throw bad("Sie können nur Ihre eigenen Ausleihen ansehen.", 403, "FORBIDDEN");
     }
     const lending = getSetting("lending");
+    const autoDue = autoReturnDueInfo(now(), getSetting("schedule"));
     return ctx.json({
       loan,
       school: getSetting("school"),
       schedule: scheduleState(),
+      auto_due_at: autoDue.due_at,
+      auto_due_kind: autoDue.kind,
+      auto_due_label: autoDue.label,
       signature_required: {
         issue: Boolean(lending.require_signature_issue),
         return: Boolean(lending.require_signature_return),
@@ -279,8 +285,16 @@ POST(
     }
 
     const start = parseTs(body.starts_at, now());
+    const hasExplicitDuration = body.duration_minutes !== undefined && body.duration_minutes !== null && body.duration_minutes !== "";
     const durationMinutes = intParam(body.duration_minutes, Number(settings.default_duration_minutes) || 90, 15, 60 * 24 * 30);
-    const due = body.due_at ? parseTs(body.due_at) : start + durationMinutes * 60000;
+    // Without an explicit return time or duration the return time is set
+    // automatically: end of the next big break, otherwise the following day.
+    const autoDue = autoReturnDueInfo(start, getSetting("schedule"));
+    const due = body.due_at
+      ? parseTs(body.due_at)
+      : hasExplicitDuration
+        ? start + durationMinutes * 60000
+        : autoDue.due_at;
     if (due <= start) throw bad("Die Rückgabe muss nach der Abholung liegen.", 400, "INVALID_WINDOW");
     const maxAdvanceDays = Number(settings.max_advance_days);
     if (start > now() + (Number.isFinite(maxAdvanceDays) ? maxAdvanceDays : 30) * 86400000) {
@@ -483,14 +497,41 @@ POST(
     if (!loan) throw bad("Ausleihe nicht gefunden.", 404);
     const own = loan.teacher_id === ctx.user.id;
     const settings = getSetting("lending");
+    const statusLabel = (LOAN_STATUS_LABELS as Record<string, string>)[loan.status] || loan.status;
     if (!can(ctx.user, "lending.process")) {
       if (!own || !settings.allow_teacher_cancel) throw bad("Sie können diese Reservierung nicht stornieren.", 403);
-      if (!["requested", "approved"].includes(loan.status)) throw bad("Diese Ausleihe kann nicht mehr storniert werden.", 409);
     }
     if (loan.status === "issued" || loan.status === "overdue") throw bad("Ausgegebene Geräte müssen an der Theke zurückgegeben werden.", 409);
     if (loan.status === "returned") throw bad("Diese Ausleihe ist bereits abgeschlossen.", 409);
-    q("UPDATE loans SET status = 'cancelled', updated_at = ? WHERE id = ?").run(now(), loan.id);
-    audit(ctx.user.id, "loan.cancelled", "loan", loan.id, {}, ctx.ip);
+    if (loan.status === "cancelled") throw bad("Diese Ausleihe ist bereits storniert.", 409, "ALREADY_CANCELLED");
+    if (!["requested", "approved"].includes(loan.status)) {
+      throw bad(`Diese Ausleihe kann nicht storniert werden (Status: ${statusLabel}).`, 409, "INVALID_STATE");
+    }
+    const body = await ctx.body();
+    const reason = String(body?.reason || "").trim();
+    if (reason.length < 3) {
+      throw bad("Bitte einen Grund für die Stornierung angeben (mindestens 3 Zeichen).", 400, "REASON_REQUIRED");
+    }
+    if (reason.length > 500) throw bad("Der Stornierungsgrund darf höchstens 500 Zeichen lang sein.", 400, "REASON_TOO_LONG");
+    const ts = now();
+    q("UPDATE loans SET status = 'cancelled', cancel_reason = ?, cancelled_by = ?, cancelled_at = ?, updated_at = ? WHERE id = ?").run(
+      reason,
+      ctx.user.id,
+      ts,
+      ts,
+      loan.id
+    );
+    audit(ctx.user.id, "loan.cancelled", "loan", loan.id, { reason }, ctx.ip);
+    if (loan.teacher_id !== ctx.user.id) {
+      notify({
+        userId: loan.teacher_id,
+        kind: "loan.cancelled",
+        title: "Reservierung storniert",
+        body: `${loan.code} wurde storniert. Grund: ${reason}`,
+        link: `/loans/${loan.id}`,
+        level: "warn",
+      });
+    }
     changed("loans");
     return ctx.json({ ok: true });
   },

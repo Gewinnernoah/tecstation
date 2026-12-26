@@ -201,6 +201,72 @@ export function nextBreakStart(schedule: ScheduleSettings, from: number): number
   return null;
 }
 
+export type AutoDueInfo = {
+  due_at: number;
+  kind: "big_break" | "next_day";
+  label: string;
+};
+
+/** The "big break" is the longest configured break period (ties: earlier one). */
+function bigBreakWindow(schedule: ScheduleSettings | null | undefined) {
+  const breaks = (schedule?.periods || [])
+    .filter((period) => period && period.break)
+    .map((period) => ({
+      key: period.key,
+      label: period.label || "Große Pause",
+      startMin: parseTimeToMinutes(period.start),
+      endMin: parseTimeToMinutes(period.end),
+    }))
+    .filter((period) => period.endMin > period.startMin);
+  if (!breaks.length) return null;
+  return breaks.sort((a, b) => b.endMin - b.startMin - (a.endMin - a.startMin) || a.startMin - b.startMin)[0];
+}
+
+/**
+ * Automatic return time for handed-out devices: the end of the next big break
+ * on the same day, otherwise the end of the big break on the following school
+ * day. Without configured breaks the device is due the next day at the same
+ * local time. All arithmetic uses the school timezone and stays DST-safe.
+ */
+export function autoReturnDueInfo(from: number, schedule?: ScheduleSettings | null): AutoDueInfo {
+  const timezone = schedule?.timezone || "Europe/Berlin";
+  const schoolDays = Array.isArray(schedule?.school_days) && schedule!.school_days.length
+    ? schedule!.school_days
+    : [1, 2, 3, 4, 5];
+  const big = bigBreakWindow(schedule);
+  const partsAt = (ts: number) => zonedParts(ts, timezone);
+  if (big) {
+    const today = partsAt(from);
+    if (schoolDays.includes(today.weekday)) {
+      const endToday = zonedTimeToUtc(today.year, today.month, today.day, Math.floor(big.endMin / 60), big.endMin % 60, timezone);
+      if (endToday > from) return { due_at: endToday, kind: "big_break", label: big.label };
+    }
+    for (let offset = 1; offset <= 14; offset++) {
+      const baseDay = startOfDay(from + offset * 86400000, timezone);
+      const day = partsAt(baseDay);
+      if (!schoolDays.includes(day.weekday)) continue;
+      const end = zonedTimeToUtc(day.year, day.month, day.day, Math.floor(big.endMin / 60), big.endMin % 60, timezone);
+      return { due_at: end, kind: "next_day", label: big.label };
+    }
+  }
+  const origin = partsAt(from);
+  for (let offset = 1; offset <= 14; offset++) {
+    const baseDay = startOfDay(from + offset * 86400000, timezone);
+    const day = partsAt(baseDay);
+    if (!schoolDays.includes(day.weekday)) continue;
+    return {
+      due_at: zonedTimeToUtc(day.year, day.month, day.day, origin.hour, origin.minute, timezone),
+      kind: "next_day",
+      label: "Folgetag",
+    };
+  }
+  return { due_at: from + 86400000, kind: "next_day", label: "Folgetag" };
+}
+
+export function autoReturnDue(from: number, schedule?: ScheduleSettings | null): number {
+  return autoReturnDueInfo(from, schedule).due_at;
+}
+
 export function formatDuration(minutes: number): string {
   if (minutes < 1) return "< 1 min";
   if (minutes < 60) return `${Math.round(minutes)} min`;

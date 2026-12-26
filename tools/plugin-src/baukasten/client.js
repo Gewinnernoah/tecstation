@@ -169,10 +169,10 @@ const RADIUS_MAP = {
 };
 
 const FONT_MAP = {
-  system: '"Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif',
+  system: 'Arial, "Helvetica Neue", Helvetica, sans-serif',
   serif: 'Georgia, "Times New Roman", serif',
-  rounded: 'ui-rounded, "Nunito", "Segoe UI", system-ui, sans-serif',
-  mono: '"JetBrains Mono", "Cascadia Mono", ui-monospace, monospace',
+  rounded: '"Trebuchet MS", Verdana, "Segoe UI", sans-serif',
+  mono: 'Consolas, "Liberation Mono", "Courier New", monospace',
 };
 
 /** Build the theme override stylesheet (empty for a disabled/default config). */
@@ -197,7 +197,7 @@ export function buildThemeCss(input) {
     root.push(`--accent-soft: ${t.accent_soft} !important;`);
     root.push(`--accent-soft-rgb: ${rgbText(parseHex(t.accent_soft))} !important;`);
   } else if (t.accent) {
-    const soft = mixHex(t.accent, "#0b1411", 0.78);
+    const soft = mixHex(t.accent, "#fffdf9", 0.78);
     root.push(`--accent-soft: ${soft} !important;`);
     root.push(`--accent-soft-rgb: ${rgbText(parseHex(soft))} !important;`);
   }
@@ -205,23 +205,25 @@ export function buildThemeCss(input) {
     root.push(`--accent-2: ${t.accent_2} !important;`);
   }
   if (t.background) {
-    const accentRgb = t.accent ? rgbText(parseHex(t.accent)) : "91, 227, 166";
-    const secondRgb = t.accent_2 ? rgbText(parseHex(t.accent_2)) : "124, 196, 255";
+    const accentRgb = t.accent ? rgbText(parseHex(t.accent)) : "31, 92, 67";
+    const secondRgb = t.accent_2 ? rgbText(parseHex(t.accent_2)) : "53, 103, 138";
     root.push(`--bg: ${t.background} !important;`);
     root.push(
       `--bg-glow: radial-gradient(1200px 700px at 82% -10%, rgba(${accentRgb}, 0.09), transparent 60%), radial-gradient(900px 600px at 0% 100%, rgba(${secondRgb}, 0.06), transparent 55%) !important;`
     );
   }
   if (t.surface) {
+    const target = luminance(t.surface) > 0.45 ? "#000000" : "#ffffff";
     root.push(`--surface: ${t.surface} !important;`);
-    root.push(`--surface-2: ${mixHex(t.surface, "#ffffff", 0.035)} !important;`);
-    root.push(`--surface-3: ${mixHex(t.surface, "#ffffff", 0.07)} !important;`);
-    root.push(`--surface-hover: ${mixHex(t.surface, "#ffffff", 0.055)} !important;`);
-    root.push(`--border: ${mixHex(t.surface, "#ffffff", 0.09)} !important;`);
-    root.push(`--border-soft: ${mixHex(t.surface, "#ffffff", 0.05)} !important;`);
+    root.push(`--surface-2: ${mixHex(t.surface, target, 0.03)} !important;`);
+    root.push(`--surface-3: ${mixHex(t.surface, target, 0.07)} !important;`);
+    root.push(`--surface-hover: ${mixHex(t.surface, target, 0.045)} !important;`);
+    root.push(`--border: ${mixHex(t.surface, target, 0.11)} !important;`);
+    root.push(`--border-soft: ${mixHex(t.surface, target, 0.06)} !important;`);
+    root.push(`--border-strong: ${mixHex(t.surface, target, 0.24)} !important;`);
   }
   if (t.text) {
-    const bg = t.background || "#090d0c";
+    const bg = t.background || "#f6f2e9";
     root.push(`--text: ${t.text} !important;`);
     root.push(`--text-dim: ${mixHex(t.text, bg, 0.35)} !important;`);
     root.push(`--text-faint: ${mixHex(t.text, bg, 0.52)} !important;`);
@@ -548,12 +550,12 @@ function configurePage(host) {
   };
 
   const COLOR_FALLBACK = {
-    "theme.accent": "#5be3a6",
-    "theme.accent_soft": "#1f3d33",
-    "theme.accent_2": "#7cc4ff",
-    "theme.background": "#090d0c",
-    "theme.surface": "#101816",
-    "theme.text": "#e9f2ed",
+    "theme.accent": "#1f5c43",
+    "theme.accent_soft": "#cfe4d7",
+    "theme.accent_2": "#35678a",
+    "theme.background": "#f6f2e9",
+    "theme.surface": "#fffdf9",
+    "theme.text": "#1d2420",
   };
 
   function colorField(label, key, value, hint = "") {
@@ -611,7 +613,7 @@ function configurePage(host) {
         ${colorField("Oberfläche (Karten & Seitenleiste)", "theme.surface", t.surface)}
         ${colorField("Textfarbe", "theme.text", t.text)}
         ${selectField("Eckenradius", "theme.radius", t.radius, [["default", "Standard"], ["sharp", "Eckig"], ["soft", "Leicht rund"], ["round", "Rund"], ["pill", "Sehr rund"]])}
-        ${selectField("Schriftart", "theme.font", t.font, [["default", "Standard (Inter / Segoe UI)"], ["system", "Systemschrift"], ["serif", "Serifenschrift"], ["rounded", "Rund & freundlich"], ["mono", "Monospace"]])}
+        ${selectField("Schriftart", "theme.font", t.font, [["default", "Standard (Plus Jakarta Sans / DM Sans)"], ["system", "Arial / Helvetica"], ["serif", "Serifenschrift"], ["rounded", "Rund & freundlich"], ["mono", "Monospace"]])}
         ${selectField("Schriftgröße", "theme.font_size", t.font_size, [["default", "Standard"], ["compact", "Kompakt"], ["large", "Groß"], ["xlarge", "Sehr groß"]])}
         ${selectField("Dichte", "theme.density", t.density, [["default", "Standard"], ["compact", "Kompakt"], ["spacious", "Luftig"]])}
         ${selectField("Breite der Seitenleiste", "theme.sidebar", t.sidebar, [["default", "Standard"], ["narrow", "Schmal"], ["wide", "Breit"]])}

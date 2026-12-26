@@ -2,6 +2,7 @@ import { audit, db, getSetting, nextCode, now, q, uid } from "./db";
 import { KB_SEED, PERMISSION_PRESETS, TICKET_CATEGORY_DEFAULTS, TICKET_TEMPLATE_DEFAULTS } from "./defaults";
 import { refreshItemStatuses, resolveRoomId } from "./domain";
 import { CONSUMABLE_CONSUME_REASON, CONSUMABLE_INITIAL_REASON } from "../shared/domain.js";
+import { AVATAR_COLORS } from "../shared/branding.js";
 import { ensureSchoolRooms } from "./school-rooms";
 
 /** Base content required for the platform to work: ticket categories and help articles. */
@@ -128,7 +129,7 @@ export function seedDemoSchool(adminId: string) {
   ensureBaseData();
   const hash = Bun.password.hashSync(PASSWORD, { algorithm: "argon2id", memoryCost: 19456, timeCost: 2 });
   const ts = now();
-  const colors = ["#5be3a6", "#7cc4ff", "#f6c177", "#f58ea8", "#b79bff", "#7fe3e3", "#ffb86b", "#9ee37d"];
+  const colors = [...AVATAR_COLORS];
 
   /* users */
   const teacherDefs = [

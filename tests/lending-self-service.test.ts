@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { deflateSync } from "node:zlib";
+import { autoReturnDueInfo, zonedTimeToUtc, type ScheduleSettings } from "../src/server/time";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -208,6 +209,63 @@ afterAll(async () => {
 });
 
 describe("loan self-service", () => {
+  test("automatic return time uses the next big break or the following school day", () => {
+    const schedule: ScheduleSettings = {
+      timezone: "Europe/Berlin",
+      school_days: [1, 2, 3, 4, 5],
+      pickup_in_breaks_only: false,
+      break_grace_minutes: 0,
+      day_start: "08:00",
+      day_end: "15:00",
+      lesson_presets: [],
+      periods: [
+        { key: "p1", label: "1. Stunde", start: "08:00", end: "08:45" },
+        { key: "b1", label: "Kleine Pause", start: "08:45", end: "08:55", break: true },
+        { key: "p2", label: "2. Stunde", start: "08:55", end: "09:40" },
+        { key: "b2", label: "Große Pause", start: "09:40", end: "10:00", break: true },
+        { key: "p3", label: "3. Stunde", start: "10:00", end: "10:45" },
+      ],
+    };
+    const mondayMorning = zonedTimeToUtc(2026, 3, 2, 9, 0, "Europe/Berlin");
+    const breakInfo = autoReturnDueInfo(mondayMorning, schedule);
+    expect(breakInfo.kind).toBe("big_break");
+    expect(breakInfo.due_at).toBe(zonedTimeToUtc(2026, 3, 2, 10, 0, "Europe/Berlin"));
+
+    const mondayNoon = zonedTimeToUtc(2026, 3, 2, 11, 0, "Europe/Berlin");
+    const nextDayInfo = autoReturnDueInfo(mondayNoon, schedule);
+    expect(nextDayInfo.kind).toBe("next_day");
+    expect(nextDayInfo.due_at).toBe(zonedTimeToUtc(2026, 3, 3, 10, 0, "Europe/Berlin"));
+
+    const fridayNoon = zonedTimeToUtc(2026, 3, 6, 11, 0, "Europe/Berlin");
+    const mondayInfo = autoReturnDueInfo(fridayNoon, schedule);
+    expect(mondayInfo.kind).toBe("next_day");
+    expect(mondayInfo.due_at).toBe(zonedTimeToUtc(2026, 3, 9, 10, 0, "Europe/Berlin"));
+
+    const withoutBreaks: ScheduleSettings = { ...schedule, periods: schedule.periods.filter((period) => !period.break) };
+    const fallback = autoReturnDueInfo(mondayNoon, withoutBreaks);
+    expect(fallback.kind).toBe("next_day");
+    expect(fallback.due_at).toBe(zonedTimeToUtc(2026, 3, 3, 11, 0, "Europe/Berlin"));
+  });
+
+  test("quick lending without a return time uses the automatic return time", async () => {
+    const itemAuto = await createItem("Auto-Rückgabe-Gerät");
+    const starts = Date.now();
+    const created = await api("POST", "/api/lending/loans", {
+      items: [itemAuto],
+      teacher_id: teacherId,
+      starts_at: starts,
+      auto_approve: true,
+    });
+    expect(created.status, JSON.stringify(created.data)).toBe(201);
+    expect(created.data.loan.status).toBe("approved");
+    expect(created.data.loan.due_at).toBeGreaterThan(starts + 15 * 60000);
+    const auto = await api("GET", "/api/lending/auto-due", undefined, staffCookie);
+    expect(auto.status).toBe(200);
+    expect(["big_break", "next_day"]).toContain(auto.data.kind);
+    expect(auto.data.due_at).toBeGreaterThan(Date.now());
+    expect(auto.data.label).toBeTruthy();
+  });
+
   test("teachers extend their own issued loan only while devices are free", async () => {
     const itemA = await createItem("Verlängerungsgerät");
     const due = Date.now() + 3600000;
@@ -353,6 +411,43 @@ describe("loan self-service", () => {
     const extendReturned = await api("POST", `/api/lending/loans/${loan.id}/extend`, { minutes: 60 }, teacherCookie);
     expect(extendReturned.status).toBe(409);
     expect(extendReturned.data.code).toBe("INVALID_STATE");
+  });
+
+  test("reservations can only be cancelled with a reason and store it", async () => {
+    const itemF = await createItem("Storno-Gerät");
+    const starts = Date.now() + 3600000;
+    const created = await api("POST", "/api/lending/loans", {
+      items: [itemF],
+      teacher_id: teacherId,
+      starts_at: starts,
+      due_at: starts + 3600000,
+      auto_approve: true,
+    });
+    expect(created.status, JSON.stringify(created.data)).toBe(201);
+    const loanId = created.data.loan.id;
+
+    const missing = await api("POST", `/api/lending/loans/${loanId}/cancel`, {}, teacherCookie);
+    expect(missing.status).toBe(400);
+    expect(missing.data.code).toBe("REASON_REQUIRED");
+    const tooShort = await api("POST", `/api/lending/loans/${loanId}/cancel`, { reason: " x " }, teacherCookie);
+    expect(tooShort.status).toBe(400);
+    expect(tooShort.data.code).toBe("REASON_REQUIRED");
+    expect((await api("GET", `/api/lending/loans/${loanId}`, undefined, teacherCookie)).data.loan.status).toBe("approved");
+
+    const foreign = await api("POST", `/api/lending/loans/${loanId}/cancel`, { reason: "Fremder Storno" }, teacher2Cookie);
+    expect(foreign.status).toBe(403);
+
+    const cancelled = await api("POST", `/api/lending/loans/${loanId}/cancel`, { reason: "Raumwechsel, Gerät nicht benötigt" }, teacherCookie);
+    expect(cancelled.status, JSON.stringify(cancelled.data)).toBe(200);
+    const detail = await api("GET", `/api/lending/loans/${loanId}`, undefined, teacherCookie);
+    expect(detail.data.loan.status).toBe("cancelled");
+    expect(detail.data.loan.cancel_reason).toBe("Raumwechsel, Gerät nicht benötigt");
+    expect(detail.data.loan.cancelled_by_name).toBe("loan.teacher");
+    expect(detail.data.loan.cancelled_at).toBeGreaterThan(0);
+
+    const again = await api("POST", `/api/lending/loans/${loanId}/cancel`, { reason: "Nochmal stornieren" }, teacherCookie);
+    expect(again.status).toBe(409);
+    expect(again.data.code).toBe("ALREADY_CANCELLED");
   });
 
   test("the complete return flow still works after partial returns", async () => {

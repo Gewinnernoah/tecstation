@@ -289,14 +289,14 @@ GET("/api/facilities/monitor", async (ctx) => {
     `SELECT * FROM network_samples WHERE source = 'probe' AND ts > ? ORDER BY ts DESC LIMIT 240`
   ).all(now() - 24 * 3600000);
   const outages = q<any>(
-    `SELECT o.*, r.name AS room_name FROM outages o LEFT JOIN rooms r ON r.id = o.room_id
+    `SELECT o.*, CASE WHEN trim(coalesce(r.name,'')) GLOB '[0-9]*' AND trim(coalesce(r.name,'')) NOT GLOB '*[^0-9A-Za-z]*' THEN 'R' || trim(r.name) ELSE r.name END AS room_name FROM outages o LEFT JOIN rooms r ON r.id = o.room_id
      ORDER BY o.started_at DESC LIMIT 20`
   ).all();
   const ticketViewAll = can(ctx.user, "tickets.view_all");
   const ticketScopeArgs = ticketViewAll ? [] : [ctx.user.id, ctx.user.id];
   const ticketsByRoom = can(ctx.user, "tickets.view")
     ? q<any>(
-        `SELECT t.room_id, r.name AS room_name, count(*) AS c FROM tickets t JOIN rooms r ON r.id = t.room_id
+        `SELECT t.room_id, CASE WHEN trim(coalesce(r.name,'')) GLOB '[0-9]*' AND trim(coalesce(r.name,'')) NOT GLOB '*[^0-9A-Za-z]*' THEN 'R' || trim(r.name) ELSE r.name END AS room_name, count(*) AS c FROM tickets t JOIN rooms r ON r.id = t.room_id
          WHERE t.status IN ('open','in_progress','waiting') AND t.created_at > ? ${ticketViewAll ? "" : "AND (t.created_by = ? OR t.assigned_to = ?)"} GROUP BY t.room_id ORDER BY c DESC LIMIT 10`
       ).all(now() - 30 * 86400000, ...ticketScopeArgs)
     : [];

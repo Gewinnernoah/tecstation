@@ -2,7 +2,8 @@ import { audit, can, getSetting, nextCode, notify, now, q, requirePerm, uid } fr
 import { bad, POST } from "../../http";
 import { changed } from "../../realtime";
 import { audienceAllows, checkAvailability, ensureTeacherActive, logItemEvent, parseTs, saveImageDataUrl, userName, validateSignature } from "../../domain";
-import { isBreakAllowed, nextBreakStart } from "../../time";
+import { autoReturnDueInfo, isBreakAllowed, nextBreakStart } from "../../time";
+import { LOAN_STATUS_LABELS } from "../../../shared/domain.js";
 import { loanDetail } from "./shared";
 
 /** Create a repair record and notify the team when a device comes back damaged. */
@@ -66,7 +67,23 @@ POST(
     requirePerm(ctx.user, "lending.process");
     const loan = q<any>("SELECT * FROM loans WHERE id = ?").get(ctx.params.id);
     if (!loan) throw bad("Ausleihe nicht gefunden.", 404);
-    if (!["requested", "approved"].includes(loan.status)) throw bad("Diese Ausleihe kann nicht ausgegeben werden.", 409, "INVALID_STATE");
+    if (!["requested", "approved"].includes(loan.status)) {
+      const statusLabel = (LOAN_STATUS_LABELS as Record<string, string>)[loan.status] || loan.status;
+      const hints: Record<string, string> = {
+        issued: "Die Geräte sind bereits ausgegeben. Nutzen Sie die Rückgabe, sobald sie zurückkommen.",
+        overdue: "Die Geräte sind bereits ausgegeben und die Rückgabe ist überfällig. Bitte die Rückgabe bearbeiten.",
+        returned: "Die Ausleihe wurde bereits vollständig zurückgegeben. Für eine erneute Ausgabe legen Sie bitte eine neue Reservierung an.",
+        cancelled: "Die Reservierung wurde storniert. Bitte legen Sie eine neue Reservierung an.",
+        rejected: "Die Reservierung wurde abgelehnt. Bitte legen Sie eine neue Reservierung an.",
+      };
+      const hint = hints[loan.status] || "Nur angefragte oder genehmigte Reservierungen können ausgegeben werden.";
+      throw bad(
+        `Ausleihe ${loan.code} kann nicht ausgegeben werden (Status: ${statusLabel}). ${hint}`,
+        409,
+        "INVALID_STATE",
+        { loan_id: loan.id, loan_code: loan.code, status: loan.status, status_label: statusLabel, hint }
+      );
+    }
     const settings = getSetting("lending");
     const schedule = getSetting("schedule");
     const body = await ctx.body();
@@ -87,7 +104,12 @@ POST(
       overrides.push({ type: "break", reason, by: ctx.user.id, by_name: ctx.user.display_name, at: now() });
     }
 
-    const nextDue = body.due_at ? parseTs(body.due_at) : loan.due_at;
+    // Return time: an explicit request value wins. Otherwise an existing
+    // future due date (from a reservation or automatic creation) stays, and a
+    // stale due date is replaced by the automatic rule (next big break or
+    // following day).
+    const autoDue = autoReturnDueInfo(now(), schedule);
+    const nextDue = body.due_at ? parseTs(body.due_at) : loan.due_at > now() ? loan.due_at : autoDue.due_at;
     if (nextDue <= now()) throw bad("Die Rückgabe muss in der Zukunft liegen.", 400, "INVALID_DUE");
     let signatureConfirmed = false;
     if (settings.require_signature_issue) {
@@ -349,7 +371,13 @@ POST(
     const loan = q<any>("SELECT * FROM loans WHERE id = ?").get(ctx.params.id);
     if (!loan) throw bad("Ausleihe nicht gefunden.", 404, "NOT_FOUND");
     if (!["issued", "overdue"].includes(loan.status)) {
-      throw bad("Diese Ausleihe ist nicht mehr offen.", 409, "INVALID_STATE");
+      const statusLabel = (LOAN_STATUS_LABELS as Record<string, string>)[loan.status] || loan.status;
+      throw bad(
+        `Für Ausleihe ${loan.code} ist keine Rückgabe mehr möglich (Status: ${statusLabel}).`,
+        409,
+        "INVALID_STATE",
+        { loan_id: loan.id, loan_code: loan.code, status: loan.status, status_label: statusLabel }
+      );
     }
     const item = q<any>(
       "SELECT li.*, i.name AS item_name FROM loan_items li JOIN items i ON i.id = li.item_id WHERE li.id = ? AND li.loan_id = ?"

@@ -2,7 +2,7 @@ import { api } from "../api.js";
 import { page } from "../router.js";
 import { exitKiosk, readKioskLocked, setKioskLocked } from "../kiosk-window.js";
 import { closeAllModals, comboboxHtml, esc, fmtTime, icon, itemStatusBadge, openModal, scanFeedback, timeAgo, toast, validateCombobox, withBusy } from "../ui.js";
-import { loanDetailsHtml, openIssueLoan, openLoanDetails, openReturnLoan, printLoanReceipt, roomComboboxHtml, scanResultCard, toastLoanDetails } from "./shared.js";
+import { bindScanNameSearch, loanDetailsHtml, openIssueLoan, openLoanDetails, openReturnLoan, printLoanReceipt, roomComboboxHtml, scanResultCard, scanSuggestionHtml, toastLoanDetails } from "./shared.js";
 import { brandMarkHtml } from "../../../shared/branding.js";
 import { cameraActiveHtml, cameraButtonHtml, cameraErrorHtml, cameraPanelHtml, createCameraScanner } from "../camera-scan.js";
 
@@ -80,12 +80,9 @@ function openBatchLend(user, items, ctx) {
       <div class="tags mb-2">${items.map((item) => `<span class="chip">${icon("box", 11)} ${esc(item.name)} · ${esc(item.inv_no)}</span>`).join("")}</div>
       <form id="batch-lend" class="form-grid">
         <div class="field span-2"><label for="batch-room-search">Raum</label>${roomComboboxHtml({ id: "batch-room", name: "room_id", allowEmpty: true, rooms })}</div>
-        <div class="field"><label>Dauer</label><select class="select" name="duration" id="batch-duration">
-          <option value="45">Einzelstunde · 45 Min.</option><option value="90" selected>Doppelstunde · 90 Min.</option>
-          <option value="135">Dreifachstunde · 135 Min.</option><option value="480">Schultag · 8 Std.</option>
-        </select></div>
-        <div class="field"><label>Zweck</label><input class="input" name="purpose" placeholder="z. B. Laptopwagen für 8b" /></div>
+        <div class="field span-2"><label>Zweck</label><input class="input" name="purpose" placeholder="z. B. Laptopwagen für 8b" /></div>
       </form>
+      <div class="note note--info mt-2">${icon("clock", 15)}<div><b>Rückgabe automatisch:</b> Ende der nächsten großen Pause, sonst am darauffolgenden Tag.</div></div>
       <div class="note note--ok mt-2">${icon("fingerprint", 15)}<div>Eine Unterschrift bestätigt die gesamte Ausleihe. Sie wird nicht gespeichert; das Personal wird automatisch zugeordnet.</div></div>`,
     footer: `<button class="btn" data-close>Abbrechen</button><button class="btn btn--primary" id="batch-lend-go">${icon("arrow-right", 16)} Ausleihe abschließen</button>`,
     onMount: (modal, close) => {
@@ -101,7 +98,6 @@ function openBatchLend(user, items, ctx) {
               teacher_id: user.id,
               room_id: form.room_id.value || null,
               starts_at: Date.now(),
-              duration_minutes: Number(form.duration.value),
               purpose: form.purpose.value.trim(),
               auto_approve: true
             });
@@ -137,9 +133,9 @@ function quickLend(item, ctx) {
       <div class="form-grid">
         <div class="field span-2"><label for="kiosk-teacher-search">Lehrkraft</label>${comboboxHtml({ id: "kiosk-teacher", options: peopleOptions, placeholder: "Name eintippen und aus Treffern wählen …", emptyHint: "Bitte Namen eingeben, um passende Personen zu sehen." })}</div>
         <div class="field"><label for="kiosk-room-search">Raum</label>${roomComboboxHtml({ id: "kiosk-room", allowEmpty: true, rooms: ctx.refs?.rooms || [] })}</div>
-        <div class="field"><label>Dauer</label><select class="select" id="kiosk-duration"><option value="45">Einzelstunde (45 Min.)</option><option value="90" selected>Doppelstunde (90 Min.)</option><option value="135">Dreifachstunde (135 Min.)</option></select></div>
         <div class="field span-all"><label>Zweck</label><input class="input" id="kiosk-purpose" placeholder="optional" /></div>
-      </div>`,
+      </div>
+      <div class="note note--info mt-2">${icon("clock", 15)}<div><b>Rückgabe automatisch:</b> Ende der nächsten großen Pause, sonst am darauffolgenden Tag.</div></div>`,
     footer: `<button class="btn btn--lg" data-close>Abbrechen</button><button class="btn btn--primary btn--lg" id="kiosk-lend-go">${icon("arrow-right", 18)} Ausgeben & unterschreiben</button>`,
     onMount: (modal, close) => {
       modal.querySelector("#kiosk-lend-go").addEventListener("click", async () => {
@@ -151,7 +147,6 @@ function quickLend(item, ctx) {
             teacher_id: modal.querySelector("#kiosk-teacher").value,
             room_id: modal.querySelector("#kiosk-room").value || null,
             starts_at: Date.now(),
-            duration_minutes: Number(modal.querySelector("#kiosk-duration").value),
             purpose: modal.querySelector("#kiosk-purpose").value.trim(),
             auto_approve: true
           });
@@ -258,8 +253,9 @@ page("/kiosk", {
       <div class="kiosk-grid"${kioskLocked ? " inert" : ""}>
         <section class="kiosk-scan">
           <div class="kiosk-scan-title">${icon("scan", 26)} Gerät scannen</div>
-          <div class="kiosk-scan-sub">Barcode, NFC-Tag oder Inventarnummer – nach dem Scannen Enter drücken. Auf Tablet und Handy auch per Kamera.</div>
-          <input class="kiosk-input" id="kiosk-scan-input" autocomplete="off" placeholder="Hier scannen…" />
+          <div class="kiosk-scan-sub">Barcode, NFC-Tag, Inventarnummer oder Gerätename – nach dem Scannen Enter drücken. Auf Tablet und Handy auch per Kamera.</div>
+          <input class="kiosk-input" id="kiosk-scan-input" autocomplete="off" placeholder="Hier scannen oder Gerätenamen eingeben…" />
+          <div id="kiosk-scan-suggestions" class="mt-1"></div>
           <div class="row mt-2" style="gap:8px">${cameraButtonHtml({ id: "kiosk-camera-btn", className: "btn btn--soft btn--lg" })}</div>
           <div id="kiosk-camera-status" class="mt-2" role="status" aria-live="polite"></div>
           ${cameraPanelHtml({ wrapId: "kiosk-camera-wrap", videoId: "kiosk-camera", stopId: "kiosk-camera-stop", maxHeight: "32vh" })}
@@ -547,6 +543,20 @@ page("/kiosk", {
       result.innerHTML = `<div class="skeleton skeleton-line" style="height:120px"></div>`;
       try {
         const scan = await api.get("/api/lending/scan", { code });
+        if (!scan.item) {
+          const matches = scan.matches || [];
+          if (matches.length) {
+            scanFeedback(false, "Gerät auswählen");
+            result.innerHTML = `<div class="note note--info">${icon("search", 18)}<div>Kein exakter Treffer für „${esc(code)}“. Bitte das passende Gerät auswählen.</div></div>${scanSuggestionHtml(matches)}`;
+            result.querySelectorAll("[data-scan-match]").forEach((button) =>
+              button.addEventListener("click", () => handleScan(button.getAttribute("data-scan-match") || "")));
+          } else {
+            scanFeedback(false, "Kein Gerät gefunden");
+            result.innerHTML = `<div class="note note--danger">${icon("alert", 18)}<div>Kein Gerät gefunden für „${esc(code)}“.</div></div>`;
+          }
+          input?.focus();
+          return;
+        }
         const item = scan.item;
         const actions = `${scan.active_loan ? `<button class="btn btn--lg btn--primary" data-act-return="${esc(scan.active_loan.id)}">${icon("refresh", 20)} Zurücknehmen</button>` : ""}
           ${!scan.active_loan && scan.reserved_for ? `<button class="btn btn--lg btn--primary" data-act-issue="${esc(scan.reserved_for.id)}">${icon("fingerprint", 20)} ${esc(scan.reserved_for.code)} ausgeben</button>` : ""}
@@ -601,7 +611,8 @@ page("/kiosk", {
         return;
       }
       batchBody.innerHTML = `<div class="note note--ok">${icon("users", 16)}<div><b>${esc(batchUser.display_name)}</b> · ${esc(batchUser.class_code || batchUser.username)}${batchUser.role === "student" ? " · Schüler/in" : batchUser.role === "teacher" ? " · Lehrkraft" : ""}</div></div>
-        <div class="row mt-2" style="gap:8px"><input class="input input--lg grow" id="kiosk-batch-item" autocomplete="off" placeholder="Gerät scannen…" /><button class="btn btn--lg btn--ghost" id="kiosk-batch-reset" title="Andere Person">${icon("refresh", 18)}</button></div>
+        <div class="row mt-2" style="gap:8px"><input class="input input--lg grow" id="kiosk-batch-item" autocomplete="off" placeholder="Gerät scannen oder Namen eingeben…" /><button class="btn btn--lg btn--ghost" id="kiosk-batch-reset" title="Andere Person">${icon("refresh", 18)}</button></div>
+        <div id="kiosk-batch-suggestions" class="mt-1"></div>
         <div class="col mt-2" style="gap:6px" id="kiosk-batch-items">${batchItems.length ? batchItems.map((item) => `<div class="row between" style="border:1px solid var(--border);border-radius:8px;padding:8px 10px"><div><b class="small">${esc(item.name)}</b><div class="faint tiny mono">${esc(item.inv_no)}</div></div><button class="btn btn--sm btn--ghost" data-batch-remove="${esc(item.id)}">${icon("x", 14)}</button></div>`).join("") : `<div class="faint small">Noch keine Geräte gescannt.</div>`}</div>
         <div class="row between mt-2"><button class="btn btn--lg btn--primary" id="kiosk-batch-done" ${batchItems.length ? "" : "disabled"}>${icon("check", 18)} ${batchItems.length === 1 ? "1 Gerät ausgeben" : `${batchItems.length} Geräte ausgeben`}</button><span class="faint tiny">Max. ${ctx.refs?.lending?.max_items_per_request || 50}</span></div>
         ${(batchUser._active_loans || []).length ? `<div class="divider"></div><div class="section-title">Offene Rückgaben</div><div class="col" style="gap:6px">${batchUser._active_loans.map((loan) => `<button class="btn btn--soft" data-batch-return="${esc(loan.id)}" style="justify-content:space-between"><span>${esc(loan.code)} · ${esc(loan.item_names || "")}</span><span class="chip">${esc(fmtTime(loan.due_at))}</span></button>`).join("")}</div>` : ""}`;
@@ -611,6 +622,10 @@ page("/kiosk", {
           event.preventDefault();
           addBatchItem(itemInput.value.trim());
         }
+      });
+      bindScanNameSearch(itemInput, {
+        container: batchBody.querySelector("#kiosk-batch-suggestions"),
+        onPick: (value) => addBatchItem(value)
       });
       batchBody.querySelector("#kiosk-batch-reset")?.addEventListener("click", () => {
         batchUser = null;
@@ -646,6 +661,7 @@ page("/kiosk", {
       try {
         const scan = await api.get("/api/lending/scan", { code });
         const item = scan.item;
+        if (!item) throw new Error(`Kein Gerät gefunden für „${code}“.`);
         if (batchItems.some((entry) => entry.id === item.id))
           throw new Error(`${item.name} ist bereits in dieser Ausleihe.`);
         if (scan.active_loan)
@@ -671,6 +687,10 @@ page("/kiosk", {
         event.preventDefault();
         handleScan();
       }
+    });
+    bindScanNameSearch(input, {
+      container: root.querySelector("#kiosk-scan-suggestions"),
+      onPick: (value) => handleScan(value)
     });
     root.querySelectorAll("[data-pickup]").forEach((button) => button.addEventListener("click", () => kioskIssueLoan(button.getAttribute("data-pickup"), ctx)));
     root.querySelectorAll("[data-return]").forEach((button) => button.addEventListener("click", () => kioskReturnLoan(button.getAttribute("data-return"), ctx)));

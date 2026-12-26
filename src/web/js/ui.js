@@ -166,7 +166,7 @@ function avatarPhotoSrc(photo) {
 }
 function avatar(name, color, extra = "", photo = "") {
   const src = avatarPhotoSrc(photo);
-  return `<span class="avatar ${extra}" style="background:${esc(color || "#5be3a6")}">${src ? `<img src="${esc(src)}" alt="" loading="lazy" />` : esc(initials(name))}</span>`;
+  return `<span class="avatar ${extra}" style="background:${esc(color || "var(--accent-soft)")}">${src ? `<img src="${esc(src)}" alt="" loading="lazy" />` : esc(initials(name))}</span>`;
 }
 var toneMap = (labels, tones) => Object.fromEntries(Object.entries(labels).map(([value, label]) => [value, [label, tones[value] || "neutral"]]));
 var ITEM_STATUS = toneMap(ITEM_STATUS_LABELS, { available: "ok", borrowed: "info", maintenance: "warn", defective: "crit", internal: "purple" });
@@ -767,7 +767,7 @@ function initSignaturePad(canvas) {
       ctx.lineWidth = 2.2;
       ctx.lineCap = "round";
       ctx.lineJoin = "round";
-      ctx.strokeStyle = "#10231c";
+      ctx.strokeStyle = "#1d2420";
       clear();
     }
   };
@@ -922,9 +922,9 @@ function parseMarkdown(md) {
 `);
 }
 function accentColor() {
-  if (typeof document === "undefined") return "#5be3a6";
+  if (typeof document === "undefined") return "#1f5c43";
   const value = getComputedStyle(document.documentElement).getPropertyValue("--accent").trim();
-  return value || "#5be3a6";
+  return value || "#1f5c43";
 }
 function lineChart({ series = [], labels = [], height = 190, valueFormat = (v) => v, area = true }) {
   const width = 720;
@@ -989,7 +989,7 @@ function donut({ segments = [], total, centerLabel = "", centerSub = "" }) {
   }).join("");
   return `<div class="donut-wrap">
     <svg width="120" height="120" viewBox="0 0 120 120" role="img">
-      <circle cx="60" cy="60" r="${radius}" fill="none" style="stroke:var(--chart-track, #1b2723)" stroke-width="13"/>
+      <circle cx="60" cy="60" r="${radius}" fill="none" style="stroke:var(--chart-track, #ece5d7)" stroke-width="13"/>
       ${circles}
       <text class="donut-center" x="60" y="59" text-anchor="middle">${esc(String(total ?? sum))}</text>
       <text class="donut-center-sub" x="60" y="74" text-anchor="middle">${esc(centerSub)}</text>
@@ -1008,7 +1008,7 @@ function printDocument(title, bodyHtml, { landscape = false, schoolName = "", lo
   <style>
     @page { size: A4 ${landscape ? "landscape" : "portrait"}; margin: 14mm; }
     * { box-sizing: border-box; }
-    body { font-family: "Segoe UI", Arial, sans-serif; color: #111; font-size: 11pt; line-height: 1.45; margin: 0; }
+    body { font-family: "DM Sans", "Segoe UI", Arial, sans-serif; color: #111; font-size: 11pt; line-height: 1.45; margin: 0; }
     h1 { font-size: 20pt; margin: 0 0 2mm; }
     h2 { font-size: 13pt; margin: 7mm 0 2mm; border-bottom: 1px solid #bbb; padding-bottom: 1mm; }
     h3 { font-size: 11.5pt; margin: 4mm 0 1.5mm; }

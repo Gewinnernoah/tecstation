@@ -1,6 +1,7 @@
-import { can, now, q, requirePerm } from "../../db";
+import { can, getSetting, now, q, requirePerm } from "../../db";
 import { bad, GET } from "../../http";
 import { audienceAllows, availability, decorateItems, parseTs, recommendForRoom, refreshOverdueLoans, scheduleState } from "../../domain";
+import { autoReturnDueInfo } from "../../time";
 
 GET(
   "/api/lending/availability",
@@ -42,7 +43,7 @@ GET(
     const to = parseTs(ctx.query.get("to"), now() + 14 * 86400000);
     const scope = can(ctx.user, "lending.view_all") ? "" : "AND l.teacher_id = ?";
     const loans = q<any>(
-      `SELECT l.id, l.code, l.status, l.starts_at, l.due_at, l.room_id, l.teacher_id, t.display_name AS teacher_name, r.name AS room_name,
+      `SELECT l.id, l.code, l.status, l.starts_at, l.due_at, l.room_id, l.teacher_id, t.display_name AS teacher_name, CASE WHEN trim(coalesce(r.name,'')) GLOB '[0-9]*' AND trim(coalesce(r.name,'')) NOT GLOB '*[^0-9A-Za-z]*' THEN 'R' || trim(r.name) ELSE r.name END AS room_name,
               (SELECT group_concat(i.name, ', ') FROM loan_items li JOIN items i ON i.id = li.item_id WHERE li.loan_id = l.id) AS item_names,
               (SELECT count(*) FROM loan_items li WHERE li.loan_id = l.id) AS item_count
        FROM loans l LEFT JOIN users t ON t.id = l.teacher_id LEFT JOIN rooms r ON r.id = l.room_id
@@ -73,6 +74,15 @@ GET(
 );
 
 GET(
+  "/api/lending/auto-due",
+  async (ctx) => {
+    requirePerm(ctx.user, "lending.request");
+    return ctx.json(autoReturnDueInfo(now(), getSetting("schedule")));
+  },
+  { permission: "lending.request" }
+);
+
+GET(
   "/api/lending/scan",
   async (ctx) => {
     requirePerm(ctx.user, "lending.process");
@@ -82,7 +92,31 @@ GET(
       q<any>("SELECT * FROM items WHERE inv_no = ? COLLATE NOCASE").get(raw) ||
       q<any>("SELECT * FROM items WHERE barcode = ? COLLATE NOCASE").get(raw) ||
       q<any>("SELECT * FROM items WHERE nfc_uid = ? COLLATE NOCASE").get(raw.toUpperCase());
-    if (!row) throw bad(`Kein Gerät gefunden für „${raw}“.`, 404, "NOT_FOUND");
+    if (!row) {
+      // No exact code: offer matching devices by name, inventory number,
+      // category, manufacturer or model so staff do not need the inv_no.
+      const tokens = raw.toLowerCase().split(/\s+/).filter(Boolean).slice(0, 5);
+      const haystack =
+        "lower(coalesce(i.name,'') || ' ' || coalesce(i.inv_no,'') || ' ' || coalesce(i.category,'') || ' ' || coalesce(i.manufacturer,'') || ' ' || coalesce(i.model,''))";
+      const where = tokens.map(() => `${haystack} LIKE ?`).join(" AND ");
+      const candidates = tokens.length
+        ? q<any>(
+            `SELECT * FROM items i WHERE i.archived = 0 AND ${where}
+             ORDER BY CASE WHEN lower(i.inv_no) = lower(?) THEN 0 WHEN lower(i.name) = lower(?) THEN 1 WHEN lower(i.name) LIKE ? THEN 2 ELSE 3 END, i.name COLLATE NOCASE
+             LIMIT 8`
+          ).all(...tokens.map((token) => `%${token}%`), raw, raw, `${raw.toLowerCase()}%`)
+        : [];
+      return ctx.json({
+        matches: decorateItems(candidates).map((item: any) => ({
+          id: item.id,
+          inv_no: item.inv_no,
+          name: item.name,
+          category: item.category,
+          status: item.status,
+          storage_label: item.storage_label,
+        })),
+      });
+    }
     const item = decorateItems([row])[0];
     const active = q<any>(
       `SELECT l.id, l.code, l.status, l.teacher_id, l.due_at, l.issued_at, t.display_name AS teacher_name
@@ -156,7 +190,7 @@ GET(
     const teacherId = viewAll ? requestedTeacherId : ctx.user.id;
     const rows = q<any>(
       `SELECT l.id, l.code, l.status, l.starts_at, l.due_at, l.returned_at, l.condition_in, t.display_name AS teacher_name,
-              r.name AS room_name
+              CASE WHEN trim(coalesce(r.name,'')) GLOB '[0-9]*' AND trim(coalesce(r.name,'')) NOT GLOB '*[^0-9A-Za-z]*' THEN 'R' || trim(r.name) ELSE r.name END AS room_name
        FROM loans l LEFT JOIN users t ON t.id = l.teacher_id LEFT JOIN rooms r ON r.id = l.room_id
        WHERE 1=1 ${itemId ? "AND l.id IN (SELECT loan_id FROM loan_items WHERE item_id = ?)" : ""}
        ${teacherId ? "AND l.teacher_id = ?" : ""}

@@ -18,7 +18,7 @@ import { getMigrationStatus } from "../migrations";
 import { getKeyringStatus } from "../secrets";
 import { listExternalNotificationQueue, retryExternalNotification, testExternalNotifications } from "../external-notify";
 import { runSystemCheck } from "../system-check";
-import { DEFAULT_BRANDING, LOGO_PATH_RE, normalizeHexColor } from "../../shared/branding.js";
+import { AVATAR_COLORS, DEFAULT_BRANDING, LOGO_PATH_RE, normalizeHexColor } from "../../shared/branding.js";
 import { SETTING_GROUP_LABELS, UI_SETTING_GROUPS, isCliOnlySettingGroup, validateSettingGroup } from "../settings-validation";
 import { listActivePlugins } from "../plugins";
 import { isKnownPermission, pluginPermissionFor, pluginPermissionLabel } from "../plugin-permissions";
@@ -379,7 +379,7 @@ POST("/api/admin/users", async (ctx) => {
   const problem = validatePassword(password);
   if (problem) throw bad(problem, 400, "WEAK_PASSWORD");
   const id = uid();
-  const colors = ["#5be3a6", "#7cc4ff", "#f6c177", "#f58ea8", "#b79bff", "#7fe3e3", "#ffb86b"];
+  const colors = [...AVATAR_COLORS];
   const passwordHash = await hashPassword(password);
   let storedPresetId = presetId;
   tx(() => {

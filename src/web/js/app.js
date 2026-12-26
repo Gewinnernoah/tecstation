@@ -122,8 +122,7 @@ function routeContext() {
 overlays = createOverlays({
   state,
   ctx,
-  refreshBadges: () => refreshBadges(),
-  logout: () => logout()
+  refreshBadges: () => refreshBadges()
 });
 
 function badgeValue(key) {
@@ -143,7 +142,7 @@ function shellHandlers() {
     openSearch: () => openSearch(),
     openNotifications: () => openNotifications(),
     openAvatarEditor: () => openAvatarEditor(),
-    openAccountMenu: () => openAccountMenu(),
+    openAccount: () => openAccount(),
     retryConnection: () => connection.probeConnection({ manual: true }),
     hotkeys,
     renderConnectionStatus: () => connection.renderConnectionStatus()
@@ -162,8 +161,12 @@ function openHelp() {
   return overlays.openHelp();
 }
 
-function openAccountMenu() {
-  return overlays.openAccountMenu();
+function openAccount() {
+  if (currentPath() === "/account") {
+    document.querySelector("#pw-current, #pw-new")?.focus();
+    return;
+  }
+  router.navigate("/account");
 }
 
 function openNotifications() {
@@ -371,4 +374,4 @@ window.addEventListener("hashchange", () => {
 connection.initConnectionStatus();
 boot();
 
-export { NAV, appRoot, badgeClass, badgeValue, boot, connectRealtime, ctx, handleUnauthorized, hotkeys, logout, navHtml, openAccountMenu, openAvatarEditor, openHelp, openNotifications, openSearch, promptPasswordChange, refreshBadges, renderShell, shellHtml, startApp, startClock, startIdleTimer, state, stopIdleTimer, timeAgoShort, updateActiveNav, wireShell };
+export { NAV, appRoot, badgeClass, badgeValue, boot, connectRealtime, ctx, handleUnauthorized, hotkeys, logout, navHtml, openAvatarEditor, openHelp, openNotifications, openSearch, promptPasswordChange, refreshBadges, renderShell, shellHtml, startApp, startClock, startIdleTimer, state, stopIdleTimer, timeAgoShort, updateActiveNav, wireShell };

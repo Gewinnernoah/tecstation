@@ -4,12 +4,12 @@ import { esc, icon } from "../ui.js";
 import { pageHeader } from "./shared.js";
 import { currentParams, navigateInventory } from "./inventory-utils.js";
 import { devicesTab, filtersHtml, devicesTable, openNewDevice, mountGlobalDeviceActions } from "./inventory-devices.js";
-import { mapTab, mapHtml, openNewStorage } from "./inventory-map.js";
+import { kitsHtml, kitsTab, mapHtml, mapTab, openNewStorage } from "./inventory-map.js";
 import { consumablesTab, consumablesHtml, openConsumableModal, openAdjustModal } from "./inventory-consumables.js";
 import { auditsTab, auditsHtml, openAudit } from "./inventory-audits.js";
 import { repairsTab, repairsHtml, openEditRepair } from "./inventory-repairs.js";
 
-const TABS = [devicesTab, mapTab, consumablesTab, auditsTab, repairsTab];
+const TABS = [devicesTab, mapTab, kitsTab, consumablesTab, auditsTab, repairsTab];
 
 function tabByKey(key) {
   return TABS.find((tab) => tab.key === key) || null;
@@ -49,7 +49,7 @@ page("/inventory", {
       ${ctx.has("inventory.manage") ? `<button class="btn btn--soft" id="scan-device">${icon("scan", 16)} Scannen</button>` : ""}
       ${ctx.has("inventory.manage") ? `<button class="btn btn--primary" id="add-device">${icon("plus", 16)} Gerät hinzufügen</button>` : ""}`;
     return `<div class="page">
-      ${pageHeader({ title: "Inventar", sub: "Jedes Gerät mit Regalposition, Zustand und Verfügbarkeit.", actions })}
+      ${pageHeader({ title: "Inventar", sub: "Jedes Gerät mit Lagerort, Fach, Zustand und Verfügbarkeit.", actions })}
       ${tabsHtml(tab.key, data, ctx)}
       ${tab.render(data, ctx)}
     </div>`;
@@ -89,6 +89,8 @@ export {
   currentParams,
   devicesTable,
   filtersHtml,
+  kitsHtml,
+  kitsTab,
   loadInventory,
   mapHtml,
   navigateInventory,

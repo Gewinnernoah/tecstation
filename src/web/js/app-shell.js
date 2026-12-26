@@ -60,7 +60,7 @@ export function shellHtml(state) {
             <span class="traffic traffic--ok" id="connection-dot"></span><span class="connection-label" id="connection-label">Verbunden</span>
           </div>
           <button class="icon-btn" id="notif-open" type="button" title="Benachrichtigungen" aria-label="Benachrichtigungen" aria-haspopup="dialog">${icon("bell", 19)}<span class="dot hidden" id="notif-dot" aria-hidden="true"></span></button>
-          <button class="icon-btn avatar-trigger" id="user-avatar" type="button" title="Konto" aria-label="Konto-Menü" aria-haspopup="dialog">${avatar(user.display_name, user.avatar_color, "", user.avatar_url || user.avatar_file)}</button>
+          <button class="icon-btn avatar-trigger" id="user-avatar" type="button" title="Konto & Sicherheit" aria-label="Konto & Sicherheit">${avatar(user.display_name, user.avatar_color, "", user.avatar_url || user.avatar_file)}</button>
         </div>
       </header>
       <div class="connection-banner hidden" id="connection-banner" data-state="offline" role="alert" aria-live="assertive">
@@ -81,7 +81,7 @@ export function wireShell(state, ctx, handlers) {
   document.getElementById("mobile-menu")?.addEventListener("click", () => openMobileNav(state, ctx));
   document.getElementById("search-open")?.addEventListener("click", () => handlers.openSearch());
   document.getElementById("notif-open")?.addEventListener("click", () => handlers.openNotifications());
-  document.getElementById("user-avatar")?.addEventListener("click", () => handlers.openAccountMenu());
+  document.getElementById("user-avatar")?.addEventListener("click", () => handlers.openAccount());
   document.getElementById("connection-retry")?.addEventListener("click", () => handlers.retryConnection());
   document.getElementById("open-kiosk")?.addEventListener("click", () => {
     openKioskWindow();

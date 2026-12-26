@@ -5,7 +5,7 @@ import { intParam } from "../../domain";
 import { CONSUMABLE_CONSUME_REASON, CONSUMABLE_INITIAL_REASON, CONSUMABLE_RESTOCK_REASON } from "../../../shared/domain.js";
 
 function consumablesWithUsage() {
-  const rows = q<any>("SELECT c.*, s.building, s.room, s.cabinet, s.shelf FROM consumables c LEFT JOIN storages s ON s.id = c.storage_id ORDER BY c.category, c.name").all();
+  const rows = q<any>("SELECT c.*, s.building, s.room, s.cabinet, s.shelf, s.compartment FROM consumables c LEFT JOIN storages s ON s.id = c.storage_id ORDER BY c.category, c.name").all();
   const since = now() - 90 * 86400000;
   for (const row of rows) {
     const usage = q<any>(
@@ -20,7 +20,7 @@ function consumablesWithUsage() {
     row.suggested_order = row.low
       ? Math.max(Math.ceil(row.reorder_qty || row.min_qty * 2), Math.ceil(daily * 30))
       : 0;
-    row.storage_label = [row.building, row.room, row.cabinet, row.shelf].filter(Boolean).join(" · ") || "—";
+    row.storage_label = [row.building, row.room, row.cabinet, row.compartment || row.shelf].filter(Boolean).join(" · ") || "—";
   }
   return rows;
 }

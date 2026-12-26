@@ -35,7 +35,6 @@ type ActionSpec = PermissionSpec & {
 
 const CORE_PAGES: PageSpec[] = [
   { path: "/dashboard", label: "Übersicht", group: "Arbeitsbereich" },
-  { path: "/my-day", label: "Mein Tag", group: "Arbeitsbereich", hide_roles: ["teacher"] },
   { path: "/loans", label: "Meine Ausleihen", group: "Arbeitsbereich", permission: "lending.request" },
   { path: "/loans/:id", label: "Ausleihendetail", group: "Arbeitsbereich", permission: "lending.request" },
   { path: "/calendar", label: "Kalender", group: "Arbeitsbereich", permission: "inventory.view" },

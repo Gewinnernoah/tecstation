@@ -48,11 +48,37 @@ describe("keyboard and screen-reader accessibility of core surfaces", () => {
     expect(html).toContain('id="mobile-menu" type="button" aria-label="Navigation öffnen" aria-haspopup="dialog" aria-controls="mobile-nav-dialog" aria-expanded="false"');
     expect(html).toContain('id="notif-open" type="button"');
     expect(html).toContain('id="user-avatar" type="button"');
-    expect(html).toContain('aria-label="Konto-Menü"');
+    expect(html).toContain('title="Konto & Sicherheit" aria-label="Konto & Sicherheit"');
     expect(html).toContain('aria-label="Ausleihkiosk öffnen"');
     expect(html).toContain('role="timer" aria-label="Aktuelle Uhrzeit"');
     // Every button in the static shell must not accidentally submit a surrounding form.
     expect([...html.matchAll(/<button\b[^>]*>/g)].every(([tag]) => tag.includes('type="button"'))).toBe(true);
+  });
+
+  test("uses self-hosted V2 fonts without external font downloads", () => {
+    const css = read("src/web/css/app.css");
+    const html = read("src/web/index.html");
+    const baukasten = read("tools/plugin-src/baukasten/client.js");
+    const help = read("tools/plugin-src/erklaerung/erklaerung.html");
+    expect(css).toContain('--font: "DM Sans", "Segoe UI", "Helvetica Neue", Helvetica, Arial, Verdana, sans-serif;');
+    expect(css).toContain('--font-display: "Plus Jakarta Sans", "DM Sans", "Segoe UI", "Helvetica Neue", Helvetica, Arial, Verdana, sans-serif;');
+    expect(css).toContain('--mono: Consolas, "Liberation Mono", "Courier New", monospace;');
+    expect(css).toContain("button, input, select, textarea { font-family: inherit; }");
+    expect(css).toContain('src: url("/assets/fonts/dm-sans-latin.woff2") format("woff2");');
+    expect(css).toContain('src: url("/assets/fonts/plus-jakarta-sans-latin.woff2") format("woff2");');
+    expect(html).toContain('href="/assets/fonts/dm-sans-latin.woff2"');
+    expect(html).toContain('href="/assets/fonts/plus-jakarta-sans-latin.woff2"');
+    for (const source of [css, html, baukasten, help]) {
+      expect(source).not.toMatch(/fonts\.(googleapis|gstatic)/);
+      expect(source).not.toMatch(/https?:\/\/[^"')\s]+\.(woff2?|ttf|otf)/);
+      expect(source).not.toContain("system-ui");
+      expect(source).not.toMatch(/["']Inter["']/);
+    }
+    for (const source of [html, baukasten, help]) expect(source).not.toContain("@font-face");
+    expect(css).not.toContain("JetBrains Mono");
+    expect(baukasten).not.toContain("JetBrains Mono");
+    expect(baukasten).not.toContain("Nunito");
+    expect(help).not.toContain("ui-monospace");
   });
 
   test("navigation exposes groups, full accessible names and an active-page marker", () => {

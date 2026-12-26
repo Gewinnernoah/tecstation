@@ -59,7 +59,7 @@ const FILTER_FIELDS = [
 function taskListRow(task, hidden = false) {
   return `<a class="task-list-row ${task.overdue ? "task-list-row--overdue" : ""}${hidden ? " hidden" : ""}" ${hidden ? "data-overview-hidden" : ""} href="#${taskHref(task.id)}">
     <span class="task-priority-dot" style="--priority:${(PRIORITY[task.priority] || PRIORITY.normal)[2]}"></span>
-    <div class="task-list-main"><b>${esc(task.title)}</b><span>${esc(task.project_key)} · ${esc(statusLabel(task.status))}${task.assignee_name ? ` · ${esc(task.assignee_name)}` : ""}</span></div>
+    <div class="task-list-main"><b>${esc(task.title)}</b><span>${esc(task.project_key || "Ohne Projekt")} · ${esc(statusLabel(task.status))}${task.assignee_name ? ` · ${esc(task.assignee_name)}` : ""}</span></div>
     <div class="task-list-side">${task.due_at ? `<span class="${task.overdue ? "danger-text" : "faint"} small">${esc(task.overdue ? "überfällig" : fmtDate(task.due_at))}</span>` : ""}${priorityBadge(task.priority)}</div>
   </a>`;
 }
@@ -67,33 +67,38 @@ function taskListRow(task, hidden = false) {
 function renderOverview(dash, ctx) {
   const stats = dash.stats || {};
   const projects = dash.projects || [];
-  const sprints = dash.active_sprints || [];
-  const workload = dash.workload || [];
   const myTasks = dash.my_tasks || [];
-  const recentDone = dash.recent_done || [];
+  const standaloneTasks = dash.standalone_tasks || [];
   const canManage = Boolean(ctx?.has?.("tasks.manage"));
   const header = pageHeader({
-    title: "Aufgaben & Projekte",
-    sub: "Projekte planen, Aufgaben verteilen und Sprints steuern – verbunden mit Technik und Veranstaltungen.",
-    actions: canManage ? `<button class="btn btn--soft" id="task-new-project">${icon("plus", 16)} Neues Projekt</button>` : "",
+    title: "Aufgaben",
+    sub: "Aufgaben und Projekte auf einen Blick.",
+    actions: `<button class="btn btn--primary" id="overview-new-task" data-new-task>${icon("plus", 16)} Neue Aufgabe</button>${canManage ? `<button class="btn btn--soft" id="task-new-project">${icon("plus", 16)} Neues Projekt</button>` : ""}`,
   });
+  const hiddenTasks = myTasks.slice(8);
+  const urgentMap = new Map();
+  for (const task of [...(dash.overdue || []), ...(dash.due_today || [])]) {
+    if (task?.id && !urgentMap.has(task.id)) urgentMap.set(task.id, task);
+  }
+  const urgent = [...urgentMap.values()].slice(0, 8);
+  const standaloneSection = standaloneTasks.length
+    ? `<div class="card">
+        <div class="card-head">${icon("list", 17)}<h3>Ohne Projekt</h3><span class="grow"></span><span class="faint tiny">${standaloneTasks.length} offen</span></div>
+        <div class="card-body task-list">${standaloneTasks.slice(0, 20).map((task) => taskListRow(task)).join("")}</div>
+      </div>`
+    : "";
   if (!projects.length) {
     return `<div class="page task-overview">
       ${header}
       <div class="card task-empty-hero"><div class="card-body">${emptyState({
         iconName: "layers",
         title: "Noch kein Projekt",
-        text: canManage ? "Legen Sie das erste Projekt an – Boards, Spalten und Labels werden automatisch eingerichtet." : "Für Sie sind noch keine Projekte freigegeben.",
+        text: canManage ? "Legen Sie das erste Projekt an – oder erfassen Sie Aufgaben direkt ohne Projekt." : "Für Sie sind noch keine Projekte freigegeben.",
         action: canManage ? `<button class="btn btn--primary" id="task-empty-project">${icon("plus", 15)} Projekt anlegen</button>` : "",
       })}</div></div>
+      ${standaloneSection}
     </div>`;
   }
-  const urgentMap = new Map();
-  for (const task of [...(dash.overdue || []), ...(dash.due_today || [])]) {
-    if (task?.id && !urgentMap.has(task.id)) urgentMap.set(task.id, task);
-  }
-  const urgent = [...urgentMap.values()].slice(0, 8);
-  const hiddenTasks = myTasks.slice(8);
   const heroStats = [
     { label: "Meine offenen Aufgaben", value: stats.my_open || 0, iconName: "list", tone: "" },
     { label: "Überfällig", value: stats.my_overdue || 0, iconName: "alert", tone: stats.my_overdue ? "crit" : "" },
@@ -108,30 +113,9 @@ function renderOverview(dash, ctx) {
     : `<div class="task-allclear">${icon("check", 15)}<span>Keine überfälligen oder heute fälligen Aufgaben.</span></div>`;
   const myTasksCard = `<div class="card">
       <div class="card-head">${icon("check", 17)}<h3>Meine Aufgaben</h3><span class="grow"></span><span class="faint tiny">${myTasks.length} offen</span></div>
-      <div class="card-body task-list">${myTasks.length ? `${myTasks.map((task, index) => taskListRow(task, index >= 8)).join("")}${hiddenTasks.length ? `<button class="btn btn--sm btn--ghost task-list-more" id="overview-more-tasks" type="button">Weitere ${hiddenTasks.length} Aufgaben anzeigen</button>` : ""}` : `<div class="empty empty--compact"><p>Keine offenen Aufgaben für Sie. In den Projekten unten finden Sie alle Aufgaben.</p></div>`}</div>
+      <div class="card-body task-list">${myTasks.length ? `${myTasks.map((task, index) => taskListRow(task, index >= 8)).join("")}${hiddenTasks.length ? `<button class="btn btn--sm btn--ghost task-list-more" id="overview-more-tasks" type="button">Weitere ${hiddenTasks.length} Aufgaben anzeigen</button>` : ""}` : `<div class="empty empty--compact"><p>Keine offenen Aufgaben für Sie. Legen Sie eine Aufgabe an oder sehen Sie in den Projekten nach.</p></div>`}</div>
     </div>`;
   const projectsSection = `<section><div class="section-title">Projekte <span class="faint tiny">${projects.length}</span></div><div class="task-project-grid">${projects.map(projectCard).join("")}</div></section>`;
-  const sideCards = [
-    sprints.length
-      ? `<div class="card">
-          <div class="card-head">${icon("layers", 17)}<h3>Aktive Sprints</h3><span class="grow"></span><span class="faint tiny">${sprints.length}</span></div>
-          <div class="card-body task-side-list">${sprints.map((sprint) => {
-            const progress = sprint.task_count ? Math.round((sprint.done_count / sprint.task_count) * 100) : 0;
-            return `<a class="task-side-sprint" href="#${projectHref(sprint.project_id, "sprints")}"><div class="row between"><span class="task-project-key" style="--project:${esc(sprint.project_color)}">${esc(sprint.project_name)}</span><b>${esc(sprint.name)}</b></div>${progressBar(progress, sprint.project_color)}<span class="faint tiny">${sprint.done_count}/${sprint.task_count} erledigt · ${progress}%</span></a>`;
-          }).join("")}</div>
-        </div>`
-      : "",
-    `<div class="card">
-      <div class="card-head">${icon("users", 17)}<h3>Teamauslastung</h3><span class="grow"></span><span class="faint tiny">offene Aufgaben</span></div>
-      <div class="card-body">${workload.length ? workload.map((person) => `<div class="task-workload-row">${avatar(person.name, person.color, "avatar--xs", person.avatar_file)}<span class="grow">${esc(person.name)}</span><b>${person.open}</b>${person.overdue ? `<span class="danger-text tiny">${person.overdue} überfällig</span>` : ""}</div>`).join("") : `<p class="faint small">Noch keine Zuweisungen.</p>`}</div>
-    </div>`,
-    recentDone.length
-      ? `<div class="card">
-          <div class="card-head">${icon("check", 17)}<h3>Zuletzt erledigt</h3><span class="grow"></span><span class="faint tiny">7 Tage</span></div>
-          <div class="card-body task-side-list">${recentDone.slice(0, 5).map((task) => `<a class="task-side-done" href="#${taskHref(task.id)}">${icon("check", 13)}<span class="grow"><b>${esc(task.title)}</b><small>${esc(task.project_key)}${task.completed_at ? ` · ${esc(fmtDate(task.completed_at))}` : ""}</small></span></a>`).join("")}</div>
-        </div>`
-      : "",
-  ].filter(Boolean).join("");
   return `<div class="page task-overview">
     ${header}
     <div class="task-hero">
@@ -139,12 +123,13 @@ function renderOverview(dash, ctx) {
       <div class="task-hero-meta">
         <span class="task-hero-chip">${icon("layers", 13)} ${projects.length} Projekte</span>
         <span class="task-hero-chip ${stats.open_bugs ? "task-hero-chip--warn" : ""}">${icon("flag", 13)} ${stats.open_bugs || 0} offene Bugs</span>
-        ${sprints.length ? `<span class="task-hero-chip">${icon("zap", 13)} ${sprints.length} aktive ${sprints.length === 1 ? "Sprint" : "Sprints"}</span>` : ""}
       </div>
     </div>
-    <div class="task-overview-columns">
-      <div class="task-overview-main">${urgentCard}${myTasksCard}${projectsSection}</div>
-      <aside class="task-overview-side" aria-label="Weitere Informationen">${sideCards}</aside>
+    <div class="task-overview-main" style="display:grid;gap:16px">
+      ${urgentCard}
+      ${standaloneSection}
+      ${myTasksCard}
+      ${projectsSection}
     </div>
   </div>`;
 }
@@ -428,7 +413,7 @@ function burndownSvg(points) {
   const ideal = points.map((point, index) => project(point.ideal_minutes, index)).join(" ");
   return `<svg class="task-chart" viewBox="0 0 ${width} ${height}" role="img" aria-label="Burndown-Diagramm">
     <line x1="${padding.left}" y1="${height - padding.bottom}" x2="${width - padding.right}" y2="${height - padding.bottom}" class="task-chart-axis" />
-    <polyline points="${ideal}" fill="none" stroke="#557266" stroke-width="2" stroke-dasharray="5 5" />
+    <polyline points="${ideal}" fill="none" stroke="#b9ae97" stroke-width="2" stroke-dasharray="5 5" />
     <polyline points="${remaining}" fill="none" stroke="var(--accent)" stroke-width="2.5" />
     <text x="${padding.left}" y="${height - 6}" class="task-chart-label">${esc(fmtDate(points[0].date))}</text>
     <text x="${width - padding.right}" y="${height - 6}" text-anchor="end" class="task-chart-label">${esc(fmtDate(points[points.length - 1].date))}</text>
@@ -807,8 +792,30 @@ page("/tasks", {
   },
   mount(root, data, ctx) {
     if (data.mode === "overview") {
+      const openNewTask = () => {
+        const people = (data.dash?.people || []).map((person) => ({
+          user_id: person.id,
+          display_name: person.display_name,
+          username: person.username,
+        }));
+        openTaskModal(
+          {
+            project: null,
+            projects: data.dash?.projects || [],
+            members: people,
+            boards: [],
+            labels: [],
+            sprints: [],
+            tasks: [],
+            events: [],
+          },
+          null,
+          { simple: true, projectSelect: true, onSaved: () => router.refresh() },
+        );
+      };
       root.querySelector("#task-new-project")?.addEventListener("click", () => openProjectModal());
       root.querySelector("#task-empty-project")?.addEventListener("click", () => openProjectModal());
+      root.querySelectorAll("[data-new-task]").forEach((button) => button.addEventListener("click", openNewTask));
       root.querySelector("#overview-more-tasks")?.addEventListener("click", (event) => {
         root.querySelectorAll("[data-overview-hidden]").forEach((row) => row.classList.remove("hidden"));
         event.currentTarget.remove();

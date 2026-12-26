@@ -159,7 +159,7 @@ function logoVal(value: unknown, path: string): string {
 
 function colorVal(value: unknown, path: string): string {
   const normalized = normalizeHexColor(String(value ?? "").trim(), "");
-  if (!normalized) throw new Error(`${path} muss eine Hex-Farbe sein (z. B. #5be3a6).`);
+  if (!normalized) throw new Error(`${path} muss eine Hex-Farbe sein (z. B. #1f5c43).`);
   return normalized;
 }
 

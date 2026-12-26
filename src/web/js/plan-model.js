@@ -1,4 +1,5 @@
 import { planFloorKey } from "./room-plan.js";
+import { roomDisplayLabel, roomNumberLabel } from "../../shared/domain.js";
 
 /** A room measured longer ago than this is marked as stale on the plan. */
 export const PLAN_STALE_MS = 24 * 3600000;
@@ -7,6 +8,7 @@ export function roomSearchText(room) {
   return [
     room.name,
     room.number,
+    roomNumberLabel(room.number),
     room.building,
     room.floor,
     room.notes,
@@ -87,7 +89,7 @@ export function groupByFloor(rooms, plans) {
 }
 
 export function roomPlanLabel(room) {
-  const parts = [room.name, [room.building, room.floor].filter(Boolean).join(" ")];
+  const parts = [roomDisplayLabel(room), [room.building, room.floor].filter(Boolean).join(" ")];
   if (room.network?.sample)
     parts.push(`Qualität ${room.network.score} von 100`);
   else

@@ -36,7 +36,7 @@ GET("/api/dashboard", async (ctx) => {
   const todayStart = new Date(ts);
   todayStart.setHours(0, 0, 0, 0);
   const activeLoans = q<any>(
-    `SELECT l.id, l.code, l.status, l.starts_at, l.due_at, l.room_id, r.name AS room_name,
+    `SELECT l.id, l.code, l.status, l.starts_at, l.due_at, l.room_id, CASE WHEN trim(coalesce(r.name,'')) GLOB '[0-9]*' AND trim(coalesce(r.name,'')) NOT GLOB '*[^0-9A-Za-z]*' THEN 'R' || trim(r.name) ELSE r.name END AS room_name,
             u.display_name AS teacher_name,
             (SELECT group_concat(i.name, ', ') FROM loan_items li JOIN items i ON i.id = li.item_id WHERE li.loan_id = l.id) AS item_names,
             (SELECT count(*) FROM loan_items li WHERE li.loan_id = l.id) AS item_count
@@ -80,7 +80,7 @@ GET("/api/dashboard", async (ctx) => {
   const openTickets = canViewTickets
     ? q<any>(
         `SELECT t.id, t.code, t.title, t.priority, t.status, t.created_at, t.assigned_to,
-                c.name AS category_name, c.icon AS category_icon, r.name AS room_name, u.display_name AS requester_name,
+                c.name AS category_name, c.icon AS category_icon, CASE WHEN trim(coalesce(r.name,'')) GLOB '[0-9]*' AND trim(coalesce(r.name,'')) NOT GLOB '*[^0-9A-Za-z]*' THEN 'R' || trim(r.name) ELSE r.name END AS room_name, u.display_name AS requester_name,
                 (SELECT count(*) FROM comments cm WHERE cm.entity_type='ticket' AND cm.entity_id=t.id) AS comment_count
          FROM tickets t LEFT JOIN ticket_categories c ON c.key = t.category
          LEFT JOIN rooms r ON r.id = t.room_id LEFT JOIN users u ON u.id = t.created_by
@@ -107,7 +107,7 @@ GET("/api/dashboard", async (ctx) => {
   const poorRooms = network.filter((n) => n.level === "crit" || n.level === "warn").sort((a, b) => a.score - b.score).slice(0, 5);
   const activeOutages = canViewMonitoring
     ? q<any>(
-        `SELECT o.*, r.name AS room_name FROM outages o LEFT JOIN rooms r ON r.id = o.room_id WHERE o.ended_at IS NULL ORDER BY o.started_at DESC`
+        `SELECT o.*, CASE WHEN trim(coalesce(r.name,'')) GLOB '[0-9]*' AND trim(coalesce(r.name,'')) NOT GLOB '*[^0-9A-Za-z]*' THEN 'R' || trim(r.name) ELSE r.name END AS room_name FROM outages o LEFT JOIN rooms r ON r.id = o.room_id WHERE o.ended_at IS NULL ORDER BY o.started_at DESC`
       ).all()
     : [];
   const lastProbe = canViewMonitoring ? q<any>("SELECT * FROM network_samples WHERE source = 'probe' ORDER BY ts DESC LIMIT 1").get() : null;
@@ -148,7 +148,7 @@ GET("/api/dashboard", async (ctx) => {
   ).get(ctx.user.id, ctx.user.role, ctx.user.id)?.c || 0;
   const overdueRows = q<any>(
     `SELECT l.id, l.code, l.teacher_id, l.due_at, l.overdue_escalation, u.display_name AS teacher_name,
-            r.name AS room_name,
+            CASE WHEN trim(coalesce(r.name,'')) GLOB '[0-9]*' AND trim(coalesce(r.name,'')) NOT GLOB '*[^0-9A-Za-z]*' THEN 'R' || trim(r.name) ELSE r.name END AS room_name,
             (SELECT group_concat(i.name, ', ') FROM loan_items li JOIN items i ON i.id = li.item_id WHERE li.loan_id = l.id) AS item_names
      FROM loans l LEFT JOIN users u ON u.id = l.teacher_id LEFT JOIN rooms r ON r.id = l.room_id
      WHERE l.status = 'overdue' ${isStaff ? "" : "AND l.teacher_id = ?"}
@@ -261,7 +261,7 @@ GET("/api/analytics", async (ctx) => {
 
   const loanRows = q<any>(
     `SELECT l.id, l.created_at, l.starts_at, l.due_at, l.returned_at, l.status, l.teacher_id, l.room_id,
-            t.display_name AS teacher_name, r.name AS room_name
+            t.display_name AS teacher_name, CASE WHEN trim(coalesce(r.name,'')) GLOB '[0-9]*' AND trim(coalesce(r.name,'')) NOT GLOB '*[^0-9A-Za-z]*' THEN 'R' || trim(r.name) ELSE r.name END AS room_name
      FROM loans l LEFT JOIN users t ON t.id = l.teacher_id LEFT JOIN rooms r ON r.id = l.room_id
      WHERE l.created_at BETWEEN ? AND ? AND l.status != 'cancelled'`
   ).all(from, to);
@@ -308,7 +308,7 @@ GET("/api/analytics", async (ctx) => {
 
   const ticketRows = q<any>(
     `SELECT t.id, t.category, t.priority, t.status, t.created_at, t.resolved_at, t.room_id, t.first_response_at,
-            c.name AS category_name, r.name AS room_name, t.due_at
+            c.name AS category_name, CASE WHEN trim(coalesce(r.name,'')) GLOB '[0-9]*' AND trim(coalesce(r.name,'')) NOT GLOB '*[^0-9A-Za-z]*' THEN 'R' || trim(r.name) ELSE r.name END AS room_name, t.due_at
      FROM tickets t LEFT JOIN ticket_categories c ON c.key = t.category LEFT JOIN rooms r ON r.id = t.room_id
      WHERE t.created_at BETWEEN ? AND ?`
   ).all(from, to);
@@ -349,7 +349,7 @@ GET("/api/analytics", async (ctx) => {
   const failedPrints = printRows.filter((p) => p.status === "failed").length;
 
   const samples = q<any>(
-    `SELECT n.*, r.name AS room_name, r.building FROM network_samples n LEFT JOIN rooms r ON r.id = n.room_id
+    `SELECT n.*, CASE WHEN trim(coalesce(r.name,'')) GLOB '[0-9]*' AND trim(coalesce(r.name,'')) NOT GLOB '*[^0-9A-Za-z]*' THEN 'R' || trim(r.name) ELSE r.name END AS room_name, r.building FROM network_samples n LEFT JOIN rooms r ON r.id = n.room_id
      WHERE n.ts BETWEEN ? AND ? AND n.room_id IS NOT NULL`
   ).all(from, to);
   const netByRoom = new Map<string, any>();
@@ -804,9 +804,9 @@ GET("/api/search", async (ctx) => {
   const tasks = canDo(ctx.user, "tasks.view")
     ? q<any>(
         `SELECT t.id, t.title, t.status, t.priority, p.name AS project_name
-         FROM tasks t JOIN task_projects p ON p.id = t.project_id
-         WHERE t.archived = 0 AND p.status != 'archived' AND (lower(t.title) LIKE ? OR lower(coalesce(t.description,'')) LIKE ? OR lower(coalesce(t.tags,'')) LIKE ?)
-           AND (${canDo(ctx.user, "tasks.manage") ? "1=1" : "p.visibility = 'public' OR EXISTS (SELECT 1 FROM task_members m WHERE m.project_id = p.id AND m.user_id = ?)"})
+         FROM tasks t LEFT JOIN task_projects p ON p.id = t.project_id
+         WHERE t.archived = 0 AND (lower(t.title) LIKE ? OR lower(coalesce(t.description,'')) LIKE ? OR lower(coalesce(t.tags,'')) LIKE ?)
+           AND (t.project_id IS NULL OR (p.status != 'archived' AND (${canDo(ctx.user, "tasks.manage") ? "1=1" : "p.visibility = 'public' OR EXISTS (SELECT 1 FROM task_members m WHERE m.project_id = p.id AND m.user_id = ?)"})))
          ORDER BY t.updated_at DESC LIMIT 6`
       ).all(like, like, like, ...(canDo(ctx.user, "tasks.manage") ? [] : [ctx.user.id]))
     : [];
@@ -826,9 +826,9 @@ GET("/api/refs", async (ctx) => {
     rooms: q<any>("SELECT id, name, number, building, floor, requires_adapter, status, plan_x, plan_y FROM rooms WHERE archived = 0 ORDER BY building, name")
       .all()
       .map((room: any) => (canDo(ctx.user, "members.view") ? room : { ...room, plan_x: null, plan_y: null })),
-    storages: q<any>("SELECT * FROM storages ORDER BY building, room, cabinet, shelf").all().map((s: any) => ({
+    storages: q<any>("SELECT * FROM storages ORDER BY building, room, cabinet, shelf, compartment").all().map((s: any) => ({
       ...s,
-      label: [s.building, s.room, s.cabinet, s.shelf].filter(Boolean).join(" · "),
+      label: [s.building, s.room, s.cabinet, s.compartment || s.shelf].filter(Boolean).join(" · "),
     })),
     users: q<any>("SELECT id, display_name, username, role, subject, class_code FROM users WHERE active = 1 ORDER BY display_name").all(),
     item_categories: q<any>("SELECT category, count(*) AS c FROM items WHERE archived = 0 GROUP BY category ORDER BY category").all(),

@@ -51,12 +51,12 @@ GET(
       "SELECT id, inv_no, name, warranty_end FROM items WHERE archived = 0 AND warranty_end IS NOT NULL AND warranty_end != '' AND date(warranty_end) <= date('now', '+60 days') ORDER BY warranty_end ASC LIMIT 20"
     ).all();
     const storageCounts = q<any>(
-      `SELECT s.id, s.building, s.room, s.cabinet, s.shelf,
+      `SELECT s.id, s.building, s.room, s.cabinet, s.shelf, s.compartment,
               count(i.id) AS item_count,
               sum(CASE WHEN i.status = 'available' THEN 1 ELSE 0 END) AS available,
               sum(CASE WHEN i.status != 'available' THEN 1 ELSE 0 END) AS unavailable
        FROM storages s LEFT JOIN items i ON i.storage_id = s.id AND i.archived = 0
-       GROUP BY s.id ORDER BY s.building, s.room, s.cabinet, s.shelf`
+       GROUP BY s.id ORDER BY s.building, s.room, s.cabinet, coalesce(s.compartment, s.shelf)`
     ).all();
     const repairs = q<any>(
       `SELECT r.*, i.name AS item_name, i.inv_no FROM repairs r JOIN items i ON i.id = r.item_id

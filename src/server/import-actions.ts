@@ -1,4 +1,5 @@
 import { hashPassword } from "./auth";
+import { DEFAULT_AVATAR_COLOR } from "../shared/branding.js";
 import { audit, can, nextCode, now, q, tx, uid } from "./db";
 import { bad } from "./http";
 import { log } from "./logger";
@@ -139,7 +140,7 @@ export async function commitImport(input: CommitImportInput): Promise<CommitImpo
             values.subject,
             values.class_code,
             values.card_code,
-            "#5be3a6",
+            DEFAULT_AVATAR_COLOR,
             ts
           );
           ledger.push({ table: "users", itemId: userId });

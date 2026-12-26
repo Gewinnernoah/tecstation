@@ -67,7 +67,7 @@ export function searchItems(params: {
     inv: "i.inv_no ASC",
     status: "i.status ASC, i.name ASC",
     recent: "i.updated_at DESC",
-    storage: "s.building ASC, s.room ASC, s.cabinet ASC, s.shelf ASC",
+    storage: "s.building ASC, s.room ASC, s.cabinet ASC, coalesce(s.compartment, s.shelf) ASC",
   };
   const order = sorts[params.sort || "name"] || sorts.name;
   const limit = Math.min(500, params.limit ?? 100);

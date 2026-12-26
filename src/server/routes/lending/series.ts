@@ -248,7 +248,7 @@ function conflictError(check: SeriesCheck): HttpError {
 
 function seriesDetail(seriesId: string) {
   const series = q<any>(
-    `SELECT s.*, t.display_name AS teacher_name, r.name AS room_name
+    `SELECT s.*, t.display_name AS teacher_name, CASE WHEN trim(coalesce(r.name,'')) GLOB '[0-9]*' AND trim(coalesce(r.name,'')) NOT GLOB '*[^0-9A-Za-z]*' THEN 'R' || trim(r.name) ELSE r.name END AS room_name
      FROM loan_series s
      LEFT JOIN users t ON t.id = s.teacher_id
      LEFT JOIN rooms r ON r.id = s.room_id
@@ -450,6 +450,12 @@ POST(
         throw bad("Lehrkräfte dürfen eigene Serienbuchungen nicht selbst stornieren.", 403, "FORBIDDEN");
       }
     }
+    const body = await ctx.body();
+    const reason = String(body?.reason || "").trim();
+    if (reason.length < 3) {
+      throw bad("Bitte einen Grund für die Stornierung angeben (mindestens 3 Zeichen).", 400, "REASON_REQUIRED");
+    }
+    if (reason.length > 500) throw bad("Der Stornierungsgrund darf höchstens 500 Zeichen lang sein.", 400, "REASON_TOO_LONG");
     const loans = q<any>("SELECT id, status FROM loans WHERE series_id = ?").all(series.id);
     if (loans.some((loan: any) => ["issued", "overdue"].includes(loan.status))) {
       throw bad("Die Serie enthält bereits ausgegebene Geräte. Bitte die Rückgabe an der Theke bearbeiten.", 409, "SERIES_IN_PROGRESS");
@@ -459,11 +465,23 @@ POST(
     const ts = now();
     tx(() => {
       for (const loan of open) {
-        q("UPDATE loans SET status = 'cancelled', updated_at = ? WHERE id = ? AND status IN ('requested','approved')").run(ts, loan.id);
+        q(
+          "UPDATE loans SET status = 'cancelled', cancel_reason = ?, cancelled_by = ?, cancelled_at = ?, updated_at = ? WHERE id = ? AND status IN ('requested','approved')",
+        ).run(reason, ctx.user.id, ts, ts, loan.id);
       }
       q("UPDATE loan_series SET updated_at = ? WHERE id = ?").run(ts, series.id);
     });
-    audit(ctx.user.id, "loan.series_cancelled", "loan_series", series.id, { loans: open.map((loan: any) => loan.id) }, ctx.ip);
+    audit(ctx.user.id, "loan.series_cancelled", "loan_series", series.id, { loans: open.map((loan: any) => loan.id), reason }, ctx.ip);
+    if (series.teacher_id !== ctx.user.id) {
+      notify({
+        userId: series.teacher_id,
+        kind: "loan.series_cancelled",
+        title: "Serienbuchung storniert",
+        body: `Ihre Serienbuchung wurde storniert. Grund: ${reason}`,
+        link: "/loans",
+        level: "warn",
+      });
+    }
     changed("loans");
     return ctx.json({ ok: true, cancelled: open.length, series: seriesDetail(series.id) });
   },

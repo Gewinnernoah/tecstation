@@ -99,7 +99,7 @@ export function dueSoonAndOverdue() {
   const prepMinutes = Number(notifications.reservation_prep_minutes);
   if (prepMinutes > 0) {
     const upcoming = q<any>(
-      `SELECT l.id, l.code, l.starts_at, r.name AS room_name, u.display_name AS teacher_name,
+      `SELECT l.id, l.code, l.starts_at, CASE WHEN trim(coalesce(r.name,'')) GLOB '[0-9]*' AND trim(coalesce(r.name,'')) NOT GLOB '*[^0-9A-Za-z]*' THEN 'R' || trim(r.name) ELSE r.name END AS room_name, u.display_name AS teacher_name,
               (SELECT group_concat(i.name, ', ') FROM loan_items li JOIN items i ON i.id = li.item_id WHERE li.loan_id = l.id) AS item_names
        FROM loans l LEFT JOIN users u ON u.id = l.teacher_id LEFT JOIN rooms r ON r.id = l.room_id
        WHERE l.status = 'approved' AND l.issued_at IS NULL AND l.starts_at > ? AND l.starts_at <= ?
@@ -118,8 +118,9 @@ export function dueSoonAndOverdue() {
   }
 
   const autoCancel = q(
-    `UPDATE loans SET status = 'cancelled', updated_at = ? WHERE status = 'approved' AND issued_at IS NULL AND starts_at + ? < ?`
-  ).run(ts, (Number(lending.auto_cancel_unpicked_minutes) || 90) * 60000, ts);
+    `UPDATE loans SET status = 'cancelled', cancel_reason = ?, cancelled_at = ?, updated_at = ?
+     WHERE status = 'approved' AND issued_at IS NULL AND starts_at + ? < ?`
+  ).run("Automatisch storniert: Abholtermin nicht eingehalten", ts, ts, (Number(lending.auto_cancel_unpicked_minutes) || 90) * 60000, ts);
   if (autoCancel.changes) {
     notify({
       role: "staff",

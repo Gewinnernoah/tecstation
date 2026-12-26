@@ -1,11 +1,12 @@
 import { api } from "../api.js";
 import { page, router } from "../router.js";
 import { avatar, badge, bytes, confirmDialog, esc, fmtDate, fmtDateTime, fmtDur, fmtTime, icon, openModal, parseMarkdown, timeAgo, toast } from "../ui.js";
+import { TASK_STATUSES } from "../../../shared/domain.js";
 import { dateTimeInput, openTaskModal, priorityBadge, projectHref, statusBadge, statusLabel, taskHref } from "./task-shared.js";
 
 function projectDataFor(task, projectTasks) {
   return {
-    project: task.project,
+    project: task.project || null,
     boards: task.boards || [],
     sprints: task.sprints || [],
     members: task.members || [],
@@ -44,7 +45,7 @@ function renderChecklist(task) {
 
 function renderDependencies(task, projectTasks) {
   const existing = new Set((task.dependencies || []).map((dependency) => dependency.id));
-  const options = (projectTasks || []).filter((entry) => entry.id !== task.id && !existing.has(entry.id) && entry.project_id === task.project_id);
+  const options = (projectTasks || []).filter((entry) => entry.id !== task.id && !existing.has(entry.id) && (entry.project_id || null) === (task.project_id || null));
   return `<div class="card task-detail-card">
     <div class="card-head">${icon("lock", 17)}<h3>Abhängigkeiten</h3><span class="grow"></span><span class="faint tiny">${task.dependencies.length} blockierend</span></div>
     <div class="card-body">
@@ -80,13 +81,21 @@ function renderAttachments(task) {
 }
 
 function renderDetail(task, projectTasks, ctx) {
-  const project = task.project;
+  const project = task.project || null;
+  const standalone = !project;
   const columns = (task.columns || []).filter((column) => column.board_id === task.board_id);
   const sprints = (task.sprints || []).filter((sprint) => sprint.status !== "completed");
+  const statusControl = standalone
+    ? (task.can_edit
+        ? `<select class="input input--sm" id="detail-status">${TASK_STATUSES.map((status) => `<option value="${status}" ${status === task.status ? "selected" : ""}>${esc(statusLabel(status))}</option>`).join("")}</select>`
+        : statusBadge(task.status))
+    : (task.can_edit
+        ? `<select class="input input--sm" id="detail-column">${columns.map((column) => `<option value="${esc(column.id)}" ${column.id === task.column_id ? "selected" : ""}>${esc(column.name)}</option>`).join("")}</select>`
+        : statusBadge(task.status));
   return `<div class="page task-detail-page">
     <div class="task-detail-top">
-      <a class="page-back" href="#${projectHref(project.id, "board", { board: task.board_id })}">${icon("arrow-left", 14)} ${esc(project.name)}</a>
-      <span class="task-project-key" style="--project:${esc(project.color)}">${esc(project.key)}</span>
+      <a class="page-back" href="#${project ? projectHref(project.id, "board", { board: task.board_id }) : "/tasks"}">${icon("arrow-left", 14)} ${esc(project ? project.name : "Aufgaben")}</a>
+      ${project ? `<span class="task-project-key" style="--project:${esc(project.color)}">${esc(project.key)}</span>` : `<span class="chip">Ohne Projekt</span>`}
     </div>
     <div class="task-detail-head">
       <div class="task-detail-title">
@@ -117,8 +126,8 @@ function renderDetail(task, projectTasks, ctx) {
         <div class="card task-detail-card">
           <div class="card-head">${icon("settings", 17)}<h3>Details</h3></div>
           <div class="card-body task-side-fields">
-            <div class="field"><label>Status</label>${task.can_edit ? `<select class="input input--sm" id="detail-column">${columns.map((column) => `<option value="${esc(column.id)}" ${column.id === task.column_id ? "selected" : ""}>${esc(column.name)}</option>`).join("")}</select>` : statusBadge(task.status)}</div>
-            <div class="field"><label>Sprint</label>${task.can_edit ? `<select class="input input--sm" id="detail-sprint"><option value="">Backlog</option>${sprints.map((sprint) => `<option value="${esc(sprint.id)}" ${sprint.id === task.sprint_id ? "selected" : ""}>${esc(sprint.name)}</option>`).join("")}</select>` : `<span>${esc(task.sprint_name || "Backlog")}</span>`}</div>
+            <div class="field"><label>Status</label>${statusControl}</div>
+            ${standalone ? "" : `<div class="field"><label>Sprint</label>${task.can_edit ? `<select class="input input--sm" id="detail-sprint"><option value="">Backlog</option>${sprints.map((sprint) => `<option value="${esc(sprint.id)}" ${sprint.id === task.sprint_id ? "selected" : ""}>${esc(sprint.name)}</option>`).join("")}</select>` : `<span>${esc(task.sprint_name || "Backlog")}</span>`}</div>`}
             <div class="task-side-row"><span>Verantwortlich</span><b>${task.assignee_name ? `${avatar(task.assignee_name, task.assignee_color, "avatar--xs", task.assignee_avatar_file)} ${esc(task.assignee_name)}` : "Nicht zugewiesen"}</b></div>
             <div class="task-side-row"><span>Fällig</span><b class="${task.overdue ? "danger-text" : ""}">${task.due_at ? esc(fmtDateTime(task.due_at)) : "—"}</b></div>
             <div class="task-side-row"><span>Start</span><b>${task.start_at ? esc(fmtDateTime(task.start_at)) : "—"}</b></div>
@@ -140,10 +149,10 @@ function renderDetail(task, projectTasks, ctx) {
           </div>
         </div>
 
-        <div class="card task-detail-card">
+        ${standalone ? "" : `<div class="card task-detail-card">
           <div class="card-head">${icon("tag", 17)}<h3>Labels</h3></div>
           <div class="card-body"><div class="task-labels">${task.labels.length ? task.labels.map((label) => `<span class="task-label" style="--label:${esc(label.color)}">${esc(label.name)}</span>`).join("") : `<p class="faint small">Keine Labels.</p>`}</div></div>
-        </div>
+        </div>`}
 
         <div class="card task-detail-card">
           <div class="card-head">${icon("activity", 17)}<h3>Aktivität</h3></div>
@@ -166,7 +175,7 @@ page("/tasks/task/:id", {
     const { task } = await api.get(`/api/tasks/${ctx.params.id}`);
     let projectTasks = [];
     try {
-      const result = await api.get("/api/tasks", { project: task.project_id, limit: 1000 });
+      const result = await api.get("/api/tasks", { project: task.project_id || "none", limit: 1000 });
       projectTasks = result.tasks || [];
     } catch {
       projectTasks = [];
@@ -195,7 +204,7 @@ page("/tasks/task/:id", {
       try {
         await api.del(`/api/tasks/${task.id}`);
         toast("Aufgabe gelöscht");
-        location.hash = `#${projectHref(task.project_id, "board", { board: task.board_id })}`;
+        location.hash = task.project_id ? `#${projectHref(task.project_id, "board", { board: task.board_id })}` : "#/tasks";
       } catch (err) {
         toast(err.message, "error");
       }
@@ -221,6 +230,15 @@ page("/tasks/task/:id", {
         }
       }
     });
+    root.querySelector("#detail-status")?.addEventListener("change", async (event) => {
+      try {
+        await api.patch(`/api/tasks/${task.id}`, { status: event.target.value });
+        toast("Status geändert");
+        refreshDetail();
+      } catch (err) {
+        toast(err.message, "error");
+      }
+    });
     root.querySelector("#detail-sprint")?.addEventListener("change", async (event) => {
       try {
         await api.patch(`/api/tasks/${task.id}`, { sprint_id: event.target.value || null });
@@ -230,7 +248,9 @@ page("/tasks/task/:id", {
         toast(err.message, "error");
       }
     });
-    root.querySelector("#add-child-task")?.addEventListener("click", () => openTaskModal(projectData, null, { parentId: task.id, boardId: task.board_id, columnId: task.column_id, onSaved: () => refreshDetail() }));
+    root.querySelector("#add-child-task")?.addEventListener("click", () => openTaskModal(projectData, null, task.project_id
+      ? { parentId: task.id, boardId: task.board_id, columnId: task.column_id, onSaved: () => refreshDetail() }
+      : { parentId: task.id, simple: true, onSaved: () => refreshDetail() }));
 
     root.querySelector("#check-add-form")?.addEventListener("submit", async (event) => {
       event.preventDefault();

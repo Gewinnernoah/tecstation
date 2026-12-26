@@ -20,7 +20,7 @@
 .vault-reveal-name { font-weight: 650; font-size: 16px; margin: 2px 0 12px; }
 .vault-secret {
   display: block; padding: 14px 16px; border: 1px solid var(--accent-soft); border-radius: 10px;
-  background: #0a100e; color: var(--accent); font-family: var(--mono); font-size: 15px;
+  background: var(--surface-2, #faf7f0); color: var(--accent); font-family: var(--mono); font-size: 15px;
   line-height: 1.55; white-space: pre-wrap; word-break: break-all; user-select: all;
 }
 .vault-secret:focus { outline: 2px solid rgba(var(--accent-rgb), .35); outline-offset: 2px; }

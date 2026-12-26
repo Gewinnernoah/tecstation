@@ -5,7 +5,6 @@ export const NAV = [
     group: "Arbeitsbereich",
     items: [
       { path: "/dashboard", label: "Übersicht", icon: "grid" },
-      { path: "/my-day", label: "Mein Tag", icon: "sun", hideRoles: ["teacher"] },
       { path: "/loans", label: "Meine Ausleihen", icon: "clock", perm: "lending.request", badge: "overdue" },
       { path: "/calendar", label: "Kalender", icon: "calendar", perm: "inventory.view" },
       { path: "/tasks", label: "Aufgaben", icon: "list", perm: "tasks.view", badge: "my_tasks" }

@@ -1,6 +1,6 @@
 import { api } from "../api.js";
 import { badge, comboboxHtml, esc, fmtDate, fmtDateTime, icon, initSignaturePad, ITEM_CONDITION, itemStatusBadge, LOAN_STATUS, loanStatusBadge, openModal, printDocument, REPAIR_SEVERITY, REPAIR_STATUS, toast, withBusy } from "../ui.js";
-import { LABEL_TEMPLATES } from "../../../shared/domain.js";
+import { LABEL_TEMPLATES, roomDisplayLabel, roomNumberLabel, roomText } from "../../../shared/domain.js";
 
 function imageFileToDataUrl(file, maxDim = 1600) {
   return new Promise((resolve, reject) => {
@@ -237,6 +237,8 @@ async function openIssueLoan(loanId, ctx, onDone, options = {}) {
   const loan = detail.loan;
   const signatureRequired = detail.signature_required?.issue !== false;
   const canOverride = ctx.has("lending.override_break");
+  const effectiveDue = loan.due_at > Date.now() ? loan.due_at : detail.auto_due_at || loan.due_at;
+  const initialDueInput = new Date(effectiveDue - new Date(effectiveDue).getTimezoneOffset() * 60000).toISOString().slice(0, 16);
   const conditionOptions = (selected = "good") => [["new", "Neu — wie neu"], ["good", "Gut — normale Nutzungsspuren"], ["used", "Verwendet — sichtbare Spuren"], ["worn", "Abgenutzt — optische Schäden"]].map(([value, label]) => `<option value="${value}" ${selected === value ? "selected" : ""}>${label}</option>`).join("");
   const items = (loan.items || []).map((item) => `<tr><td><div class="cell-main">${esc(item.name)}</div><div class="cell-sub mono">${esc(item.inv_no)}</div></td>
       <td>${esc(item.category)}</td><td class="cell-sub">${esc(item.storage_label || "—")}</td>
@@ -251,7 +253,7 @@ async function openIssueLoan(loanId, ctx, onDone, options = {}) {
     size: "wide",
     body: `<div class="row between mb-2">
         <div><div style="font-weight:650;font-size:16px">${esc(loan.teacher_name || "Lehrkraft")}</div>
-        <div class="faint small">${esc(detail.room_name || loan.room_name || "Ohne Raum")} · Rückgabe bis <b>${esc(fmtDateTime(loan.due_at))}</b></div></div>
+        <div class="faint small">${esc(detail.room_name || loan.room_name || "Ohne Raum")} · Rückgabe bis <b>${esc(fmtDateTime(effectiveDue))}</b></div></div>
         ${badge(loan.status === "requested" ? "Freigabe offen" : "Genehmigt", loan.status === "requested" ? "warn" : "info")}
       </div>
       ${breakWarningHtml(detail.schedule, canOverride)}
@@ -259,11 +261,13 @@ async function openIssueLoan(loanId, ctx, onDone, options = {}) {
       <div class="table-wrap mt-2" style="border:1px solid var(--border);border-radius:10px">
         <table class="table table-compact"><thead><tr><th>Gerät</th><th>Kategorie</th><th>Lagerort</th><th>Zustand bei Übergabe</th><th>Foto (optional)</th></tr></thead><tbody>${items}</tbody></table>
       </div>
-      <div class="form-grid form-grid--2 mt-3">
-        <div class="field span-2"><label>Rückgabezeitpunkt</label>
-          <input class="input" type="datetime-local" id="issue-due" value="${new Date(loan.due_at - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16)}" /></div>
-      </div>
+      <div class="note note--info mt-3">${icon("clock", 15)}<div><b>Rückgabezeitpunkt:</b> ${esc(fmtDateTime(effectiveDue))}<br><span class="faint tiny">Automatisch: Ende der nächsten großen Pause, sonst am darauffolgenden Tag. Reservierungen behalten ihren Zeitraum.</span></div></div>
+      <details class="mt-2"><summary class="small muted" style="cursor:pointer">Anderen Rückgabezeitpunkt festlegen</summary>
+        <div class="field mt-1"><label for="issue-due">Rückgabe bis</label>
+          <input class="input" type="datetime-local" id="issue-due" value="${initialDueInput}" /></div>
+      </details>
       <div class="hint mt-1">Prüfen Sie Zustand und Zubehör bei jedem Gerät. Fotos sind optional, werden aber bei Schäden empfohlen.</div>
+      <div id="issue-error" class="mt-2" role="alert"></div>
       ${signatureRequired ? `<div class="mt-2">${signatureBlockHtml({ requiredLabel: "Unterschrift der Lehrkraft für den Beleg" })}</div>` : ""}
       <div class="hint mt-1">Alle aufgeführten Geräte sind in der Übergabe enthalten. Die ausgebende Person wird automatisch protokolliert.</div>`,
     footer: `<button class="btn" data-close>Abbrechen</button>${options.printReceipt ? `<button class="btn btn--soft" id="issue-print">${icon("printer", 16)} Beleg drucken</button>` : ""}<button class="btn btn--primary" id="issue-confirm">${icon("check", 16)} Übergabe bestätigen</button>`,
@@ -286,7 +290,10 @@ async function openIssueLoan(loanId, ctx, onDone, options = {}) {
           toast("Eine Übergabe außerhalb der Pausenzeit ist für Ihr Konto nicht erlaubt.", "error");
           return;
         }
-        const dueInput = modal.querySelector("#issue-due").value;
+        const dueInput = modal.querySelector("#issue-due")?.value || "";
+        const dueChanged = Boolean(dueInput) && dueInput !== initialDueInput;
+        const errorBox = modal.querySelector("#issue-error");
+        if (errorBox) errorBox.innerHTML = "";
         await withBusy(event.currentTarget, async () => {
           try {
             const issuedItems = [];
@@ -303,7 +310,7 @@ async function openIssueLoan(loanId, ctx, onDone, options = {}) {
               condition_out: overall,
               items: issuedItems,
               override_reason: reason,
-              due_at: dueInput ? new Date(dueInput).getTime() : undefined
+              ...(dueChanged ? { due_at: new Date(dueInput).getTime() } : {})
             });
             if (options.reopenDetails)
               toastLoanDetails(`${loan.code} ausgegeben`, loan.id);
@@ -313,6 +320,9 @@ async function openIssueLoan(loanId, ctx, onDone, options = {}) {
             onDone?.(result?.loan || loan);
             ctx.refresh();
           } catch (err) {
+            const hintText = err?.details?.hint && !String(err.message || "").includes(String(err.details.hint)) ? String(err.details.hint) : "";
+            const hint = hintText ? `<div class="tiny mt-1">${esc(hintText)}</div>` : "";
+            if (errorBox) errorBox.innerHTML = `<div class="note note--danger">${icon("alert", 15)}<div>${esc(err.message)}${hint}</div></div>`;
             toast(err.message, "error");
           }
         });
@@ -632,13 +642,87 @@ async function printRepairIntake(repairId) {
     <p class="muted">Das Gerät bleibt aus dem Ausleihbestand, bis die Reparatur abgeschlossen und vom Team freigegeben ist.</p>
     <div class="sig-row"><div class="sig">Abgegeben (Datum, Unterschrift)</div><div class="sig">Zurück in den Bestand (Datum, Unterschrift)</div></div>`, { schoolName: data.school?.name || "" });
 }
-function scanPane({ id = "scan-input", title = "Gerät scannen", hint = "Barcode, NFC-Tag oder Inventarnummer" } = {}) {
+function scanPane({ id = "scan-input", title = "Gerät scannen", hint = "Barcode, NFC-Tag, Inventarnummer oder Gerätename" } = {}) {
   return `<div class="scanner">
     <div class="row between"><div><div style="font-weight:650">${esc(title)}</div><div class="faint tiny">${esc(hint)}</div></div>
     <button class="btn btn--sm btn--soft" id="${id}-nfc">${icon("wifi", 14)} NFC nutzen</button></div>
-    <input class="input scan-input" id="${id}" placeholder="Code scannen oder eingeben…" autocomplete="off" />
-    <div class="scanner-hint"><span>Enter zum Suchen</span><span>Funktioniert mit Handscannern</span><span>QR-Format TEC:INV-…</span></div>
+    <input class="input scan-input" id="${id}" placeholder="Code scannen oder Gerätenamen eingeben…" autocomplete="off" />
+    <div class="scanner-hint"><span>Enter zum Suchen</span><span>Funktioniert mit Handscannern</span><span>Name eintippen zeigt passende Geräte</span></div>
   </div>`;
+}
+function scanSuggestionHtml(matches) {
+  if (!Array.isArray(matches) || !matches.length) return "";
+  return `<div class="faint tiny mb-1">Passende Geräte – bitte auswählen</div>
+    <div class="list" style="border:1px solid var(--border);border-radius:10px;overflow:hidden">${matches
+      .map(
+        (item) => `<button type="button" class="list-item list-item--link" data-scan-match="${esc(item.inv_no || item.id || "")}" style="width:100%;text-align:left;background:transparent;border:0;cursor:pointer">
+          <div class="list-main"><div class="list-title">${esc(item.name)}</div><div class="list-sub mono">${esc(item.inv_no || "")} · ${esc(item.category || "")}${item.storage_label ? ` · ${esc(item.storage_label)}` : ""}</div></div>
+          ${item.status ? itemStatusBadge(item.status) : icon("chevron-right", 14)}
+        </button>`,
+      )
+      .join("")}</div>`;
+}
+/**
+ * Show matching devices below a scan input while typing a name. `fetcher` can
+ * return the matches; the default asks the lending lookup endpoint.
+ */
+function bindScanNameSearch(input, { container, onPick, fetcher, delay = 250, minLength = 2 } = {}) {
+  if (!input || !container) return () => {};
+  let timer = null;
+  let token = 0;
+  const clear = () => {
+    container.innerHTML = "";
+  };
+  const load = async (query) => {
+    if (fetcher) return (await fetcher(query)) || [];
+    const result = await api.get("/api/lending/scan", { code: query });
+    return result.matches || [];
+  };
+  const run = async () => {
+    const query = String(input.value || "").trim();
+    const current = ++token;
+    if (query.length < minLength) {
+      clear();
+      return;
+    }
+    try {
+      const matches = await load(query);
+      if (current !== token) return;
+      if (!matches.length) {
+        clear();
+        return;
+      }
+      container.innerHTML = scanSuggestionHtml(matches);
+      container.querySelectorAll("[data-scan-match]").forEach((button) => {
+        button.addEventListener("mousedown", (event) => event.preventDefault());
+        button.addEventListener("click", () => {
+          const value = button.getAttribute("data-scan-match") || "";
+          clear();
+          input.value = value;
+          input.focus();
+          onPick?.(value);
+        });
+      });
+    } catch {
+      if (current === token) clear();
+    }
+  };
+  const onInput = () => {
+    clearTimeout(timer);
+    timer = setTimeout(run, delay);
+  };
+  const onKeydown = (event) => {
+    if (event.key === "Escape") clear();
+  };
+  input.addEventListener("input", onInput);
+  input.addEventListener("keydown", onKeydown);
+  return () => {
+    clearTimeout(timer);
+    token += 1;
+    input.removeEventListener("input", onInput);
+    input.removeEventListener("keydown", onKeydown);
+    clear();
+  };
 }
 function bindScanner(input, handler) {
   if (!input)
@@ -674,9 +758,9 @@ function storageHighlight(storage) {
     return "";
   const parts = [
     ["Gebäude", storage.building],
-    ["Raum", storage.room],
+    ["Raum", roomText(storage.room)],
     ["Schrank", storage.cabinet],
-    ["Fach", storage.shelf]
+    ["Fach", storage.compartment || storage.shelf]
   ].filter(([, value]) => value);
   return `<div class="card card--accent"><div class="card-body">
     <div class="row between"><div class="section-title" style="margin:0">${icon("map", 13)} Genaue Lagerposition</div>${badge(storage.cabinet || storage.code || "Schrank", "ok")}</div>
@@ -688,16 +772,16 @@ function teacherOptions(users, selectedId) {
   return users.filter((u) => ["teacher", "staff", "student"].includes(u.role)).map((u) => `<option value="${esc(u.id)}" ${u.id === selectedId ? "selected" : ""}>${esc(u.display_name)}${u.class_code ? ` · ${esc(u.class_code)}` : u.subject ? ` · ${esc(u.subject)}` : ""}</option>`).join("");
 }
 function roomOptions(rooms, selectedId) {
-  return rooms.map((r) => `<option value="${esc(r.id)}" ${r.id === selectedId ? "selected" : ""}>${esc(r.name)}${r.building ? ` · ${esc(r.building)}` : ""}</option>`).join("");
+  return rooms.map((r) => `<option value="${esc(r.id)}" ${r.id === selectedId ? "selected" : ""}>${esc(roomDisplayLabel(r))}${r.building ? ` · ${esc(r.building)}` : ""}</option>`).join("");
 }
 function roomComboboxOptions(rooms = []) {
   return (Array.isArray(rooms) ? rooms : [])
     .filter((room) => room && room.id)
     .map((room) => ({
       id: String(room.id),
-      label: String(room.name || room.id),
-      sub: [room.number, room.building, room.floor].filter(Boolean).join(" · "),
-      keywords: [room.name, room.number, room.building, room.floor].filter(Boolean).join(" ")
+      label: roomDisplayLabel(room) || String(room.id),
+      sub: [roomNumberLabel(room.number), room.building, room.floor].filter(Boolean).join(" · "),
+      keywords: [...new Set([room.name, roomDisplayLabel(room), room.number, roomNumberLabel(room.number), room.building, room.floor].filter(Boolean))].join(" ")
     }));
 }
 function roomComboboxHtml({ id = "room_id", name = "", value = "", rooms = [], allowEmpty = true, placeholder = "Raum suchen – Name, Nummer oder Gebäude eintippen …", emptyHint = "Bitte Raumnamen, Nummer oder Gebäude eingeben, um passende Räume zu sehen." } = {}) {
@@ -716,4 +800,4 @@ function conditionBadge(condition) {
   return badge(label, kind);
 }
 
-export { CODE39, bindScanner, breakWarningHtml, code39Svg, conditionBadge, dueTone, imageFileToDataUrl, loanDetailsHtml, openDamageReport, openIssueLoan, openLoanDetails, openReturnLoan, openSignaturePad, pageHeader, photoFieldHtml, printLabels, printLoanReceipt, printRepairIntake, printStorageLabels, qrImg, roomComboboxHtml, roomComboboxOptions, roomOptions, scanPane, scanResultCard, signatureBlockHtml, storageHighlight, teacherOptions, toastLoanDetails };
+export { CODE39, bindScanNameSearch, bindScanner, breakWarningHtml, code39Svg, conditionBadge, dueTone, imageFileToDataUrl, loanDetailsHtml, openDamageReport, openIssueLoan, openLoanDetails, openReturnLoan, openSignaturePad, pageHeader, photoFieldHtml, printLabels, printLoanReceipt, printRepairIntake, printStorageLabels, qrImg, roomComboboxHtml, roomComboboxOptions, roomOptions, scanPane, scanResultCard, scanSuggestionHtml, signatureBlockHtml, storageHighlight, teacherOptions, toastLoanDetails };

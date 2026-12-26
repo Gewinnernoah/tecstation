@@ -19,6 +19,7 @@
 !/src/
 !/tests/
 !/tools/
+!/v2/
 
 # Dependencies, build output and local runtime data
 node_modules/

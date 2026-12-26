@@ -12,35 +12,44 @@ export function filtersHtml(data, ctx, query) {
   const selectedStatus = query.get("status") || "";
   const categories = data.summary?.categories || [];
   const buildings = [...new Set((data.storages?.storages || []).map((s) => s.building))].filter(Boolean);
+  const activeQ = (query.get("q") || "").trim();
+  const activeCategory = query.get("category") || "";
+  const activeBuilding = query.get("building") || "";
+  const activeCharge = query.get("charge") === "1";
+  const activeSort = query.get("sort") && query.get("sort") !== "name" ? query.get("sort") : "";
+  const activeCount = [activeQ, activeCategory, activeBuilding, selectedStatus, activeCharge ? "1" : ""].filter(Boolean).length;
+  const hasAnyFilter = activeCount > 0 || Boolean(activeSort);
   return `<div class="toolbar">
     <form class="filters" id="device-filters" style="flex:1">
-      <div class="input-icon" style="min-width:220px;flex:1">
+      <div class="input-icon ${activeQ ? "filter-active" : ""}" style="min-width:220px;flex:1">
         ${icon("search", 16)}
         <input class="input" name="q" value="${esc(query.get("q") || "")}" placeholder="Name, Inventarnummer, Seriennummer, NFC suchen…" />
       </div>
-      <select class="select" name="category" style="width:auto">
+      <select class="select ${activeCategory ? "filter-active" : ""}" name="category" style="width:auto" aria-label="Kategorie filtern">
         <option value="">Alle Kategorien</option>
         ${categories.map((c) => `<option value="${esc(c.category)}" ${query.get("category") === c.category ? "selected" : ""}>${esc(c.category)} (${c.c})</option>`).join("")}
       </select>
-      <select class="select" name="building" style="width:auto">
+      <select class="select ${activeBuilding ? "filter-active" : ""}" name="building" style="width:auto" aria-label="Gebäude filtern">
         <option value="">Alle Gebäude</option>
         ${buildings.map((b) => `<option value="${esc(b)}" ${query.get("building") === b ? "selected" : ""}>${esc(b)}</option>`).join("")}
       </select>
-      <select class="select" name="sort" style="width:auto">
+      <select class="select ${activeSort ? "filter-active" : ""}" name="sort" style="width:auto" aria-label="Sortierung">
         ${[["name", "Name"], ["recent", "Zuletzt geändert"], ["status", "Status"], ["storage", "Lagerort"], ["inv", "Inventarnr."], ["category", "Kategorie"]].map(([value, label]) => `<option value="${value}" ${query.get("sort") === value ? "selected" : ""}>${label}</option>`).join("")}
       </select>
       <select class="select" name="limit" style="width:auto" aria-label="Einträge pro Seite">
         ${[[30, "30 pro Seite"], [60, "60 pro Seite"], [120, "120 pro Seite"]].map(([value, label]) => `<option value="${value}" ${Number(query.get("limit") || 60) === value ? "selected" : ""}>${label}</option>`).join("")}
       </select>
       <button class="btn btn--sm btn--soft" type="submit">${icon("filter", 14)} Anwenden</button>
+      ${hasAnyFilter ? `<a class="chip chip--button" id="filter-reset" href="#/inventory?tab=devices" title="Alle Filter zurücksetzen">${icon("x", 13)} Filter zurücksetzen</a>` : ""}
     </form>
   </div>
   <div class="toolbar" style="padding-top:8px;padding-bottom:10px">
-    <a class="chip chip--button ${!selectedStatus ? "chip--active" : ""}" href="#/inventory?tab=devices">Alle <b>${data.items?.total ?? 0}</b></a>
-    ${["available", "borrowed", "maintenance", "defective", "internal"].filter((s) => statusCounts[s]).map((status) => `<a class="chip chip--button ${selectedStatus === status ? "chip--active" : ""}" href="#/inventory?tab=devices&status=${status}">
+    <a class="chip chip--button ${!selectedStatus ? "chip--active" : ""}" href="#/inventory?tab=devices" ${!selectedStatus ? 'aria-current="true"' : ""}>Alle <b>${data.items?.total ?? 0}</b></a>
+    ${["available", "borrowed", "maintenance", "defective", "internal"].filter((s) => statusCounts[s]).map((status) => `<a class="chip chip--button ${selectedStatus === status ? "chip--active" : ""}" href="#/inventory?tab=devices&status=${status}" ${selectedStatus === status ? 'aria-current="true"' : ""}>
           ${esc(ITEM_STATUS[status]?.[0] || status)} <b>${statusCounts[status]}</b></a>`).join("")}
     <span class="grow"></span>
-    <a class="chip chip--button ${query.get("charge") === "1" ? "chip--active" : ""}" href="#/inventory?tab=devices&charge=1">${icon("zap", 13)} Laden fällig${data.summary?.needs_charging?.length ? ` (${data.summary.needs_charging.length})` : ""}</a>
+    ${hasAnyFilter ? `<span class="chip chip--active filter-active" id="filter-active-count">${icon("filter", 13)} ${activeCount || 1} Filter aktiv</span>` : ""}
+    <a class="chip chip--button ${activeCharge ? "chip--active" : ""}" href="#/inventory?tab=devices&charge=1" ${activeCharge ? 'aria-current="true"' : ""}>${icon("zap", 13)} Laden fällig${data.summary?.needs_charging?.length ? ` (${data.summary.needs_charging.length})` : ""}</a>
     ${ctx.has("export.data") ? `<a class="chip chip--button" href="/api/inventory/export">${icon("download", 13)} CSV</a>` : ""}
   </div>`;
 }
@@ -160,27 +169,103 @@ export function openNewDevice(ctx, storages) {
 
 function openScanModal() {
   openModal({
-    title: "Gerät scannen",
+    title: "Gerät scannen oder suchen",
     size: "narrow",
-    body: `<div class="scanner"><input class="input scan-input" id="inv-scan" placeholder="Code scannen oder eingeben…" autocomplete="off" />
-      <div class="scanner-hint"><span>Barcode, NFC-UID oder Inventarnummer</span></div></div>`,
+    body: `<div class="scanner"><input class="input scan-input" id="inv-scan" placeholder="Name, Inventarnummer, Barcode oder NFC eingeben…" autocomplete="off" />
+      <div class="scanner-hint"><span>Name eintippen oder Code scannen – passende Geräte erscheinen zur Auswahl</span><span id="inv-scan-feedback" class="ok-text"></span></div>
+      <div id="inv-scan-suggestions" class="mt-2"></div></div>`,
     footer: `<button class="btn" data-close>Abbrechen</button>`,
     onMount: (modal, close) => {
       const input = modal.querySelector("#inv-scan");
+      const box = modal.querySelector("#inv-scan-suggestions");
+      const inline = modal.querySelector("#inv-scan-feedback");
+      let matches = [];
+      let requestSeq = 0;
+      let timer = null;
+      const setInline = (text, tone = "ok-text") => {
+        if (!inline) return;
+        inline.textContent = text;
+        inline.className = tone;
+      };
+      const openItem = (id) => {
+        close();
+        location.hash = `#/inventory/${id}`;
+      };
+      const renderMatches = () => {
+        if (!box) return;
+        if (!matches.length) {
+          box.innerHTML = "";
+          return;
+        }
+        box.innerHTML = `<div class="faint tiny mb-1">Passende Geräte – bitte auswählen</div>
+          <div class="list" style="border:1px solid var(--border);border-radius:10px;overflow:hidden">${matches.map((item) => `<button type="button" class="list-item list-item--link" data-pick-item="${esc(item.id)}" style="width:100%;text-align:left;background:transparent;border:0;cursor:pointer">
+            <div class="list-main"><div class="list-title">${esc(item.name)}</div><div class="list-sub mono">${esc(item.inv_no)} · ${esc(item.category)}${item.storage_label ? ` · ${esc(item.storage_label)}` : ""}</div></div>${icon("chevron-right", 14)}
+          </button>`).join("")}</div>`;
+        box.querySelectorAll("[data-pick-item]").forEach((button) => button.addEventListener("click", () => openItem(button.getAttribute("data-pick-item"))));
+      };
+      const search = async (raw) => {
+        const term = String(raw || "").trim();
+        const seq = ++requestSeq;
+        if (term.length < 2) {
+          matches = [];
+          renderMatches();
+          return [];
+        }
+        try {
+          const data = await api.get("/api/inventory/items", { q: term, limit: 8, sort: "name" });
+          if (seq !== requestSeq) return matches;
+          matches = data.items || [];
+          renderMatches();
+          return matches;
+        } catch {
+          if (seq === requestSeq) {
+            matches = [];
+            renderMatches();
+          }
+          return [];
+        }
+      };
       input.focus();
+      input.addEventListener("input", () => {
+        clearTimeout(timer);
+        setInline("");
+        timer = setTimeout(() => {
+          void search(input.value).then((found) => {
+            if (input.value.trim().length >= 2 && !found.length) setInline("Keine Treffer", "warn-text");
+            else if (found.length) setInline(`${found.length} Treffer`, "ok-text");
+          });
+        }, 220);
+      });
       input.addEventListener("keydown", async (event) => {
         if (event.key !== "Enter")
           return;
+        event.preventDefault();
+        clearTimeout(timer);
+        const term = input.value.trim();
+        if (!term) return;
         try {
-          const result = await api.get("/api/inventory/lookup", { code: input.value.trim() });
+          const result = await api.get("/api/inventory/lookup", { code: term });
           scanFeedback(true, `${result.item.name} · ${result.item.inv_no}`);
-          close();
-          location.hash = `#/inventory/${result.item.id}`;
-        } catch (err) {
-          scanFeedback(false, "Kein Gerät gefunden");
-          toast(err.message, "error");
-          input.select();
+          openItem(result.item.id);
+          return;
+        } catch {
+          /* no exact code match: search by name */
         }
+        const found = await search(term);
+        if (!found.length) {
+          scanFeedback(false, "Kein Gerät gefunden");
+          setInline("Kein Gerät gefunden", "danger-text");
+          toast(`Kein Gerät zu „${term}“ gefunden.`, "error");
+          input.select();
+          return;
+        }
+        if (found.length === 1) {
+          scanFeedback(true, `${found[0].name} · ${found[0].inv_no}`);
+          openItem(found[0].id);
+          return;
+        }
+        setInline(`${found.length} Treffer – bitte Gerät auswählen`, "warn-text");
+        box?.querySelector("[data-pick-item]")?.focus();
       });
     }
   });
@@ -201,7 +286,7 @@ function openBulkActionModal(ids, ctx, kits = []) {
     body: `<p class="muted small">Nur gesetzte Felder werden geändert. Die letzte Aktion lässt sich über den Hinweis rückgängig machen.</p>
       <div class="form-grid mt-2">
         <div class="field span-all"><label for="bulk-status">Status</label><select class="select" id="bulk-status"><option value="">Unverändert</option>${["available", "internal", "maintenance", "defective"].map((value) => `<option value="${value}">${esc(ITEM_STATUS[value]?.[0] || value)}</option>`).join("")}</select></div>
-        <div class="field span-all"><label for="bulk-storage">Lagerort</label><select class="select" id="bulk-storage"><option value="">Unverändert</option><option value="__none__">Nicht zugewiesen</option>${storages.map((storage) => `<option value="${esc(storage.id)}">${esc(storage.label || [storage.building, storage.room, storage.cabinet, storage.shelf].filter(Boolean).join(" · "))}</option>`).join("")}</select></div>
+        <div class="field span-all"><label for="bulk-storage">Lagerort</label><select class="select" id="bulk-storage"><option value="">Unverändert</option><option value="__none__">Nicht zugewiesen</option>${storages.map((storage) => `<option value="${esc(storage.id)}">${esc(storage.label || [storage.building, storage.room, storage.cabinet, storage.compartment || storage.shelf].filter(Boolean).join(" · "))}</option>`).join("")}</select></div>
         <div class="field span-all"><label for="bulk-category">Kategorie <span class="faint tiny">(optional)</span></label><input class="input" id="bulk-category" placeholder="Unverändert lassen oder neue Kategorie" /></div>
         <div class="field span-all"><label for="bulk-kit">Set / Kit</label><select class="select" id="bulk-kit"><option value="">Unverändert</option><option value="__none__">Aus allen Sets entfernen</option>${kits.map((kit) => `<option value="${esc(kit.id)}">${esc(kit.name)}</option>`).join("")}</select></div>
         <div class="field span-all"><label for="bulk-archived">Archiv</label><select class="select" id="bulk-archived"><option value="">Unverändert</option><option value="1">Archivieren</option><option value="0">Wiederherstellen</option></select></div>

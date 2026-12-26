@@ -73,7 +73,11 @@ page("/account", {
     const requiredUntil = data.twoFactor.required_until;
     const requirementExpired = required && requiredUntil && requiredUntil <= Date.now();
     return `<div class="page">
-      ${pageHeader({ title: "Konto & Sicherheit", sub: canPasskey ? "Passwort, Zwei-Faktor-Authentifizierung, Fingerabdruck, Sitzungen und automatische Abmeldung." : "Passwort, Zwei-Faktor-Authentifizierung, Sitzungen und automatische Abmeldung." })}
+      ${pageHeader({
+        title: "Konto & Sicherheit",
+        sub: canPasskey ? "Passwort, Zwei-Faktor-Authentifizierung, Fingerabdruck, Sitzungen und automatische Abmeldung." : "Passwort, Zwei-Faktor-Authentifizierung, Sitzungen und automatische Abmeldung.",
+        actions: `<button class="btn btn--soft" type="button" id="account-logout">${icon("logout", 15)} Abmelden</button>`,
+      })}
       <div class="widgets">
         <div class="card w-4"><div class="card-body">
           <div class="row" style="gap:14px"><button type="button" class="avatar-edit-btn" id="account-avatar-edit" title="Profilbild ändern" aria-label="Profilbild ändern">${avatar(user.display_name, user.avatar_color, "avatar--lg", user.avatar_url || user.avatar_file)}</button>
@@ -142,6 +146,7 @@ page("/account", {
   mount(root, data, ctx) {
     const user = data.me.user;
     wirePasswordToggles(root);
+    root.querySelector("#account-logout")?.addEventListener("click", () => { void ctx.logout(); });
     root.querySelector("#account-avatar-edit")?.addEventListener("click", () => ctx.openAvatarEditor?.());
     root.querySelector("#setup-2fa")?.addEventListener("click", () => openTwoFactorSetup(ctx));
     root.querySelector("#disable-2fa")?.addEventListener("click", () => openTwoFactorDisable(ctx));

@@ -1,6 +1,7 @@
 import { api } from "./api.js";
 import { confirmDialog, esc, fmtTime, timeAgo, toast } from "./ui.js";
 import { planFloorKey } from "./room-plan.js";
+import { roomDisplayLabel } from "../../shared/domain.js";
 import { DEFAULT_METRIC_THRESHOLDS, PLAN_METRICS, formatMetric, metricLegend, metricLevel, normalizeMetric } from "./plan-metrics.js";
 import { groupByFloor, inPlanBuilding, isStale, matchesByFloor, planBuilding, roomPlanLabel } from "./plan-model.js";
 
@@ -63,7 +64,7 @@ function markerLastTs(room, cells) {
 function markerAria(room, metric, cells) {
   const value = markerValue(room, metric, cells);
   const stale = isStale(markerLastTs(room, cells));
-  const parts = [room.name, [room.building, room.floor].filter(Boolean).join(" ")];
+  const parts = [roomDisplayLabel(room), [room.building, room.floor].filter(Boolean).join(" ")];
   parts.push(value == null ? "keine Messwerte" : `${PLAN_METRICS[metric].label} ${formatMetric(metric, value)}`);
   if (stale)
     parts.push("Messwerte veraltet");
@@ -269,7 +270,7 @@ export function mountPlan(root, data, ctx) {
     const lastTs = markerLastTs(room, state.cells);
     const stale = isStale(lastTs);
     const quality = room.network?.sample ? `${room.network.score}/100` : "—";
-    tooltip.innerHTML = `<div class="plan-tooltip-title">${esc(room.name)}</div>
+    tooltip.innerHTML = `<div class="plan-tooltip-title">${esc(roomDisplayLabel(room))}</div>
       <div class="faint tiny">${esc([room.building, room.floor].filter(Boolean).join(" · ") || "—")}</div>
       <div class="plan-tooltip-row"><span>${esc(PLAN_METRICS[state.metric].label)}</span><b>${esc(formatMetric(state.metric, value))}</b></div>
       <div class="plan-tooltip-row"><span>Qualität</span><b>${esc(quality)}</b></div>
@@ -354,7 +355,7 @@ export function mountPlan(root, data, ctx) {
       return;
     const unplaced = floor.filter((room) => room.plan_x == null || room.plan_y == null);
     unplacedEl.innerHTML = unplaced.length
-      ? `<span class="faint tiny">Ohne Position (${unplaced.length}):</span><div class="tags">${unplaced.map((room) => `<button class="chip chip--button" data-place-room="${esc(room.id)}">${esc(room.name)}</button>`).join("")}</div>`
+      ? `<span class="faint tiny">Ohne Position (${unplaced.length}):</span><div class="tags">${unplaced.map((room) => `<button class="chip chip--button" data-place-room="${esc(room.id)}">${esc(roomDisplayLabel(room))}</button>`).join("")}</div>`
       : `<div class="note note--ok">Alle Räume dieser Etage haben eine Position.</div>`;
     unplacedEl.querySelectorAll("[data-place-room]").forEach((button) => {
       button.classList.toggle("chip--accent", button.dataset.placeRoom === state.placing);
@@ -369,7 +370,7 @@ export function mountPlan(root, data, ctx) {
     renderUnplaced();
     const room = roomById.get(roomId);
     if (room)
-      toast(`${room.name}: auf die Position im Plan klicken`);
+      toast(`${roomDisplayLabel(room)}: auf die Position im Plan klicken`);
   }
 
   function setEdit(on) {

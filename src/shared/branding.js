@@ -6,10 +6,14 @@
 export const LOGO_PATH_RE = /^uploads\/branding\/[a-z0-9-]+\.(png|jpe?g|webp)$/i;
 
 export const DEFAULT_BRANDING = Object.freeze({
-  accent: "#5be3a6",
-  accent_soft: "#1f3d33",
+  accent: "#1f5c43",
+  accent_soft: "#cfe4d7",
   wall_title: "TEC-Raum",
 });
+
+/** Soft avatar colours of the light V2 palette (dark ink text stays legible). */
+export const AVATAR_COLORS = Object.freeze(["#cfe4d7", "#d7e3ee", "#f0dfbe", "#e2d8ef", "#f3d3ca", "#d5e9e5", "#e6e0d0", "#d9e4cf"]);
+export const DEFAULT_AVATAR_COLOR = AVATAR_COLORS[0];
 
 export function logoPath(value) {
   const text = String(value || "");
@@ -98,11 +102,24 @@ export function accentInk(hex) {
   return contrast(luminance(dark), accentLum) >= contrast(1, accentLum) ? dark : "#ffffff";
 }
 
+/** Normalize stored branding colours for the light V2 theme. */
+export function normalizeBrandingColors(branding) {
+  let accent = normalizeHexColor(branding?.accent, DEFAULT_BRANDING.accent);
+  let soft = normalizeHexColor(branding?.accent_soft, DEFAULT_BRANDING.accent_soft);
+  // The dark UI shipped a mint accent with a dark green soft tone. Stored
+  // settings with those legacy defaults move to the V2 forest green.
+  if (accent === "#5be3a6") accent = DEFAULT_BRANDING.accent;
+  if (soft === "#1f3d33") soft = DEFAULT_BRANDING.accent_soft;
+  // Soft tones from the dark UI were dark tints; the light V2 surfaces need a
+  // light tint of the same hue for borders and highlights.
+  if (luminance(soft) < 0.22) soft = mixHex(soft, "#fffdf9", 0.8);
+  return { accent, soft };
+}
+
 /** Apply branding colours to the document root before rendering UI. */
 export function applyBranding(branding) {
   if (typeof document === "undefined") return;
-  const accent = normalizeHexColor(branding?.accent, DEFAULT_BRANDING.accent);
-  const soft = normalizeHexColor(branding?.accent_soft, DEFAULT_BRANDING.accent_soft);
+  const { accent, soft } = normalizeBrandingColors(branding);
   const accentRgb = hexToRgb(accent).join(", ");
   const softRgb = hexToRgb(soft).join(", ");
   const ink = accentInk(accent);

@@ -69,7 +69,7 @@ function openLabelTemplatePicker(item) {
 function locationText(storage) {
   if (!storage)
     return "Nicht zugewiesen";
-  return [storage.building, storage.room, storage.cabinet, storage.shelf].filter(Boolean).join(" · ");
+  return [storage.building, storage.room, storage.cabinet, storage.compartment || storage.shelf].filter(Boolean).join(" · ");
 }
 function editModal(item, storages, ctx) {
   openModal({
@@ -225,9 +225,9 @@ page("/inventory/:id", {
                   ${item.requires_instruction ? `<span class="chip chip--warn">${icon("book", 12)} Einweisung erforderlich</span>` : ""}
                   ${item.audience && item.audience !== "all" ? `<span class="chip">${esc(AUDIENCE_LABELS[item.audience] || item.audience)}</span>` : ""}
                   ${item.archived ? badge("Archiviert", "neutral") : ""}</div>
-                <div class="section-title mt-2">Regalposition</div>
+                <div class="section-title mt-2">Lagerposition</div>
                 <div class="big-location">${esc(locationText(item.storage))}</div>
-                <div class="faint small">${item.storage?.shelf ? `Regal ${esc(item.storage.shelf)} – auf der Lagerkarte markiert` : "Noch kein Regal zugewiesen"}</div>
+                <div class="faint small">${item.storage?.compartment ? `Fach ${esc(item.storage.compartment)} – auf der Lagerortkarte markiert` : item.storage?.shelf ? `Regal ${esc(item.storage.shelf)} – auf der Lagerortkarte markiert` : "Noch kein Schrank oder Fach zugewiesen"}</div>
                 <div class="grid grid--4 mt-2">
                   <div><div class="faint tiny">Wert</div><b>${money(item.value_cents)}</b></div>
                   <div><div class="faint tiny">Gekauft</div><b>${esc(fmtDate(item.purchase_date))}</b></div>
@@ -253,7 +253,7 @@ page("/inventory/:id", {
           <div class="card-head">${icon("map", 17)}<h3>Lagerortkarte</h3><span class="grow"></span><a class="card-link" href="#/inventory?tab=map">Karte öffnen</a></div>
           <div class="card-body">
             ${storageHighlight(item.storage)}
-            <div class="hint mt-2">Die Regalposition steht auf dem Etikett und wird beim Scannen an der Ausleihtheke hervorgehoben.</div>
+            <div class="hint mt-2">Die Lagerposition steht auf dem Etikett und wird beim Scannen an der Ausleihtheke hervorgehoben.</div>
           </div>
         </div>
 

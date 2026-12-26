@@ -944,6 +944,87 @@ const MIGRATIONS: Migration[] = [
       }
     },
   },
+  {
+    version: 28,
+    name: "standalone-tasks-audit-signature-cancel-reason-compartment",
+    run: (database) => {
+      const addColumns = (table: string, additions: Record<string, string>) => {
+        if (!tableExists(database, table)) return;
+        const existing = columnsOf(database, table);
+        for (const [column, definition] of Object.entries(additions)) {
+          if (!existing.includes(column))
+            database.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+        }
+      };
+      addColumns("storages", { compartment: "TEXT" });
+      addColumns("loans", {
+        cancel_reason: "TEXT",
+        cancelled_by: "TEXT",
+        cancelled_at: "INTEGER",
+      });
+      addColumns("inventory_audits", {
+        start_note: "TEXT",
+        signature_png: "TEXT",
+        signed_at: "INTEGER",
+        signed_by: "TEXT",
+      });
+
+      // Tasks without a project need a nullable project_id. SQLite cannot drop
+      // NOT NULL in place, so rebuild the table once and keep every row and
+      // index. Existing installation baselines have project_id NOT NULL.
+      if (tableExists(database, "tasks")) {
+        const info = database.query("PRAGMA table_info(tasks)").all() as any[];
+        const projectColumn = info.find((column) => column.name === "project_id");
+        if (projectColumn && Number(projectColumn.notnull) === 1) {
+          database.exec("ALTER TABLE tasks RENAME TO tasks_project_migration");
+          database.exec(`
+            CREATE TABLE tasks (
+              id TEXT PRIMARY KEY,
+              project_id TEXT,
+              board_id TEXT,
+              column_id TEXT,
+              sprint_id TEXT,
+              parent_id TEXT,
+              title TEXT NOT NULL,
+              description TEXT,
+              status TEXT DEFAULT 'backlog',
+              priority TEXT DEFAULT 'normal',
+              assignee_id TEXT,
+              created_by TEXT,
+              due_at INTEGER,
+              start_at INTEGER,
+              estimate_minutes INTEGER DEFAULT 0,
+              spent_minutes INTEGER DEFAULT 0,
+              category TEXT,
+              tags TEXT DEFAULT '[]',
+              event_id TEXT,
+              source TEXT DEFAULT 'manual',
+              source_id TEXT,
+              recurrence TEXT DEFAULT 'none',
+              recurrence_until INTEGER,
+              recurrence_parent_id TEXT,
+              sort INTEGER DEFAULT 0,
+              completed_at INTEGER,
+              archived INTEGER DEFAULT 0,
+              created_at INTEGER NOT NULL,
+              updated_at INTEGER NOT NULL
+            )
+          `);
+          database.exec("INSERT INTO tasks SELECT * FROM tasks_project_migration");
+          database.exec("DROP TABLE tasks_project_migration");
+          database.exec(`
+            CREATE INDEX IF NOT EXISTS idx_tasks_project ON tasks(project_id);
+            CREATE INDEX IF NOT EXISTS idx_tasks_board ON tasks(board_id);
+            CREATE INDEX IF NOT EXISTS idx_tasks_column ON tasks(column_id);
+            CREATE INDEX IF NOT EXISTS idx_tasks_sprint ON tasks(sprint_id);
+            CREATE INDEX IF NOT EXISTS idx_tasks_assignee ON tasks(assignee_id);
+            CREATE INDEX IF NOT EXISTS idx_tasks_due ON tasks(due_at);
+            CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
+          `);
+        }
+      }
+    },
+  },
 ];
 
 export const CURRENT_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

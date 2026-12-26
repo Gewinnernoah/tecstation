@@ -121,7 +121,9 @@ function listColumns(projectData) {
 }
 
 function taskModalBody(projectData, task, opts) {
-  const boards = projectData.boards || [];
+  const project = projectData.project || null;
+  const simple = Boolean(opts.simple) || !project;
+  const boards = project ? projectData.boards || [] : [];
   const columns = listColumns(projectData);
   const boardId = task?.board_id || opts.boardId || boards.find((board) => board.is_default)?.id || boards[0]?.id || "";
   const columnId = task?.column_id || opts.columnId || columns.find((column) => column.board_id === boardId)?.id || "";
@@ -129,26 +131,38 @@ function taskModalBody(projectData, task, opts) {
   const selectedLabels = new Set(labelIds);
   const events = projectData.events || [];
   const parentOptions = (projectData.tasks || []).filter((entry) => entry.id !== task?.id).slice(0, 500);
+  const projects = projectData.projects || [];
+  const selectedProject = task?.project_id || opts.projectId || project?.id || "";
+  const projectField = opts.projectSelect
+    ? `<div class="field"><label for="task-project">Projekt</label><select class="input" id="task-project"><option value="">Ohne Projekt</option>${projects.map((entry) => `<option value="${esc(entry.id)}" ${entry.id === selectedProject ? "selected" : ""}>${esc(entry.name)}</option>`).join("")}</select></div>`
+    : "";
+  const projectFields = simple
+    ? ""
+    : `<div class="field"><label>Board</label><select class="input" id="task-board">${selectOptions(boards, "id", "name", boardId)}</select></div>
+      <div class="field"><label>Spalte</label><select class="input" id="task-column">${columns.filter((column) => column.board_id === boardId).map((column) => `<option value="${esc(column.id)}" ${column.id === columnId ? "selected" : ""}>${esc(column.name)}</option>`).join("")}</select></div>
+      <div class="field"><label>Sprint</label><select class="input" id="task-sprint">${selectOptions(projectData.sprints || [], "id", "name", task?.sprint_id || "", "Backlog")}</select></div>
+      <div class="field"><label>Übergeordnete Aufgabe</label><select class="input" id="task-parent">${selectOptions(parentOptions, "id", "title", task?.parent_id || opts.parentId || "", "Keine – Hauptaufgabe")}</select></div>
+      <div class="field"><label>Veranstaltung</label><select class="input" id="task-event">${selectOptions(events, "id", "title", task?.event_id || "", "Keine Verknüpfung")}</select></div>`;
+  const labelField = simple
+    ? ""
+    : `<div class="field"><label>Labels</label><div class="task-label-picker">${(projectData.labels || []).map((label) => `<label class="task-label-option" style="--label:${esc(label.color)}"><input type="checkbox" value="${esc(label.id)}" ${selectedLabels.has(label.id) ? "checked" : ""} /> <span>${esc(label.name)}</span></label>`).join("") || `<span class="faint small">Noch keine Labels im Projekt.</span>`}</div></div>`;
   return `<form id="task-form" class="task-form">
     <div class="field"><label>Aufgabe</label><input class="input" id="task-title" value="${esc(task?.title || "")}" placeholder="Was muss erledigt werden?" required /></div>
+    ${projectField}
     <div class="field"><label>Beschreibung <span class="faint tiny">Markdown wird unterstützt</span></label>
-      <textarea class="input textarea" id="task-description" rows="6" placeholder="Kontext, Akzeptanzkriterien, Links …">${esc(task?.description || "")}</textarea></div>
+      <textarea class="input textarea" id="task-description" rows="4" placeholder="Kontext, Akzeptanzkriterien, Links …">${esc(task?.description || "")}</textarea></div>
     <div class="form-grid task-form-grid">
-      <div class="field"><label>Board</label><select class="input" id="task-board">${selectOptions(boards, "id", "name", boardId)}</select></div>
-      <div class="field"><label>Spalte</label><select class="input" id="task-column">${columns.filter((column) => column.board_id === boardId).map((column) => `<option value="${esc(column.id)}" ${column.id === columnId ? "selected" : ""}>${esc(column.name)}</option>`).join("")}</select></div>
-      <div class="field"><label for="task-assignee-search">Verantwortlich</label>${comboboxHtml({ id: "task-assignee", value: task?.assignee_id || "", allowEmpty: true, options: (projectData.members || []).map((member) => ({ id: member.user_id, label: member.display_name, sub: member.username ? `@${member.username}` : "" })), placeholder: "Person suchen – Name eintippen …", emptyHint: "Bitte Namen eingeben. Leer lassen = nicht zugewiesen." })}</div>
+      ${projectFields}
+      <div class="field"><label for="task-assignee-search">Verantwortlich</label>${comboboxHtml({ id: "task-assignee", value: task?.assignee_id || "", allowEmpty: true, options: (projectData.members || []).map((member) => ({ id: member.user_id || member.id, label: member.display_name, sub: member.username ? `@${member.username}` : "" })), placeholder: "Person suchen – Name eintippen …", emptyHint: "Bitte Namen eingeben. Leer lassen = nicht zugewiesen." })}</div>
       <div class="field"><label>Priorität</label><select class="input" id="task-priority">${Object.entries(PRIORITY).map(([key, value]) => `<option value="${key}" ${(task?.priority || "normal") === key ? "selected" : ""}>${value[0]}</option>`).join("")}</select></div>
       <div class="field"><label>Fällig</label><input class="input" type="datetime-local" id="task-due" value="${esc(dateTimeInput(task?.due_at))}" /></div>
-      <div class="field"><label>Start</label><input class="input" type="datetime-local" id="task-start" value="${esc(dateTimeInput(task?.start_at))}" /></div>
+      ${simple ? "" : `<div class="field"><label>Start</label><input class="input" type="datetime-local" id="task-start" value="${esc(dateTimeInput(task?.start_at))}" /></div>
       <div class="field"><label>Geschätzter Aufwand (Min.)</label><input class="input" type="number" min="0" step="5" id="task-estimate" value="${task?.estimate_minutes || 0}" /></div>
-      <div class="field"><label>Kategorie</label><input class="input" id="task-category" value="${esc(task?.category || "")}" placeholder="z. B. Backend, Orga" /></div>
-      <div class="field"><label>Sprint</label><select class="input" id="task-sprint">${selectOptions(projectData.sprints || [], "id", "name", task?.sprint_id || "", "Backlog")}</select></div>
+      <div class="field"><label>Kategorie</label><input class="input" id="task-category" value="${esc(task?.category || "")}" placeholder="z. B. Backend, Orga" /></div>`}
       <div class="field"><label>Wiederholung</label><select class="input" id="task-recurrence">${Object.entries(RECURRENCE).map(([key, label]) => `<option value="${key}" ${(task?.recurrence || "none") === key ? "selected" : ""}>${label}</option>`).join("")}</select></div>
-      <div class="field"><label>Übergeordnete Aufgabe</label><select class="input" id="task-parent">${selectOptions(parentOptions, "id", "title", task?.parent_id || opts.parentId || "", "Keine – Hauptaufgabe")}</select></div>
-      <div class="field"><label>Veranstaltung</label><select class="input" id="task-event">${selectOptions(events, "id", "title", task?.event_id || "", "Keine Verknüpfung")}</select></div>
     </div>
     <div class="field"><label>Tags <span class="faint tiny">kommagetrennt</span></label><input class="input" id="task-tags" value="${esc(tagsOf(task?.tags).join(", "))}" placeholder="backend, dringend" /></div>
-    <div class="field"><label>Labels</label><div class="task-label-picker">${(projectData.labels || []).map((label) => `<label class="task-label-option" style="--label:${esc(label.color)}"><input type="checkbox" value="${esc(label.id)}" ${selectedLabels.has(label.id) ? "checked" : ""} /> <span>${esc(label.name)}</span></label>`).join("") || `<span class="faint small">Noch keine Labels im Projekt.</span>`}</div></div>
+    ${labelField}
     ${task ? "" : `<div class="field"><label>Checkliste <span class="faint tiny">eine Zeile pro Punkt</span></label><textarea class="input textarea" id="task-checklist" rows="3" placeholder="Datenbank anlegen\nAPI schreiben\nTests"></textarea></div>`}
     <div id="task-form-error" class="auth-error hidden"></div>
   </form>`;
@@ -168,24 +182,29 @@ function openTaskModal(projectData, task = null, opts = {}) {
     errorBox: "#task-form-error",
     validate: ({ root }) => (root.querySelector("#task-title").value.trim() ? null : "Bitte einen Titel eingeben."),
     onSubmit: async ({ root }) => {
+      const project = projectData.project || null;
+      const simple = Boolean(opts.simple) || !project;
+      const projectId = opts.projectSelect ? root.querySelector("#task-project")?.value || null : project?.id || null;
       const payload = {
-        project_id: projectData.project.id,
+        project_id: projectId,
         title: root.querySelector("#task-title").value.trim(),
         description: root.querySelector("#task-description").value.trim(),
-        board_id: root.querySelector("#task-board").value,
-        column_id: root.querySelector("#task-column").value,
         assignee_id: root.querySelector("#task-assignee").value || null,
         priority: root.querySelector("#task-priority").value,
         due_at: root.querySelector("#task-due").value || null,
-        start_at: root.querySelector("#task-start").value || null,
-        estimate_minutes: Number(root.querySelector("#task-estimate").value) || 0,
-        category: root.querySelector("#task-category").value.trim(),
-        sprint_id: root.querySelector("#task-sprint").value || null,
         recurrence: root.querySelector("#task-recurrence").value,
-        parent_id: root.querySelector("#task-parent").value || null,
-        event_id: root.querySelector("#task-event").value || null,
         tags: root.querySelector("#task-tags").value.split(",").map((tag) => tag.trim()).filter(Boolean),
-        label_ids: [...root.querySelectorAll(".task-label-picker input:checked")].map((input) => input.value),
+        ...(simple ? {} : {
+          start_at: root.querySelector("#task-start").value || null,
+          estimate_minutes: Number(root.querySelector("#task-estimate").value) || 0,
+          category: root.querySelector("#task-category").value.trim(),
+          board_id: root.querySelector("#task-board").value,
+          column_id: root.querySelector("#task-column").value,
+          sprint_id: root.querySelector("#task-sprint").value || null,
+          parent_id: root.querySelector("#task-parent").value || null,
+          event_id: root.querySelector("#task-event").value || null,
+          label_ids: [...root.querySelectorAll(".task-label-picker input:checked")].map((input) => input.value),
+        }),
         ...(task ? { updated_at: task.updated_at } : {}),
       };
       if (!task) {
@@ -214,14 +233,16 @@ function openTaskModal(projectData, task = null, opts = {}) {
     onMount: ({ root }) => {
       const board = root.querySelector("#task-board");
       const column = root.querySelector("#task-column");
-      const columns = listColumns(projectData);
-      const refreshColumns = () => {
-        const selectedBoard = board.value;
-        const rows = columns.filter((entry) => entry.board_id === selectedBoard);
-        column.innerHTML = rows.map((entry) => `<option value="${esc(entry.id)}">${esc(entry.name)}</option>`).join("");
-      };
-      board.addEventListener("change", refreshColumns);
-      if (!task?.column_id && opts.columnId) column.value = opts.columnId;
+      if (board && column) {
+        const columns = listColumns(projectData);
+        const refreshColumns = () => {
+          const selectedBoard = board.value;
+          const rows = columns.filter((entry) => entry.board_id === selectedBoard);
+          column.innerHTML = rows.map((entry) => `<option value="${esc(entry.id)}">${esc(entry.name)}</option>`).join("");
+        };
+        board.addEventListener("change", refreshColumns);
+        if (!task?.column_id && opts.columnId) column.value = opts.columnId;
+      }
     },
   });
 }
@@ -233,7 +254,7 @@ function openProjectModal(onSaved) {
       <div class="field"><label>Name</label><input class="input" id="project-name" placeholder="z. B. Schulhomepage" required /></div>
       <div class="form-grid">
         <div class="field"><label>Schlüssel</label><input class="input" id="project-key" placeholder="WEB" maxlength="8" /></div>
-        <div class="field"><label>Farbe</label><input class="input input--color" type="color" id="project-color" value="#5be3a6" /></div>
+        <div class="field"><label>Farbe</label><input class="input input--color" type="color" id="project-color" value="#1f5c43" /></div>
       </div>
       <div class="field"><label>Beschreibung</label><textarea class="input textarea" id="project-description" rows="3" placeholder="Worum geht es in diesem Projekt?"></textarea></div>
       <div class="field"><label>Sichtbarkeit</label><select class="input" id="project-visibility"><option value="members">Nur Mitglieder</option><option value="public">Für alle sichtbar</option></select></div>
@@ -306,7 +327,7 @@ function openProjectSettings(data, people = [], onChanged) {
     <div class="task-settings-panel" data-ps-panel="general">
       <div class="form-grid">
         <div class="field"><label>Name</label><input class="input" id="ps-name" value="${esc(project.name)}" /></div>
-        <div class="field"><label>Farbe</label><input class="input input--color" type="color" id="ps-color" value="${esc(project.color || "#5be3a6")}" /></div>
+        <div class="field"><label>Farbe</label><input class="input input--color" type="color" id="ps-color" value="${esc(project.color || "#1f5c43")}" /></div>
       </div>
       <div class="field"><label>Beschreibung</label><textarea class="input textarea" id="ps-description" rows="3">${esc(project.description || "")}</textarea></div>
       <div class="field"><label>Sichtbarkeit</label><select class="input" id="ps-visibility"><option value="members" ${project.visibility !== "public" ? "selected" : ""}>Nur Mitglieder</option><option value="public" ${project.visibility === "public" ? "selected" : ""}>Für alle sichtbar</option></select></div>
@@ -327,7 +348,7 @@ function openProjectSettings(data, people = [], onChanged) {
       <div class="task-settings-list">${labels.map((label) => `<div class="task-settings-row"><span class="task-label" style="--label:${esc(label.color)}">${esc(label.name)}</span><button class="icon-btn" data-label-remove="${esc(label.id)}">${icon("trash", 14)}</button></div>`).join("") || `<p class="faint small">Noch keine Labels.</p>`}</div>
       <div class="task-settings-add">
         <input class="input" id="ps-label-name" placeholder="Neues Label" />
-        <input class="input input--color" type="color" id="ps-label-color" value="#7cc4ff" />
+        <input class="input input--color" type="color" id="ps-label-color" value="#35678a" />
         <button class="btn btn--soft" id="ps-label-add">Hinzufügen</button>
       </div>
     </div>

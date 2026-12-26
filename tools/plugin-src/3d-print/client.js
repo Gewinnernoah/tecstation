@@ -167,7 +167,7 @@ const printListView = {
         ${filtered.length ? `<div class="list" id="print-job-list">${filtered.map((job) => {
           const draggable = canManageJobs && ["queued", "approved"].includes(job.status);
           return `<div class="list-item list-item--link" data-href="#/plugins/3d-print/${esc(job.id)}" data-print-id="${esc(job.id)}" data-print-status="${esc(job.status)}" ${draggable ? `draggable="true" data-print-drag style="cursor:grab"` : ""}>
-                  <div class="list-dot" style="color:${esc(job.color_hex || "#5be3a6")}">${icon("layers", 20)}</div>
+                  <div class="list-dot" style="color:${esc(job.color_hex || "#1f5c43")}">${icon("layers", 20)}</div>
                   <div class="list-main">
                     <div class="list-title">${esc(job.title)} ${job.copies > 1 ? `<span class="chip">×${job.copies}</span>` : ""}${job.pickup_ready ? ` <span class="badge badge--ok">Abholbereit</span>` : ""}${job.picked_up ? ` <span class="badge badge--neutral">Abgeholt</span>` : ""}</div>
                     <div class="list-sub">${esc(job.code)} · ${esc(job.teacher_name || "")} · ${esc(job.material_name || "kein Filament")} · ${job.actual_grams != null ? `${Math.round(job.actual_grams)} g verbraucht` : `ca. ${Math.round(job.grams || 0)} g`}${job.printer_name ? ` · ${esc(job.printer_name)}` : ""}</div>

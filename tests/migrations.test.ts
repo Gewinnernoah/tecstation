@@ -80,10 +80,19 @@ describe("versioned schema migrations", () => {
     const indexes = (database.query("SELECT name FROM sqlite_master WHERE type = 'index'").all() as { name: string }[]).map((row) => row.name);
     const roomViewColumns = (database.query("PRAGMA table_info(report_rooms)").all() as { name: string }[]).map((column) => column.name);
     const userColumns = (database.query("PRAGMA table_info(users)").all() as { name: string }[]).map((column) => column.name);
+    const taskProjectColumn = (database.query("PRAGMA table_info(tasks)").all() as { name: string; notnull: number }[]).find((column) => column.name === "project_id");
+    const auditColumns = (database.query("PRAGMA table_info(inventory_audits)").all() as { name: string }[]).map((column) => column.name);
+    const storageColumns = (database.query("PRAGMA table_info(storages)").all() as { name: string }[]).map((column) => column.name);
+    const loanColumns = (database.query("PRAGMA table_info(loans)").all() as { name: string }[]).map((column) => column.name);
     database.close();
 
-    expect(version).toBe(27);
-    expect(history.map((entry) => entry.version)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27]);
+    expect(version).toBe(28);
+    expect(history.map((entry) => entry.version)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28]);
+    expect(taskProjectColumn?.notnull).toBe(0);
+    expect(auditColumns).toContain("start_note");
+    expect(auditColumns).toContain("signature_png");
+    expect(storageColumns).toContain("compartment");
+    expect(loanColumns).toContain("cancel_reason");
     expect(userColumns).toContain("permission_preset_id");
     expect(userColumns).toContain("avatar_file");
     expect(userColumns).toContain("anonymized_at");
@@ -238,7 +247,7 @@ describe("versioned schema migrations", () => {
     const v2User = database.query("SELECT totp_secret FROM users WHERE id = 'v2-user'").get() as any;
     database.close();
 
-    expect(version).toBe(27);
+    expect(version).toBe(28);
     expect(user.totp_secret).toMatch(/^v3\.[0-9a-f]{16}\./);
     expect(user.totp_secret).not.toContain("JBSWY3DPEHPK3PXP");
     expect(v2User.totp_secret).toMatch(/^v3\.[0-9a-f]{16}\./);
@@ -343,7 +352,7 @@ describe("versioned schema migrations", () => {
     const views = (database.query("SELECT name FROM sqlite_master WHERE type = 'view'").all() as { name: string }[]).map((row) => row.name);
     database.close();
 
-    expect(version).toBe(27);
+    expect(version).toBe(28);
     expect(ticketColumns).toContain("item_id");
     expect(ticketColumns).toContain("template_id");
     expect(jobColumns).toContain("queue_order");
@@ -360,6 +369,7 @@ describe("versioned schema migrations", () => {
     expect(runApp(directory).exitCode).toBe(0);
     const legacy = new Database(databasePath);
     legacy.exec(`
+      DELETE FROM schema_migrations WHERE version = 28;
       DELETE FROM schema_migrations WHERE version = 27;
       DELETE FROM schema_migrations WHERE version = 26;
       DELETE FROM schema_migrations WHERE version = 25;
@@ -383,7 +393,7 @@ describe("versioned schema migrations", () => {
       .query("SELECT id, permission_preset_id FROM users WHERE id IN ('legacy-user','legacy-orphan') ORDER BY id")
       .all();
     database.close();
-    expect(version).toBe(27);
+    expect(version).toBe(28);
     expect(memberships).toEqual([{ user_id: "legacy-user", preset_id: "legacy-group" }]);
     expect(mirrors).toEqual([
       { id: "legacy-orphan", permission_preset_id: null },
@@ -397,6 +407,7 @@ describe("versioned schema migrations", () => {
     expect(runApp(directory).exitCode).toBe(0);
     const legacy = new Database(databasePath);
     legacy.exec(`
+      DELETE FROM schema_migrations WHERE version = 28;
       DELETE FROM schema_migrations WHERE version = 27;
       DELETE FROM schema_migrations WHERE version = 26;
       DELETE FROM schema_migrations WHERE version = 25;
@@ -415,7 +426,7 @@ describe("versioned schema migrations", () => {
       .query("SELECT signature_issue, signature_return FROM loans WHERE id = 'legacy-signature-loan'")
       .get();
     database.close();
-    expect(version).toBe(27);
+    expect(version).toBe(28);
     expect(loan).toEqual({ signature_issue: null, signature_return: null });
   }, 30_000);
 

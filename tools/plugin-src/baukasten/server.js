@@ -77,13 +77,13 @@ function enumVal(value, path, allowed, strict, fallback) {
 function colorVal(value, path, strict) {
   if (value === undefined || value === null || value === "") return "";
   if (typeof value !== "string") {
-    if (strict) throw new Error(`${path} muss eine Hex-Farbe wie #5be3a6 sein oder leer.`);
+    if (strict) throw new Error(`${path} muss eine Hex-Farbe wie #1f5c43 sein oder leer.`);
     return "";
   }
   let text = value.trim().toLowerCase();
   if (!text) return "";
   if (!/^#([0-9a-f]{3}|[0-9a-f]{6})$/.test(text)) {
-    if (strict) throw new Error(`${path} muss eine Hex-Farbe wie #5be3a6 sein oder leer.`);
+    if (strict) throw new Error(`${path} muss eine Hex-Farbe wie #1f5c43 sein oder leer.`);
     return "";
   }
   if (text.length === 4) text = `#${[...text.slice(1)].map((char) => char + char).join("")}`;

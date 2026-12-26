@@ -1,4 +1,5 @@
 import { api } from "../api.js";
+import { roomDisplayLabel } from "../../../shared/domain.js";
 import { page } from "../router.js";
 import { emptyState, esc, fmtDate, fmtDateTime, fmtTime, icon, setComboboxValue, toast, validateCombobox, wireComboboxes, withBusy } from "../ui.js";
 import { pageHeader, roomComboboxHtml } from "./shared.js";
@@ -96,6 +97,9 @@ async function load(ctx) {
   const to = from + duration * 60000;
   const series = query.get("series") === "1";
   const weeks = Math.max(2, Math.min(26, Math.round(Number(query.get("weeks")) || 4)));
+  // The period is only shown and asked for after devices are selected. It
+  // counts as chosen once one of its fields (or a room/series option) is set.
+  const windowChosen = ["date", "start", "duration", "room_id", "series", "weeks"].some((key) => query.has(key));
   const [data, kitData] = await Promise.all([
     api.get("/api/lending/availability", {
       from,
@@ -105,9 +109,12 @@ async function load(ctx) {
     api.get("/api/inventory/kits").catch(() => ({ kits: [] }))
   ]);
   const items = data.items || [];
-  // Drop selections that are not available in the newly chosen window.
-  const availableIds = new Set(items.filter((entry) => entry.available).map((entry) => entry.item.id));
-  for (const id of [...selection]) if (!availableIds.has(id)) selection.delete(id);
+  // Keep the selection when the time window changes; only devices that no
+  // longer exist in the catalog are dropped. Devices that are not available in
+  // the new window stay selected but get a remove action and are flagged
+  // before submitting.
+  const catalogIds = new Set(items.filter((entry) => entry?.item).map((entry) => entry.item.id));
+  for (const id of [...selection]) if (!catalogIds.has(id)) selection.delete(id);
   return {
     ...data,
     items,
@@ -119,7 +126,8 @@ async function load(ctx) {
     from,
     to,
     series,
-    weeks
+    weeks,
+    windowChosen
   };
 }
 
@@ -198,8 +206,13 @@ function buildKitCards(kits = [], items = []) {
     .filter((kit) => kit.totalUnits > 0);
 }
 
-function groupHint(group) {
+function groupHint(group, windowChosen = true) {
   if (group.availableUnits > 0) {
+    if (!windowChosen) {
+      return group.totalUnits > 1
+        ? `${group.availableUnits} von ${group.totalUnits} Geräten verfügbar`
+        : "Verfügbar";
+    }
     return group.totalUnits > 1
       ? `${group.availableUnits} von ${group.totalUnits} Geräten im Zeitraum frei`
       : "Frei im gewählten Zeitraum";
@@ -210,8 +223,12 @@ function groupHint(group) {
     const labels = [...new Set(blocked.map((entry) => statusLabels[entry.status || entry.item?.status]))];
     return `Derzeit nicht verfügbar (${labels.join(", ")})`;
   }
-  if (group.nextFreeAt) return `Im Zeitraum belegt · frühestens frei am ${fmtDateTime(group.nextFreeAt)}`;
-  return "Im gewählten Zeitraum nicht verfügbar";
+  if (group.nextFreeAt) {
+    return windowChosen
+      ? `Im Zeitraum belegt · frühestens frei am ${fmtDateTime(group.nextFreeAt)}`
+      : `Derzeit belegt · frühestens frei am ${fmtDateTime(group.nextFreeAt)}`;
+  }
+  return windowChosen ? "Im gewählten Zeitraum nicht verfügbar" : "Derzeit nicht verfügbar";
 }
 
 function selectedNameSummary(items = []) {
@@ -241,6 +258,7 @@ function selectionSummary(items = []) {
       </div>
     </div>
     <div class="row reserve-bar-actions" style="gap:8px;flex-wrap:wrap">
+      <button class="btn btn--soft btn--sm" type="button" id="reserve-period-jump" ${count ? "" : "hidden"}>${icon("calendar", 14)} Zeitraum & Raum</button>
       <button class="btn btn--ghost btn--sm" type="button" id="reserve-clear" ${count ? "" : "hidden"}>Auswahl leeren</button>
       <input class="input" id="reserve-purpose" placeholder="Zweck (z. B. Präsentation 8b)" aria-label="Zweck" style="max-width:240px" />
       <button class="btn btn--primary" type="button" id="reserve-submit" ${count ? "" : "disabled"}>${icon("send", 15)} Anfrage senden</button>
@@ -252,7 +270,14 @@ function renderGroupActions(group, index, maxItems = 50) {
   const selected = group.entries.filter((entry) => selection.has(entry.item.id)).length;
   const limitReached = selection.size >= maxItems;
   if (!group.availableUnits) {
-    return `<button class="btn catalog-book btn--block" type="button" disabled>${icon("lock", 15)} Nicht verfügbar</button>`;
+    if (!selected) {
+      return `<button class="btn catalog-book btn--block" type="button" disabled>${icon("lock", 15)} Nicht verfügbar</button>`;
+    }
+    return `<div class="catalog-stepper">
+      <button class="btn btn--soft catalog-step" type="button" data-unbook-group="${index}" aria-label="Ein Gerät entfernen">−</button>
+      <span class="catalog-stepper-label"><b>${selected}</b> gewählt · nicht verfügbar</span>
+      <button class="btn btn--primary catalog-step" type="button" aria-label="Weiteres Gerät buchen" disabled>+</button>
+    </div>`;
   }
   if (!selected) {
     if (limitReached) {
@@ -268,27 +293,29 @@ function renderGroupActions(group, index, maxItems = 50) {
 }
 
 function kitSelectedCount(kit) {
-  return kit.availableEntries.filter((entry) => selection.has(entry.item.id)).length;
+  return kit.entries.filter((entry) => selection.has(entry.item.id)).length;
 }
 
 function renderKitActions(kit, maxItems = 50) {
-  if (!kit.availableUnits) {
+  const selected = kitSelectedCount(kit);
+  if (!kit.availableUnits && !selected) {
     return `<button class="btn catalog-book btn--block" type="button" disabled>${icon("lock", 15)} Nicht verfügbar</button>`;
   }
-  const selected = kitSelectedCount(kit);
-  const allSelected = selected >= kit.availableUnits;
+  const allSelected = kit.availableUnits > 0 && kit.availableEntries.every((entry) => selection.has(entry.item.id));
   const limitReached = selection.size >= maxItems && !allSelected;
   const label = selected === 0 ? "Paket buchen" : allSelected ? "Alle Geräte gewählt" : "Weitere Geräte buchen";
-  const addButton = limitReached
-    ? `<button class="btn catalog-book btn--block" type="button" disabled>${icon("lock", 15)} Limit erreicht</button>`
-    : `<button class="btn btn--primary catalog-book btn--block" type="button" data-kit-add="${esc(kit.id)}" ${allSelected ? "disabled" : ""}>${icon(selected ? "check" : "plus", 16)} ${label}</button>`;
+  const addButton = !kit.availableUnits
+    ? `<button class="btn catalog-book btn--block" type="button" disabled>${icon("lock", 15)} Im Zeitraum nicht verfügbar</button>`
+    : limitReached
+      ? `<button class="btn catalog-book btn--block" type="button" disabled>${icon("lock", 15)} Limit erreicht</button>`
+      : `<button class="btn btn--primary catalog-book btn--block" type="button" data-kit-add="${esc(kit.id)}" ${allSelected ? "disabled" : ""}>${icon(selected ? "check" : "plus", 16)} ${label}</button>`;
   const removeButton = selected > 0
-    ? `<button class="btn btn--soft catalog-book btn--block" type="button" data-kit-remove="${esc(kit.id)}">${icon("trash", 15)} Aus Paket entfernen (${selected})</button>`
+    ? `<button class="btn btn--soft catalog-book btn--block" type="button" data-kit-remove="${esc(kit.id)}">${icon("trash", 15)} Paket abwählen (${selected})</button>`
     : "";
   return `<div class="col" style="gap:6px">${addButton}${removeButton}</div>`;
 }
 
-function productCardHtml(group, index, maxItems = 50) {
+function productCardHtml(group, index, maxItems = 50, windowChosen = true) {
   const available = group.availableUnits > 0;
   const searchText = [
     group.title,
@@ -310,19 +337,23 @@ function productCardHtml(group, index, maxItems = 50) {
       <div class="catalog-storage">${icon("box", 13)}<span>${esc(group.storage || "Lagerort nicht zugewiesen")}</span></div>
       <div class="catalog-availability">
         <div class="catalog-amount">Anzahl: <b>${group.availableUnits}</b></div>
-        <div class="catalog-hint">${esc(groupHint(group))}</div>
+        <div class="catalog-hint">${esc(groupHint(group, windowChosen))}</div>
       </div>
       <div class="catalog-actions" data-group-actions="${index}">${renderGroupActions(group, index, maxItems)}</div>
     </div>
   </article>`;
 }
 
-function kitCardHtml(kit, maxItems = 50) {
+function kitCardHtml(kit, maxItems = 50, windowChosen = true) {
   const available = kit.availableUnits > 0;
   const description = kit.description || kit.room_type || `${kit.totalUnits} ${kit.totalUnits === 1 ? "Gerät" : "Geräte"} im Paket`;
   const hint = available
-    ? `${kit.availableUnits} von ${kit.totalUnits} ${kit.totalUnits === 1 ? "Gerät" : "Geräten"} im Zeitraum frei`
-    : "Geräte im Zeitraum nicht verfügbar";
+    ? windowChosen
+      ? `${kit.availableUnits} von ${kit.totalUnits} ${kit.totalUnits === 1 ? "Gerät" : "Geräten"} im Zeitraum frei`
+      : `${kit.availableUnits} von ${kit.totalUnits} ${kit.totalUnits === 1 ? "Gerät" : "Geräten"} verfügbar`
+    : windowChosen
+      ? "Geräte im Zeitraum nicht verfügbar"
+      : "Geräte derzeit nicht verfügbar";
   const searchText = [
     kit.name,
     kit.description || "",
@@ -433,7 +464,7 @@ function recommendationsHtml(rec, data) {
 
 function roomLabel(rooms, roomId) {
   const room = rooms.find((r) => r.id === roomId);
-  return room ? `${room.name}${room.requires_adapter ? ` · ${room.requires_adapter}` : ""}` : "Kein Raum ausgewählt";
+  return room ? `${roomDisplayLabel(room)}${room.requires_adapter ? ` · ${room.requires_adapter}` : ""}` : "Kein Raum ausgewählt";
 }
 
 page("/reserve", {
@@ -467,40 +498,55 @@ page("/reserve", {
       (extraDuration && !durationValues.includes(extraDuration) ? `<option value="${extraDuration}" selected>${extraDuration} Min.</option>` : "");
     const seriesEnabled = Boolean(data.series);
     const seriesWeeks = Math.max(2, Math.min(26, Math.round(Number(data.weeks)) || 4));
-    return `<div class="page reserve-page">
-      ${pageHeader({
-        title: "Medien buchen",
-        sub: "Zeitraum und Raum wählen, dann Medien wie im Katalog auswählen und direkt anfragen.",
-        actions: `<a class="btn" href="#/calendar">${icon("calendar", 16)} Verfügbarkeitskalender</a><a class="btn" href="#/loans">${icon("list", 16)} Meine Ausleihen</a>`
-      })}
-
-      <div class="card reserve-schedule">
+    const windowChosen = Boolean(data.windowChosen);
+    const freeLabel = windowChosen
+      ? `${availableCount} von ${totalCount} Geräten im Zeitraum frei`
+      : `${availableCount} von ${totalCount} Geräten verfügbar`;
+    const scheduleCardHtml = `<section class="card reserve-schedule" id="reserve-schedule" aria-labelledby="reserve-schedule-title"${selection.size ? "" : " hidden"}>
         <div class="card-body">
           <div class="reserve-schedule-head">
-            <div>
-              <div class="reserve-schedule-title">${icon("calendar", 17)} Zeitraum & Raum</div>
-              <div class="faint small">Wählen Sie, wann und wo Sie die Medien nutzen möchten.</div>
+            <div class="row" style="gap:10px;align-items:flex-start">
+              <span class="reserve-count" aria-hidden="true">2</span>
+              <div>
+                <div class="reserve-schedule-title" id="reserve-schedule-title">${icon("calendar", 17)} Zeitraum & Raum festlegen</div>
+                <div class="faint small">Schritt 2: Wählen Sie, wann und wo Sie die ausgewählten Medien nutzen möchten.</div>
+              </div>
             </div>
-            <span class="reserve-window-chip">${icon("clock", 14)} ${windowLabel}</span>
+            <span class="reserve-window-chip">${icon("clock", 14)} <span id="reserve-window-label">${windowLabel}</span></span>
           </div>
-          <div class="form-grid reserve-fields">
-            <div class="field"><label for="res-room-search">Raum</label>${roomComboboxHtml({ id: "res-room", value: data.roomId, allowEmpty: true, rooms })}</div>
+          <div class="form-grid">
             <div class="field"><label for="res-date">Datum</label><input class="input" type="date" id="res-date" value="${esc(data.date)}" /></div>
             <div class="field"><label for="res-period">Schulstunde <span class="faint tiny">(direkt wählen)</span></label><select class="select" id="res-period"><option value="">Freie Zeitwahl</option>${periodOptions}</select></div>
             <div class="field"><label for="res-start">Start <span class="faint tiny">(frei eingebbar)</span></label><input class="input" type="time" id="res-start" list="res-start-list" value="${esc(data.start)}" />
               <datalist id="res-start-list">${lessonPeriods.map((period) => `<option value="${esc(period.start)}">${esc(period.label || "Stunde")} · bis ${esc(period.end)}</option>`).join("")}</datalist>
               ${lessonPeriods.length ? `<div class="tags mt-1" data-start-suggestions>${lessonPeriods.map((period) => `<button type="button" class="chip chip--button" data-period-start="${esc(period.start)}" data-period-minutes="${Math.max(15, toMinutes(period.end) - toMinutes(period.start))}">${esc(period.label || period.start)}</button>`).join("")}</div>` : ""}</div>
             <div class="field"><label for="res-duration">Dauer</label><select class="select" id="res-duration">${durationOptions}</select></div>
+            <div class="field"><label for="res-room-search">Raum <span class="faint tiny">(optional)</span></label>${roomComboboxHtml({ id: "res-room", value: data.roomId, allowEmpty: true, rooms })}</div>
           </div>
-          <div class="row between mt-1 reserve-series-row" style="gap:12px;flex-wrap:wrap;align-items:center">
-            <label class="check"><input type="checkbox" id="res-series-enabled" ${seriesEnabled ? "checked" : ""} /><span><b>Serientermin (wöchentlich)</b> <span class="faint tiny">gleiche Uhrzeit über mehrere Wochen, z. B. für eine Unterrichtsreihe</span></span></label>
-            <label class="row" style="gap:8px;align-items:center"><span class="small">Wochen</span><input class="input" type="number" id="res-series-weeks" min="2" max="26" step="1" value="${esc(String(seriesWeeks))}" style="width:84px" ${seriesEnabled ? "" : "disabled"} /><span class="faint tiny">Termine</span></label>
+          <div class="mt-2" style="padding-top:12px;border-top:1px solid var(--border-soft)">
+            <div class="row between" style="gap:12px;flex-wrap:wrap;align-items:center">
+              <label class="check"><input type="checkbox" id="res-series-enabled" ${seriesEnabled ? "checked" : ""} /><span><b>Serientermin (wöchentlich)</b><small>Gleiche Uhrzeit über mehrere Wochen, z. B. für eine Unterrichtsreihe</small></span></label>
+              <label class="row" style="gap:8px;align-items:center"><span class="small">Wochen</span><input class="input" type="number" id="res-series-weeks" min="2" max="26" step="1" value="${esc(String(seriesWeeks))}" style="width:84px" ${seriesEnabled ? "" : "disabled"} /><span class="faint tiny">Termine</span></label>
+            </div>
           </div>
-          <div class="row between mt-1 reserve-schedule-foot">
-            <span class="faint tiny">${availableCount} von ${totalCount} Geräten im Zeitraum frei</span>
+          <div class="row between mt-2 reserve-schedule-foot">
+            <span class="faint tiny" id="reserve-free-count">${esc(freeLabel)}</span>
             <span class="faint tiny">${esc(roomLabel(rooms, data.roomId))}</span>
           </div>
         </div>
+      </section>`;
+    return `<div class="page reserve-page">
+      ${pageHeader({
+        title: "Medien buchen",
+        sub: "Geräte wie im Katalog auswählen – danach Zeitraum und Raum festlegen und direkt anfragen.",
+        actions: `<a class="btn" href="#/calendar">${icon("calendar", 16)} Verfügbarkeitskalender</a><a class="btn" href="#/loans">${icon("list", 16)} Meine Ausleihen</a>`
+      })}
+
+      <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap">
+        <span class="chip ${selection.size ? "" : "chip--accent"}" id="reserve-step-1">${icon("box", 13)} 1. Geräte wählen</span>
+        <span class="faint" aria-hidden="true">→</span>
+        <span class="chip ${selection.size ? "chip--accent" : ""}" id="reserve-step-2">${icon("calendar", 13)} 2. Zeitraum & Raum</span>
+        <span class="faint tiny" id="reserve-step-hint">${selection.size ? "Zeitraum und Raum festlegen und Anfrage senden." : "Zuerst Geräte auswählen – danach erscheint die Zeitraumauswahl."}</span>
       </div>
 
       <div id="reserve-conflicts"></div>
@@ -526,8 +572,8 @@ page("/reserve", {
             </label>
           </div>
           <div class="catalog-grid" id="catalog-grid">
-            ${kits.map((kit) => kitCardHtml(kit, maxItems)).join("")}
-            ${groups.map((group, index) => productCardHtml(group, index, maxItems)).join("")}
+            ${kits.map((kit) => kitCardHtml(kit, maxItems, windowChosen)).join("")}
+            ${groups.map((group, index) => productCardHtml(group, index, maxItems, windowChosen)).join("")}
           </div>
           <div class="card" id="catalog-empty" hidden>
             <div class="card-body">
@@ -536,6 +582,8 @@ page("/reserve", {
           </div>
         </section>
       </div>
+
+      ${scheduleCardHtml}
 
       ${selectionSummary(data.items || [])}
     </div>`;
@@ -572,6 +620,21 @@ page("/reserve", {
       }
       if (submit) submit.disabled = !selection.size;
       if (clear) clear.hidden = !selection.size;
+      const jump = root.querySelector("#reserve-period-jump");
+      if (jump) jump.hidden = !selection.size;
+      // The period section only appears after at least one device was chosen.
+      const scheduleCard = root.querySelector("#reserve-schedule");
+      if (scheduleCard) scheduleCard.hidden = !selection.size;
+      const step1 = root.querySelector("#reserve-step-1");
+      const step2 = root.querySelector("#reserve-step-2");
+      if (step1) step1.classList.toggle("chip--accent", !selection.size);
+      if (step2) step2.classList.toggle("chip--accent", selection.size > 0);
+      const hint = root.querySelector("#reserve-step-hint");
+      if (hint) {
+        hint.textContent = selection.size
+          ? "Zeitraum und Raum festlegen und Anfrage senden."
+          : "Zuerst Geräte auswählen – danach erscheint die Zeitraumauswahl.";
+      }
     };
 
     const renderConflicts = (result) => {
@@ -602,7 +665,7 @@ page("/reserve", {
         <div class="col mt-1" style="gap:5px">${conflicts.map((conflict) => `<div class="small">${conflict.week ? `<span class="chip">Woche ${esc(String(conflict.week))} · ${esc(fmtDateTime(conflict.week_starts_at))}</span> ` : ""}<span class="chip chip--warn">${esc(conflictKindLabel[conflict.kind] || conflict.kind)}</span> <b>${esc(conflict.title)}</b> · ${esc(conflict.detail)} ${conflict.link ? `<a href="#${esc(conflict.link)}">Öffnen</a>` : ""}</div>`).join("")}</div>${occurrenceSummary}
         ${alternatives.length ? `<div class="section-title mt-2">Freie Alternative${alternatives.length === 1 ? "" : "n"} im gleichen Zeitfenster</div><div class="tags">${alternatives.map((item) => `<button type="button" class="chip chip--button" data-alt-item="${esc(item.id)}">${icon("plus", 11)} ${esc(item.name)} · ${esc(item.inv_no)}</button>`).join("")}</div>` : ""}
         ${windows.length ? `<div class="section-title mt-2">Nächste freie Zeitfenster</div><div class="tags">${windows.map((window, index) => `<button type="button" class="chip chip--button" data-alt-window="${index}">${esc(fmtDateTime(window.starts_at))} – ${esc(fmtTime(window.due_at))}</button>`).join("")}</div>` : ""}
-        ${rooms.length && data.roomId ? `<div class="section-title mt-2">Freie Räume</div><div class="tags">${rooms.map((room) => `<button type="button" class="chip chip--button" data-alt-room="${esc(room.id)}">${esc(room.name)}${room.building ? ` · ${esc(room.building)}` : ""}</button>`).join("")}</div>` : ""}
+        ${rooms.length && data.roomId ? `<div class="section-title mt-2">Freie Räume</div><div class="tags">${rooms.map((room) => `<button type="button" class="chip chip--button" data-alt-room="${esc(room.id)}">${esc(roomDisplayLabel(room))}${room.building ? ` · ${esc(room.building)}` : ""}</button>`).join("")}</div>` : ""}
       </div></div>`;
       syncSelectionSummary();
       panel.querySelectorAll("[data-alt-item]").forEach((button) => button.addEventListener("click", () => {
@@ -727,7 +790,7 @@ page("/reserve", {
         const id = box.getAttribute("data-suggest");
         const checked = selection.has(id);
         box.checked = checked;
-        box.disabled = !entryById.get(id)?.available || (!checked && selection.size >= maxItems);
+        box.disabled = (!checked && !entryById.get(id)?.available) || (!checked && selection.size >= maxItems);
       });
 
       const activeCategory = catalogFilters.category.trim();
@@ -799,7 +862,7 @@ page("/reserve", {
         }
         refreshSelection();
         focusGridControl(`[data-kit-add="${CSS.escape(kitId || "")}"]:not([disabled])`);
-        if (removed) toast(`${removed} ${removed === 1 ? "Gerät" : "Geräte"} aus „${kit.name}“ entfernt`);
+        if (removed) toast(`${removed} ${removed === 1 ? "Gerät" : "Geräte"} aus „${kit.name}“ abgewählt`);
         return;
       }
       if (button.hasAttribute("data-book-group")) {
@@ -933,6 +996,12 @@ page("/reserve", {
       selection.clear();
       refreshSelection();
     });
+    root.querySelector("#reserve-period-jump")?.addEventListener("click", () => {
+      const scheduleCard = root.querySelector("#reserve-schedule");
+      if (!scheduleCard || scheduleCard.hidden) return;
+      scheduleCard.scrollIntoView?.({ behavior: "smooth", block: "start" });
+      root.querySelector("#res-date")?.focus({ preventScroll: true });
+    });
 
     const ensureDurationOption = (minutes) => {
       const select = root.querySelector("#res-duration");
@@ -1007,6 +1076,16 @@ page("/reserve", {
     const submitRequest = async (button) => {
       if (!selection.size) return;
       if (!validateCombobox(root, "res-room", { allowEmpty: true })) return;
+      const unavailable = [...selection].filter((id) => !entryById.get(id)?.available);
+      if (unavailable.length) {
+        toast(
+          unavailable.length === 1
+            ? "1 ausgewähltes Gerät ist im gewählten Zeitraum nicht verfügbar. Bitte entfernen."
+            : `${unavailable.length} ausgewählte Geräte sind im gewählten Zeitraum nicht verfügbar. Bitte entfernen.`,
+          "warn"
+        );
+        return;
+      }
       const useSeries = seriesCheckEnabled();
       const hasBlockingConflict = lastConflicts.some((conflict) => ["loan", "equipment"].includes(conflict.kind));
       if (hasBlockingConflict || (useSeries && lastConflicts.length > 0)) {

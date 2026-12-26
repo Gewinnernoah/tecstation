@@ -128,6 +128,7 @@ CREATE TABLE IF NOT EXISTS storages (
   room_id TEXT,
   cabinet TEXT,
   shelf TEXT,
+  compartment TEXT,
   code TEXT NOT NULL,
   notes TEXT
 );
@@ -252,6 +253,9 @@ CREATE TABLE IF NOT EXISTS loans (
   condition_in TEXT,
   notes TEXT,
   overrides TEXT DEFAULT '[]',
+  cancel_reason TEXT,
+  cancelled_by TEXT,
+  cancelled_at INTEGER,
   overdue_escalation INTEGER DEFAULT 0,
   last_overdue_notice_at INTEGER,
   created_at INTEGER NOT NULL,
@@ -533,7 +537,11 @@ CREATE TABLE IF NOT EXISTS inventory_audits (
   missing_count INTEGER DEFAULT 0,
   unexpected_count INTEGER DEFAULT 0,
   notes TEXT,
-  storage_filter TEXT
+  storage_filter TEXT,
+  start_note TEXT,
+  signature_png TEXT,
+  signed_at INTEGER,
+  signed_by TEXT
 );
 CREATE TABLE IF NOT EXISTS audit_entries (
   id TEXT PRIMARY KEY,
@@ -694,7 +702,7 @@ CREATE TABLE IF NOT EXISTS task_projects (
   key TEXT UNIQUE NOT NULL,
   name TEXT NOT NULL,
   description TEXT,
-  color TEXT DEFAULT '#5be3a6',
+  color TEXT DEFAULT '#1f5c43',
   owner_id TEXT,
   visibility TEXT DEFAULT 'members',
   status TEXT DEFAULT 'active',
@@ -723,7 +731,7 @@ CREATE TABLE IF NOT EXISTS task_columns (
   board_id TEXT NOT NULL,
   name TEXT NOT NULL,
   category TEXT DEFAULT 'backlog',
-  color TEXT DEFAULT '#5be3a6',
+  color TEXT DEFAULT '#1f5c43',
   wip_limit INTEGER,
   sort INTEGER DEFAULT 0,
   created_at INTEGER NOT NULL
@@ -745,14 +753,14 @@ CREATE TABLE IF NOT EXISTS task_labels (
   id TEXT PRIMARY KEY,
   project_id TEXT NOT NULL,
   name TEXT NOT NULL,
-  color TEXT DEFAULT '#5be3a6',
+  color TEXT DEFAULT '#1f5c43',
   created_at INTEGER NOT NULL,
   UNIQUE (project_id, name)
 );
 
 CREATE TABLE IF NOT EXISTS tasks (
   id TEXT PRIMARY KEY,
-  project_id TEXT NOT NULL,
+  project_id TEXT,
   board_id TEXT,
   column_id TEXT,
   sprint_id TEXT,

@@ -50,7 +50,7 @@ function ticketDetail(id: string, viewer?: any) {
   const ticket = q<any>(
     `SELECT t.*, c.name AS category_name, c.icon AS category_icon,
             u.display_name AS requester_name, u.username AS requester_username, u.role AS requester_role,
-            a.display_name AS assignee_name, r.name AS room_name, r.building AS room_building,
+            a.display_name AS assignee_name, CASE WHEN trim(coalesce(r.name,'')) GLOB '[0-9]*' AND trim(coalesce(r.name,'')) NOT GLOB '*[^0-9A-Za-z]*' THEN 'R' || trim(r.name) ELSE r.name END AS room_name, r.building AS room_building,
             r.floor AS room_floor
      FROM tickets t
      LEFT JOIN ticket_categories c ON c.key = t.category
@@ -120,7 +120,7 @@ GET(
     const total = q<any>(`SELECT count(*) AS c FROM tickets t WHERE ${where.join(" AND ")}`).get(...args)?.c || 0;
     const rows = q<any>(
       `SELECT t.*, c.name AS category_name, c.icon AS category_icon, u.display_name AS requester_name,
-              a.display_name AS assignee_name, r.name AS room_name, i.name AS item_name, i.inv_no AS item_inv_no,
+              a.display_name AS assignee_name, CASE WHEN trim(coalesce(r.name,'')) GLOB '[0-9]*' AND trim(coalesce(r.name,'')) NOT GLOB '*[^0-9A-Za-z]*' THEN 'R' || trim(r.name) ELSE r.name END AS room_name, i.name AS item_name, i.inv_no AS item_inv_no,
               (SELECT count(*) FROM attachments at WHERE at.entity_type='ticket' AND at.entity_id=t.id) AS attachment_count
        FROM tickets t LEFT JOIN ticket_categories c ON c.key = t.category
        LEFT JOIN users u ON u.id = t.created_by LEFT JOIN users a ON a.id = t.assigned_to
@@ -344,7 +344,7 @@ GET(
       const scope = ticketListScope(viewAll, ctx.user.id);
       const recent = q<any>(
         `SELECT t.id, t.code, t.title, t.description, t.status, t.priority, t.room_id, t.created_at, t.category,
-                c.name AS category_name, r.name AS room_name
+                c.name AS category_name, CASE WHEN trim(coalesce(r.name,'')) GLOB '[0-9]*' AND trim(coalesce(r.name,'')) NOT GLOB '*[^0-9A-Za-z]*' THEN 'R' || trim(r.name) ELSE r.name END AS room_name
          FROM tickets t LEFT JOIN ticket_categories c ON c.key = t.category LEFT JOIN rooms r ON r.id = t.room_id
          WHERE ${scope.where} ORDER BY t.created_at DESC LIMIT 150`
       ).all(...scope.args);
@@ -372,7 +372,7 @@ GET(
     requirePerm(ctx.user, "tickets.view_all");
     const rows = q<any>(
       `SELECT t.id, t.code, t.title, t.status, t.priority, t.created_at, t.updated_at, t.due_at, t.first_response_at,
-              t.resolved_at, t.assigned_to, t.room_id, r.name AS room_name,
+              t.resolved_at, t.assigned_to, t.room_id, CASE WHEN trim(coalesce(r.name,'')) GLOB '[0-9]*' AND trim(coalesce(r.name,'')) NOT GLOB '*[^0-9A-Za-z]*' THEN 'R' || trim(r.name) ELSE r.name END AS room_name,
               a.display_name AS assignee_name, a.role AS assignee_role
        FROM tickets t LEFT JOIN users a ON a.id = t.assigned_to LEFT JOIN rooms r ON r.id = t.room_id
        WHERE t.status IN ('open','in_progress','waiting') ORDER BY t.due_at ASC, t.created_at ASC`
@@ -849,7 +849,7 @@ GET(
     const hours = intParam(ctx.query.get("hours"), 24, 1, 24 * 30);
     const roomId = ctx.query.get("room_id");
     const rows = q<any>(
-      `SELECT ns.*, r.name AS room_name FROM network_samples ns LEFT JOIN rooms r ON r.id = ns.room_id
+      `SELECT ns.*, CASE WHEN trim(coalesce(r.name,'')) GLOB '[0-9]*' AND trim(coalesce(r.name,'')) NOT GLOB '*[^0-9A-Za-z]*' THEN 'R' || trim(r.name) ELSE r.name END AS room_name FROM network_samples ns LEFT JOIN rooms r ON r.id = ns.room_id
        WHERE ns.ts > ? ${roomId ? "AND ns.room_id = ?" : ""} ORDER BY ns.ts DESC LIMIT 500`
     ).all(now() - hours * 3600000, ...(roomId ? [roomId] : []));
     return ctx.json({ samples: rows.map((r) => ({ ...r, quality: scoreSample(r) })) });

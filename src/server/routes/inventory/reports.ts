@@ -9,7 +9,7 @@ GET(
     requirePerm(ctx.user, "inventory.view");
     const rows = q<any>(
       `SELECT i.inv_no, i.name, i.category, i.manufacturer, i.model, i.serial, i.barcode, i.nfc_uid, i.status, i.condition,
-              s.building, s.room, s.cabinet, s.shelf, i.value_cents, i.purchase_date, i.warranty_end, i.audience, i.notes
+              s.building, s.room, s.cabinet, coalesce(s.compartment, s.shelf) AS shelf, i.value_cents, i.purchase_date, i.warranty_end, i.audience, i.notes
        FROM items i LEFT JOIN storages s ON s.id = i.storage_id WHERE i.archived = 0 ORDER BY i.inv_no`
     ).all();
     return csvResponse(rows, `inventory-${new Date().toISOString().slice(0, 10)}.csv`);

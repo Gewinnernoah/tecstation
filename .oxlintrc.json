@@ -12,5 +12,5 @@
     "unicorn/no-new-array": "off",
     "unicorn/no-useless-fallback-in-spread": "off"
   },
-  "ignorePatterns": ["node_modules/**", ".build/**", "data/**"]
+  "ignorePatterns": ["node_modules/**", ".build/**", "data/**", "src/web/js/vendor/**"]
 }

@@ -34,6 +34,7 @@ import * as adminView from "../src/web/js/views/admin.js";
 import { renderPluginsPanel } from "../src/web/js/views/plugin-panel.js";
 import { roomComboboxHtml, roomComboboxOptions } from "../src/web/js/views/shared.js";
 import * as inventoryView from "../src/web/js/views/inventory.js";
+import { filtersHtml } from "../src/web/js/views/inventory-devices.js";
 import { auditFooterHtml, auditReportHtml, auditScannerHtml, auditsHtml, printAuditReport } from "../src/web/js/views/inventory-audits.js";
 import {
   PRIORITY,
@@ -318,6 +319,7 @@ describe("view registration", () => {
     expect(withMember).toContain('id="account-avatar-edit"');
     expect(withMember).toContain('<img src="/files/uploads/avatars/a.jpg"');
     expect(withMember).toContain('id="pw-current"');
+    expect(withMember).toContain('id="account-logout"');
     const forced = view.render({ ...data, me: { ...data.me, user: { ...data.me.user, must_change_password: 1 } } }, { has: () => false });
     expect(forced).not.toContain('id="pw-current"');
     expect(forced).toContain('id="pw-new"');
@@ -325,6 +327,7 @@ describe("view registration", () => {
     const without = view.render(data, { has: () => false });
     expect(without).not.toContain("E-Mail");
     expect(without).not.toContain("test@example.org");
+    expect(without).toContain('id="account-logout"');
   });
 
   test("renders the full user management page with escaped profile data", () => {
@@ -1073,6 +1076,7 @@ describe("view registration", () => {
     const html = auditReportHtml(data);
     expect(html).toContain("Inventurbericht");
     expect(html).toContain("Abgeschlossen");
+    expect(html).toContain("Abgeschlossen von");
     expect(html).toContain("Frau &lt;Team&gt;");
     expect(html).toContain("Hauptgebäude · TEC");
     expect(html).toContain("Fehlende Geräte (1)");
@@ -1082,7 +1086,9 @@ describe("view registration", () => {
     expect(html).toContain("SCAN-ALT-2");
     expect(html).toContain("&lt;FREMD&gt;");
     expect(html).toContain("Unbekannter Code");
-    expect(html).toContain("1.299");
+    expect(html).not.toContain("1.299");
+    expect(html).not.toContain("Risiko");
+    expect(html).not.toContain("Wert");
     expect(html).toContain("Nicht gescannt");
     expect(html).toContain("Nicht im erwarteten Bestand");
     expect(html).toContain("Kein Gerät mit diesem Code im Inventar");
@@ -1114,7 +1120,8 @@ describe("view registration", () => {
     expect(noExportFooter).not.toContain("export.csv");
     const runningFooter = auditFooterHtml({ id: "audit-12345678" }, exportCtx, true, true);
     expect(runningFooter).toContain('id="finish-audit"');
-    expect(runningFooter).toContain('id="print-audit"');
+    expect(runningFooter).not.toContain('id="print-audit"');
+    expect(runningFooter).not.toContain("export.csv");
     expect(runningFooter).toContain("Schließen");
 
     const list = auditsHtml(
@@ -1123,7 +1130,7 @@ describe("view registration", () => {
     );
     expect(list).not.toContain("<th>Unerwartet</th>");
     expect(list).toContain("Bericht");
-    expect(list).toContain("Den Bericht können Sie drucken");
+    expect(list).toContain("Bericht und CSV stehen erst nach Abschluss");
     expect(list).not.toContain("undefined");
 
     const scanner = auditScannerHtml();
@@ -1186,11 +1193,11 @@ describe("view registration", () => {
   });
 
   test("keeps the view facades and their tab registries stable", () => {
-    expect(inventoryView.TABS.map((tab) => tab.key)).toEqual(["devices", "map", "consumables", "audits", "repairs"]);
+    expect(inventoryView.TABS.map((tab) => tab.key)).toEqual(["devices", "map", "kits", "consumables", "audits", "repairs"]);
 
     const allPermissions = { has: () => true };
     const fullTabs = inventoryView.tabsHtml("devices", { items: { total: 7 } }, allPermissions);
-    for (const label of ["Geräte", "Lagerortkarte", "Verbrauchsmaterial", "Inventuren", "Reparaturen"])
+    for (const label of ["Geräte", "Lagerortkarte", "Geräte-Sets", "Verbrauchsmaterial", "Inventuren", "Reparaturen"])
       expect(fullTabs).toContain(label);
     expect(fullTabs).toContain('<span class="count">7</span>');
 
@@ -1200,6 +1207,18 @@ describe("view registration", () => {
     expect(limitedTabs).toContain("Lagerortkarte");
     expect(limitedTabs).not.toContain("Inventuren");
     expect(limitedTabs).not.toContain("Reparaturen");
+  });
+
+  test("highlights active inventory filters and offers a reset", () => {
+    const html = filtersHtml(
+      { summary: { status_counts: [], categories: [] }, storages: { storages: [] }, items: { total: 3 } },
+      { has: () => true },
+      new URLSearchParams("q=laptop&category=Audio")
+    );
+    expect(html).toContain('class="input-icon filter-active"');
+    expect(html).toContain('class="select filter-active" name="category"');
+    expect(html).toContain("2 Filter aktiv");
+    expect(html).toContain('id="filter-reset"');
   });
 });
 
@@ -1344,14 +1363,13 @@ describe("shared domain labels", () => {
     expect(html).toContain("notif-item--unread");
   });
 
-  test("opens the account menu from the topbar photo without a separate chevron", () => {
+  test("opens account settings directly from the topbar photo without a separate menu", () => {
     const html = shellHtml({
       me: { user: { id: "u1", display_name: "Frau Foto", role: "teacher", permissions: [], avatar_color: "#4fb3ff", avatar_url: "/files/uploads/avatars/a.jpg" }, schedule: {} },
       refs: { school: {}, branding: {} },
     });
-    expect(html).toContain('id="user-avatar"');
-    expect(html).toContain('title="Konto"');
-    expect(html).toContain('aria-label="Konto-Menü"');
+    expect(html).toContain('<button class="icon-btn avatar-trigger" id="user-avatar" type="button" title="Konto & Sicherheit" aria-label="Konto & Sicherheit">');
+    expect(html).not.toContain('title="Konto"');
     expect(html).not.toContain('id="user-open"');
     expect(html).not.toContain("user-menu-trigger");
     expect(html).toContain('<img src="/files/uploads/avatars/a.jpg"');
@@ -1636,7 +1654,7 @@ describe("media catalog reservation view", () => {
     expect(html).not.toContain("device-picker");
     expect(html).toContain('data-combobox="res-room"');
     expect(html).toContain('id="res-room-search"');
-    expect(html).toContain("204 · Hauptgebäude · 1. OG");
+    expect(html).toContain("R204 · Hauptgebäude · 1. OG");
     expect(html).toContain('value="Aula"');
     expect(html).not.toContain('<select class="select" id="res-room"');
   });
@@ -1648,7 +1666,7 @@ describe("media catalog reservation view", () => {
       null,
     ];
     expect(roomComboboxOptions(rooms)).toEqual([
-      { id: "r1", label: "Aula", sub: "204 · Hauptgebäude · 1. OG", keywords: "Aula 204 Hauptgebäude 1. OG" },
+      { id: "r1", label: "Aula", sub: "R204 · Hauptgebäude · 1. OG", keywords: "Aula 204 R204 Hauptgebäude 1. OG" },
       { id: "r2", label: "Physik", sub: "Nebengebäude", keywords: "Physik Nebengebäude" },
     ]);
     const html = roomComboboxHtml({ id: "test-room", rooms, value: "r1" } as any);

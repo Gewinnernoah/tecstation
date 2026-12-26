@@ -8,6 +8,24 @@ function storagePayload(id: string) {
   return `TEC:STORAGE:${id}`;
 }
 
+function clipText(value: any, max: number): string {
+  return String(value ?? "").trim().slice(0, max);
+}
+
+/** Resolve the optional room link so building and room always match the room list. */
+function storageRoomLink(body: any) {
+  const roomIdInput = String(body.room_id || "").trim();
+  if (roomIdInput) {
+    const room = q<any>("SELECT id, name, building FROM rooms WHERE id = ?").get(roomIdInput);
+    if (!room) throw bad("Raum nicht gefunden.", 400, "INVALID_ROOM");
+    return { roomId: room.id as string, building: clipText(room.building, 120), room: clipText(room.name, 120) || null };
+  }
+  const building = clipText(body.building, 120);
+  const room = clipText(body.room, 120) || null;
+  if (!building && !room) throw bad("Bitte einen Raum auswählen.", 400, "INVALID_BUILDING");
+  return { roomId: resolveRoomId(building, room), building, room };
+}
+
 function serializeStorage(row: any) {
   return { ...row, label: storageLabel(row), qr_payload: storagePayload(row.id) };
 }
@@ -49,7 +67,7 @@ GET("/api/inventory/storages", async (ctx) => {
   requirePerm(ctx.user, "inventory.view");
   const rows = q<any>(
     `SELECT s.*, count(i.id) AS item_count FROM storages s LEFT JOIN items i ON i.storage_id = s.id AND i.archived = 0
-     GROUP BY s.id ORDER BY s.building, s.room, s.cabinet, s.shelf`
+     GROUP BY s.id ORDER BY s.building, s.room, s.cabinet, coalesce(s.compartment, s.shelf)`
   ).all();
   return ctx.json({ storages: rows.map(serializeStorage) });
 });
@@ -183,7 +201,7 @@ GET(
   "/api/inventory/map",
   async (ctx) => {
     requirePerm(ctx.user, "inventory.view");
-    const storages = q<any>("SELECT * FROM storages ORDER BY building, room, cabinet, shelf").all();
+    const storages = q<any>("SELECT * FROM storages ORDER BY building, room, cabinet, coalesce(compartment, shelf)").all();
     const items = q<any>("SELECT id, inv_no, name, category, status, storage_id FROM items WHERE archived = 0").all();
     const byBuilding: Record<string, any> = {};
     for (const s of storages) {
@@ -215,24 +233,25 @@ POST(
   async (ctx) => {
     requirePerm(ctx.user, "inventory.manage");
     const body = await ctx.body();
-    if (!String(body.building || "").trim()) throw bad("Bitte ein Gebäude angeben.", 400, "INVALID_BUILDING");
     const id = uid();
-    const building = String(body.building).trim();
-    const room = String(body.room || "").trim() || null;
-    const roomId = resolveRoomId(building, room);
-    const label = [building, room, body.cabinet, body.shelf].filter(Boolean).join(" · ");
-    q("INSERT INTO storages (id, building, room, room_id, cabinet, shelf, code, notes) VALUES (?,?,?,?,?,?,?,?)").run(
+    const link = storageRoomLink(body);
+    const cabinet = clipText(body.cabinet, 80) || null;
+    const compartment = clipText(body.compartment ?? body.fach, 40) || null;
+    const shelf = clipText(body.shelf, 80) || null;
+    const label = storageLabel({ building: link.building, room: link.room, cabinet, compartment, shelf });
+    q("INSERT INTO storages (id, building, room, room_id, cabinet, shelf, compartment, code, notes) VALUES (?,?,?,?,?,?,?,?,?)").run(
       id,
-      building,
-      room,
-      roomId,
-      String(body.cabinet || "").trim() || null,
-      String(body.shelf || "").trim() || null,
-      String(body.code || label).trim(),
-      String(body.notes || "").trim() || null
+      link.building,
+      link.room,
+      link.roomId,
+      cabinet,
+      shelf,
+      compartment,
+      clipText(body.code, 160) || label,
+      clipText(body.notes, 500) || null
     );
     audit(ctx.user.id, "storage.created", "storage", id, { label }, ctx.ip);
-    return ctx.json({ ok: true, id, label, room_id: roomId }, 201);
+    return ctx.json({ ok: true, id, label, room_id: link.roomId }, 201);
   },
   { permission: "inventory.manage" }
 );
@@ -244,25 +263,38 @@ PATCH(
     const row = q<any>("SELECT * FROM storages WHERE id = ?").get(ctx.params.id);
     if (!row) throw bad("Lagerort nicht gefunden.", 404, "NOT_FOUND");
     const body = await ctx.body();
-    const building = String(body.building ?? row.building ?? "").trim();
-    if (!building) throw bad("Bitte ein Gebäude angeben.", 400, "INVALID_BUILDING");
-    const room = body.room === undefined ? row.room : String(body.room || "").trim() || null;
-    const textChanged = building !== row.building || room !== row.room;
-    // Keep an existing link when only unrelated fields change; re-resolve when
-    // the location text is edited.
-    const roomId = textChanged ? resolveRoomId(building, room) : row.room_id || resolveRoomId(building, room);
-    q("UPDATE storages SET building = ?, room = ?, room_id = ?, cabinet = ?, shelf = ?, code = ?, notes = ? WHERE id = ?").run(
-      building,
-      room,
-      roomId,
-      body.cabinet ?? row.cabinet,
-      body.shelf ?? row.shelf,
-      body.code ?? row.code,
-      body.notes ?? row.notes,
+    let link;
+    if (body.room_id) {
+      link = storageRoomLink(body);
+    } else {
+      const building = clipText(body.building ?? row.building, 120);
+      const room = body.room === undefined ? row.room : clipText(body.room, 120) || null;
+      if (!building && !room) throw bad("Bitte einen Raum auswählen.", 400, "INVALID_BUILDING");
+      const textChanged = building !== row.building || room !== row.room;
+      // Keep an existing link when only unrelated fields change; re-resolve when
+      // the location text is edited.
+      const roomId = textChanged ? resolveRoomId(building, room) : row.room_id || resolveRoomId(building, room);
+      link = { roomId, building, room };
+    }
+    const cabinet = body.cabinet === undefined ? row.cabinet : clipText(body.cabinet, 80) || null;
+    const compartment = body.compartment === undefined && body.fach === undefined
+      ? row.compartment ?? null
+      : clipText(body.compartment ?? body.fach, 40) || null;
+    const shelf = body.shelf === undefined ? row.shelf : clipText(body.shelf, 80) || null;
+    const label = storageLabel({ building: link.building, room: link.room, cabinet, compartment, shelf });
+    q("UPDATE storages SET building = ?, room = ?, room_id = ?, cabinet = ?, shelf = ?, compartment = ?, code = ?, notes = ? WHERE id = ?").run(
+      link.building,
+      link.room,
+      link.roomId,
+      cabinet,
+      shelf,
+      compartment,
+      body.code === undefined ? row.code : clipText(body.code, 160) || label,
+      body.notes === undefined ? row.notes : clipText(body.notes, 500) || null,
       row.id
     );
-    audit(ctx.user.id, "storage.updated", "storage", row.id, body, ctx.ip);
-    return ctx.json({ ok: true });
+    audit(ctx.user.id, "storage.updated", "storage", row.id, { ...body, label }, ctx.ip);
+    return ctx.json({ ok: true, label, room_id: link.roomId });
   },
   { permission: "inventory.manage" }
 );

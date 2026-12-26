@@ -521,7 +521,7 @@ export default function register(host) {
           </div>
           <div class="page-actions">
             <span class="faint tiny">${esc(formatDateKey(vm.today))}</span>
-            <a class="btn btn--soft" href="#/my-day">Mein Tag</a>
+            <a class="btn btn--soft" href="#/dashboard">Übersicht</a>
             <a class="btn btn--soft" href="#/plugins/today-overview/display" target="_blank" rel="noopener">Auf eigenem Display öffnen</a>
             <button class="btn btn--soft" type="button" id="today-refresh">Aktualisieren</button>
           </div>

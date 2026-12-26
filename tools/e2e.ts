@@ -585,7 +585,7 @@ async function run() {
     await go("/vault");
     await waitFor(`document.querySelector("#view-root .page") && document.body.innerText.includes("Erweiterung nicht installiert") && document.body.innerText.includes("tecstation-plugin-password-manager")`, "Passwortmanager-Hinweis");
     await go("/my-day");
-    await waitFor(`document.body.innerText.includes("Mein Tag")`, "Mein Tag");
+    await waitFor(`location.hash === "#/dashboard" && document.body.innerText.includes("Heute")`, "Mein Tag in Übersicht");
     await go("/scan");
     await waitFor(`document.querySelector("#mobile-scan-input")`, "Mobiler Scan");
     await go("/admin/audit");
@@ -848,9 +848,13 @@ async function run() {
     await pressEnter("#audit-scan");
     await waitFor(`[...document.querySelectorAll("#toast-root .toast")].some((el) => /gescannt/.test(el.innerText))`, "Gerät inventarisiert", 15000);
     await click("#finish-audit");
-    await waitFor(`Boolean(document.querySelector("#confirm-yes"))`, "Inventur abschließen bestätigen");
-    await click("#confirm-yes");
-    await waitFor(`!document.querySelector(".modal-backdrop") && [...document.querySelectorAll("#toast-root .toast")].some((el) => /Inventur abgeschlossen/.test(el.innerText))`, "Inventur abgeschlossen", 15000);
+    await waitFor(`Boolean(document.querySelector("#audit-signature")) && Boolean(document.querySelector("#audit-signature-save"))`, "Inventur unterschreiben", 15000);
+    await drawSignature("#audit-signature");
+    await click("#audit-signature-save");
+    await waitFor(`[...document.querySelectorAll("#toast-root .toast")].some((el) => /Inventur abgeschlossen/.test(el.innerText))`, "Inventur abgeschlossen", 15000);
+    await waitFor(`Boolean(document.querySelector(".audit-report-preview"))`, "Inventurbericht nach Abschluss", 15000);
+    await click(".modal-foot [data-close]");
+    await waitFor(`!document.querySelector(".modal-backdrop")`, "Inventurdialog geschlossen", 15000);
     await waitFor(`document.querySelector("#view-root")?.innerText.includes("Abgeschlossen")`, "Abgeschlossene Inventur in der Liste", 15000);
   });
 
@@ -873,9 +877,11 @@ async function run() {
     await waitFor(`!document.querySelector(".modal-backdrop") && Boolean(document.querySelector("#disable-2fa"))`, "2FA aktiv");
     const twoFactor = await browserJson("/api/auth/2fa");
     if (!twoFactor.enabled) throw new Error("2FA ist nach der Einrichtung nicht aktiv.");
+    await go("/dashboard");
+    await waitFor(`location.hash === "#/dashboard" && Boolean(document.querySelector(".dash-shortcuts"))`, "Dashboard vor Abmeldung");
     await click("#user-avatar");
-    await waitFor(`Boolean(document.querySelector("#logout-btn"))`, "Kontomenü");
-    await click("#logout-btn");
+    await waitFor(`location.hash === "#/account" && Boolean(document.querySelector("#account-logout"))`, "Kontoseite nach Konto-Symbol", 15000);
+    await click("#account-logout");
     await waitFor(`Boolean(document.querySelector("#login-form"))`, "Anmeldeseite nach Abmeldung", 15000);
     await setValue("#username", "e2e.admin");
     await setValue("#password", password);

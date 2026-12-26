@@ -1,6 +1,6 @@
 import { api } from "../api.js";
 import { page } from "../router.js";
-import { badge, confirmDialog, emptyState, esc, fmtDateTime, fmtTime, icon, itemStatusBadge, loanStatusBadge, openModal, timeAgo, toast } from "../ui.js";
+import { badge, emptyState, esc, fmtDateTime, fmtTime, icon, itemStatusBadge, loanStatusBadge, openModal, timeAgo, toast } from "../ui.js";
 import { conditionBadge, openIssueLoan, openReturnLoan, pageHeader, printLoanReceipt } from "./shared.js";
 
 var FILTERS = [
@@ -129,18 +129,29 @@ page("/loans", {
   render(data, ctx) {
     const staff = ctx.has("lending.view_all");
     const loans = data.loans || [];
+    const mine = staff && data.mine;
+    const mineQuery = mine ? "&mine=1" : staff ? "&mine=0" : "";
     return `<div class="page">
       ${pageHeader({
-      title: staff ? "Alle Ausleihen" : "Meine Ausleihen",
-      sub: "Reservierungen, Übergaben und Rückgaben – mit Unterschriften und Zuordnung zum Personal.",
+      title: staff ? (mine ? "Meine Ausleihen" : "Alle Ausleihen") : "Meine Ausleihen",
+      sub: mine || !staff ? "Ihre Reservierungen, Übergaben und Rückgaben im Überblick." : "Reservierungen, Übergaben und Rückgaben aller Lehrkräfte – mit Zuordnung zum Personal.",
       actions: `${ctx.has("inventory.view") ? `<a class="btn" href="#/calendar">${icon("calendar", 16)} Kalender</a>${ctx.user?.role !== "teacher" ? `<a class="btn btn--primary" href="#/reserve">${icon("plus", 16)} Reservieren</a>` : ""}` : ""}`
     })}
+      ${staff ? `<div class="card card--soft mb-2"><div class="card-body" style="padding:10px 12px">
+        <div class="row between" style="flex-wrap:wrap;gap:10px">
+          <div class="row" style="gap:8px;flex-wrap:wrap" role="group" aria-label="Umfang der Ausleihen">
+            <a class="btn ${!mine ? "btn--primary" : "btn--soft"}" id="loans-scope-all" href="#/loans?filter=${data.filter}&mine=0" aria-pressed="${!mine}">${icon("users", 15)} Alle Ausleihen</a>
+            <a class="btn ${mine ? "btn--primary" : "btn--soft"}" id="loans-scope-mine" href="#/loans?filter=${data.filter}&mine=1" aria-pressed="${mine}">${icon("users", 15)} Meine Ausleihen</a>
+          </div>
+          <span class="chip ${mine ? "chip--active" : ""}">${icon("filter", 13)} ${mine ? "Ansicht: Nur meine Ausleihen" : "Ansicht: Alle Ausleihen"}</span>
+        </div>
+        <div class="hint mt-1">${mine ? "Sie sehen nur Ausleihen, bei denen Sie selbst die Lehrkraft sind." : "Sie sehen die Ausleihen aller Lehrkräfte."}</div>
+      </div></div>` : ""}
       <div class="toolbar">
-        <div class="tabs" style="margin:0;border:0;padding:0">
-          ${FILTERS.map((filter) => `<a class="tab ${filter.key === data.filter ? "active" : ""}" href="#/loans?filter=${filter.key}${data.mine ? "&mine=1" : ""}">${esc(filter.label)}</a>`).join("")}
+        <div class="tabs" style="margin:0;border:0;padding:0" role="tablist" aria-label="Statusfilter">
+          ${FILTERS.map((filter) => `<a class="tab ${filter.key === data.filter ? "active" : ""}" href="#/loans?filter=${filter.key}${mineQuery}" aria-current="${filter.key === data.filter ? "page" : "false"}">${esc(filter.label)}</a>`).join("")}
         </div>
         <span class="grow"></span>
-        ${staff ? `<a class="chip chip--button ${data.mine ? "chip--active" : ""}" href="#/loans?filter=${data.filter}${data.mine ? "" : "&mine=1"}">${icon("users", 13)} Nur meine</a>` : ""}
         <span class="faint tiny">${data.total} ${data.total === 1 ? "Ausleihe" : "Ausleihen"}</span>
       </div>
       <div class="card">
@@ -176,7 +187,7 @@ page("/loans/:id", {
       <a class="btn" href="#/loans">${icon("arrow-left", 15)} Ausleihen</a>
       ${loan.issued_at ? `<button class="btn btn--soft" id="print-receipt">${icon("printer", 15)} Beleg</button>` : ""}
       ${isOwner && out ? `<button class="btn btn--soft" id="extend-loan" ${hasPendingReturn ? `disabled title="Solange eine Rückgabe gemeldet ist, ist keine Verlängerung möglich."` : ""}>${icon("clock", 15)} Verlängern</button>` : ""}
-      ${open && (loan.teacher_id === ctx.user.id || ctx.has("lending.view_all")) ? `<button class="btn btn--soft" id="cancel-loan">${icon("x", 15)} Abbrechen</button>` : ""}
+      ${open && (loan.teacher_id === ctx.user.id || ctx.has("lending.view_all")) ? `<button class="btn btn--soft" id="cancel-loan">${icon("x", 15)} Stornieren</button>` : ""}
       ${loan.status === "requested" && canApprove ? `<button class="btn btn--soft" id="reject-loan">Ablehnen</button><button class="btn btn--primary" id="approve-loan">${icon("check", 15)} Genehmigen</button>` : ""}
       ${loan.status === "approved" && canProcess ? `<button class="btn btn--primary" id="issue-loan">${icon("fingerprint", 15)} Ausgeben</button>` : ""}
       ${out && canProcess ? `<button class="btn btn--primary" id="return-loan">${icon("refresh", 15)} Rückgabe bearbeiten</button>` : ""}`;
@@ -184,7 +195,8 @@ page("/loans/:id", {
       ["Angefragt", loan.created_at, loan.requested_by_name || loan.teacher_name],
       loan.approved_at ? ["Genehmigt", loan.approved_at, loan.approved_by_name] : null,
       loan.issued_at ? ["Ausgegeben", loan.issued_at, loan.issued_by_name] : null,
-      loan.returned_at ? ["Zurückgegeben", loan.returned_at, loan.returned_by_name] : null
+      loan.returned_at ? ["Zurückgegeben", loan.returned_at, loan.returned_by_name] : null,
+      loan.status === "cancelled" ? ["Storniert", loan.cancelled_at || loan.updated_at, loan.cancelled_by_name] : null
     ].filter(Boolean);
     return `<div class="page">
       ${pageHeader({
@@ -196,6 +208,7 @@ page("/loans/:id", {
 
       ${loan.status === "overdue" ? `<div class="note note--danger">${icon("alert", 16)}<div><b>Überfällig</b> seit ${esc(fmtDateTime(loan.due_at))}. Kontaktieren Sie die Lehrkraft; Rückgaben müssen vom Personal bearbeitet werden.</div></div>` : ""}
       ${loan.overrides?.length ? `<div class="note note--warn">${icon("alert", 15)}<div><b>Ausnahme außerhalb der Pause:</b> ${esc(loan.overrides.map((o) => o.reason || o).join("; "))}</div></div>` : ""}
+      ${loan.status === "cancelled" ? `<div class="note note--warn">${icon("x", 15)}<div><b>Storniert</b>${loan.cancelled_at ? ` am ${esc(fmtDateTime(loan.cancelled_at))}` : ""}${loan.cancelled_by_name ? ` von ${esc(loan.cancelled_by_name)}` : ""}${loan.cancel_reason ? ` · Grund: ${esc(loan.cancel_reason)}` : ""}</div></div>` : ""}
 
       <div class="widgets">
         <div class="card w-8">
@@ -320,17 +333,37 @@ page("/loans/:id", {
         }
       });
     });
-    root.querySelector("#cancel-loan")?.addEventListener("click", async () => {
-      const ok = await confirmDialog({ title: "Reservierung stornieren?", text: "Die Geräte werden für andere Lehrkräfte freigegeben.", confirmLabel: "Reservierung stornieren", danger: true });
-      if (!ok)
-        return;
-      try {
-        await api.post(`/api/lending/loans/${loan.id}/cancel`, {});
-        toast("Reservierung storniert");
-        ctx.refresh();
-      } catch (err) {
-        toast(err.message, "error");
-      }
+    root.querySelector("#cancel-loan")?.addEventListener("click", () => {
+      openModal({
+        title: "Reservierung stornieren",
+        size: "narrow",
+        body: `<p class="small muted">Die Geräte werden für andere Lehrkräfte freigegeben. Die Stornierung wird mit Grund protokolliert.</p>
+          <div class="field mt-2"><label for="cancel-reason">Grund der Stornierung *</label><textarea class="textarea" id="cancel-reason" maxlength="500" required placeholder="z. B. Unterrichtsstunde entfällt"></textarea><div class="hint" id="cancel-reason-error"></div></div>`,
+        footer: `<button class="btn" data-close>Abbrechen</button><button class="btn btn--danger" id="cancel-confirm">Reservierung stornieren</button>`,
+        onMount: (modal, close) => {
+          modal.querySelector("#cancel-confirm").addEventListener("click", async () => {
+            const reasonInput = modal.querySelector("#cancel-reason");
+            const errorBox = modal.querySelector("#cancel-reason-error");
+            const reason = reasonInput.value.trim();
+            if (reason.length < 3) {
+              errorBox.textContent = "Bitte einen Grund angeben (mindestens 3 Zeichen).";
+              errorBox.className = "hint danger-text";
+              reasonInput.focus();
+              return;
+            }
+            try {
+              await api.post(`/api/lending/loans/${loan.id}/cancel`, { reason });
+              toast("Reservierung storniert");
+              close();
+              ctx.refresh();
+            } catch (err) {
+              errorBox.textContent = err.message;
+              errorBox.className = "hint danger-text";
+              toast(err.message, "error");
+            }
+          });
+        }
+      });
     });
     root.querySelector("#loan-comment")?.addEventListener("submit", async (event) => {
       event.preventDefault();

@@ -2,7 +2,7 @@ import { api } from "../api.js";
 import { page } from "../router.js";
 import { comboboxHtml, emptyState, esc, fmtDateTime, icon, itemStatusBadge, loanStatusBadge, openModal, scanFeedback, timeAgo, toast, validateCombobox, withBusy } from "../ui.js";
 import { openKioskWindow } from "../kiosk-window.js";
-import { bindScanner, openIssueLoan, openReturnLoan, pageHeader, roomComboboxHtml, scanPane, scanResultCard } from "./shared.js";
+import { bindScanNameSearch, bindScanner, openIssueLoan, openReturnLoan, pageHeader, roomComboboxHtml, scanPane, scanResultCard, scanSuggestionHtml } from "./shared.js";
 
 var TABS = [
   { key: "requests", label: "Anfragen", icon: "send" },
@@ -139,31 +139,20 @@ function quickLend(item, ctx) {
       <form id="quick-lend" class="form-grid">
         <div class="field span-2"><label for="teacher_id-search">Lehrkraft *</label>${comboboxHtml({ id: "teacher_id", name: "teacher_id", options: peopleOptions, placeholder: "Name der Lehrkraft eintippen und aus Treffern wählen …", emptyHint: "Bitte Namen eingeben, um passende Personen zu sehen." })}</div>
         <div class="field"><label for="room_id-search">Raum</label>${roomComboboxHtml({ id: "room_id", name: "room_id", allowEmpty: true, rooms })}</div>
-        <div class="field"><label>Dauer</label><select class="select" name="duration" id="ql-duration">
-          <option value="45">Einzelstunde (45 Min.)</option>
-          <option value="90" selected>Doppelstunde (90 Min.)</option>
-          <option value="135">Dreifachstunde (135 Min.)</option>
-          <option value="custom">Eigene Rückgabezeit…</option>
-        </select></div>
-        <div class="field span-2" id="ql-custom" hidden><label>Rückgabe bis</label><input class="input" type="datetime-local" name="due_at" /></div>
+        <div class="field span-2"><label>Rückgabe</label><div class="note note--info" id="ql-auto-due">${icon("clock", 15)}<div>Rückgabe automatisch: Ende der nächsten großen Pause, sonst am darauffolgenden Tag.</div></div></div>
         <div class="field span-all"><label>Zweck</label><input class="input" name="purpose" placeholder="z. B. Präsentation in der 8b" /></div>
       </form>
       <div id="ql-conflicts" class="mt-2"></div>
       <div class="note note--ok mt-2">${icon("fingerprint", 15)}<div>Im nächsten Schritt wird die Unterschrift der Lehrkraft zur Bestätigung erfasst; sie wird nicht gespeichert. Die Übergabe wird mit Ihrem Team-Konto verknüpft.</div></div>`,
     footer: `<button class="btn" data-close>Abbrechen</button><button class="btn btn--primary" id="ql-create">${icon("arrow-right", 15)} Anlegen & unterschreiben</button>`,
-    onMount: (modal, close) => {
-      const durationSelect = modal.querySelector("#ql-duration");
+    onMount: async (modal, close) => {
       const form = modal.querySelector("#quick-lend");
       const conflictBox = modal.querySelector("#ql-conflicts");
+      const dueBox = modal.querySelector("#ql-auto-due");
+      let autoDue = null;
       const checkQuickConflicts = async () => {
-        const custom = durationSelect.value === "custom";
         const start = Date.now();
-        let due = start + Number(durationSelect.value || 90) * 60000;
-        if (custom && form.due_at.value) due = new Date(form.due_at.value).getTime();
-        if (!Number.isFinite(due) || due <= start) {
-          conflictBox.innerHTML = "";
-          return;
-        }
+        const due = autoDue?.due_at || start + 90 * 60000;
         try {
           const result = await api.get("/api/lending/conflict-check", {
             item_ids: item.id,
@@ -181,33 +170,30 @@ function quickLend(item, ctx) {
           conflictBox.innerHTML = "";
         }
       };
-      durationSelect.addEventListener("change", () => {
-        modal.querySelector("#ql-custom").hidden = durationSelect.value !== "custom";
-        void checkQuickConflicts();
-      });
+      try {
+        autoDue = await api.get("/api/lending/auto-due");
+        if (dueBox && autoDue?.due_at) {
+          const kind = autoDue.kind === "big_break" ? `nächste große Pause (${autoDue.label || "Pause"})` : "Folgetag";
+          dueBox.innerHTML = `${icon("clock", 15)}<div><b>Rückgabe automatisch:</b> ${esc(fmtDateTime(autoDue.due_at))} <span class="faint tiny">· ${esc(kind)}</span></div>`;
+        }
+      } catch {
+        /* the server still computes the automatic return time */
+      }
       form.room_id.addEventListener("change", () => void checkQuickConflicts());
-      form.due_at.addEventListener("change", () => void checkQuickConflicts());
       void checkQuickConflicts();
       modal.querySelector("#ql-create").addEventListener("click", async () => {
         const form = modal.querySelector("#quick-lend");
         if (!validateCombobox(modal, "room_id", { allowEmpty: true })) return;
         if (!form.reportValidity())
           return;
-        const custom = durationSelect.value === "custom";
-        const due = form.due_at.value ? new Date(form.due_at.value) : null;
-        if (custom && (!due || due.getTime() <= Date.now())) {
-          toast("Bitte einen Rückgabezeitpunkt in der Zukunft wählen.", "warn");
-          return;
-        }
         try {
+          if (!validateCombobox(modal, "teacher_id")) return;
           const result = await api.post("/api/lending/loans", {
             items: [item.id],
             teacher_id: form.teacher_id.value,
             room_id: form.room_id.value || null,
             purpose: form.purpose.value.trim(),
             starts_at: Date.now(),
-            duration_minutes: custom ? Math.max(15, Math.round((due.getTime() - Date.now()) / 60000)) : Number(durationSelect.value),
-            due_at: custom ? due.getTime() : undefined,
             auto_approve: true
           });
           close();
@@ -262,7 +248,8 @@ page("/lending", {
         <div class="card">
           <div class="card-head">${icon("scan", 17)}<h3>Scan-Station</h3><span class="grow"></span><span class="faint tiny">Tastatur-Scanner unterstützt</span></div>
           <div class="card-body">
-            ${scanPane({ id: "desk-scan", title: "Gerät scannen", hint: "Barcode, NFC-Tag oder Inventarnummer" })}
+            ${scanPane({ id: "desk-scan", title: "Gerät scannen oder nach Namen suchen", hint: "Barcode, NFC-Tag, Inventarnummer oder Gerätename" })}
+            <div id="desk-scan-suggestions" class="mt-1"></div>
             <div id="scan-output" class="mt-2"><div class="faint small">Scannen Sie ein Gerät, um Verfügbarkeit, Regalposition und die nächste Aktion zu sehen.</div></div>
           </div>
         </div>
@@ -336,6 +323,17 @@ page("/lending", {
       output.innerHTML = `<div class="skeleton skeleton-line" style="height:80px"></div>`;
       try {
         const result = await api.get("/api/lending/scan", { code });
+        if (!result.item) {
+          const matches = result.matches || [];
+          scanFeedback(false, "Kein Gerät gefunden");
+          output.innerHTML = matches.length
+            ? `<div class="note note--info">${icon("search", 15)}<div>Kein exakter Treffer für „${esc(code)}“. Bitte das passende Gerät auswählen.</div></div>${scanSuggestionHtml(matches)}`
+            : `<div class="note note--danger">${icon("alert", 15)}<div>Kein Gerät gefunden für „${esc(code)}“.</div></div>`;
+          output.querySelectorAll("[data-scan-match]").forEach((button) =>
+            button.addEventListener("click", () => handle(button.getAttribute("data-scan-match") || "")));
+          input?.focus();
+          return;
+        }
         const item = result.item;
         const actions = `${ctx.has("inventory.view") && ctx.user?.role !== "teacher" ? `<a class="btn btn--sm" href="#/inventory/${esc(item.id)}">${icon("box", 13)} Gerät öffnen</a>` : ""}
           ${result.active_loan ? `<button class="btn btn--sm btn--primary" data-scan-return="${esc(result.active_loan.id)}">${icon("refresh", 13)} Rückgabe starten</button>` : ""}
@@ -368,6 +366,7 @@ page("/lending", {
     };
     if (input) {
       bindScanner(input, handle);
+      bindScanNameSearch(input, { container: root.querySelector("#desk-scan-suggestions"), onPick: (value) => handle(value) });
       root.querySelector("#desk-scan-nfc")?.addEventListener("click", () => {
         toast("NFC-Tag an den Leser halten – die Kennung wird in das Feld eingetragen.", "info");
         input.focus();

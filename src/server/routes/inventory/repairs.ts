@@ -148,7 +148,7 @@ GET(
     requirePerm(ctx.user, "inventory.view");
     const row = q<any>(
       `SELECT r.*, i.name AS item_name, i.inv_no, i.serial AS item_serial, i.category, i.manufacturer, i.model,
-              u.display_name AS reporter_name, s.building, s.room, s.cabinet, s.shelf
+              u.display_name AS reporter_name, s.building, s.room, s.cabinet, s.shelf, s.compartment
        FROM repairs r JOIN items i ON i.id = r.item_id LEFT JOIN users u ON u.id = r.reported_by
        LEFT JOIN storages s ON s.id = i.storage_id WHERE r.id = ?`
     ).get(ctx.params.id);

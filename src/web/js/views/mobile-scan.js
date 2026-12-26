@@ -1,7 +1,7 @@
 import { api } from "../api.js";
 import { page } from "../router.js";
 import { badge, emptyState, esc, fmtTime, icon, itemStatusBadge, ITEM_STATUS, scanFeedback, toast } from "../ui.js";
-import { pageHeader } from "./shared.js";
+import { bindScanNameSearch, pageHeader } from "./shared.js";
 import { cameraActiveHtml, cameraButtonHtml, cameraErrorHtml, cameraPanelHtml, createCameraScanner } from "../camera-scan.js";
 
 let activeScanner = null;
@@ -85,14 +85,15 @@ page("/scan", {
           </div>
 
           <div class="scanner scan-mobile-scanner">
-            <input class="input scan-input scan-mobile-input" id="mobile-scan-input" autocomplete="off" autocapitalize="characters" spellcheck="false" enterkeyhint="done" placeholder="Code scannen oder eingeben…" aria-label="Scan-Code" />
+            <input class="input scan-input scan-mobile-input" id="mobile-scan-input" autocomplete="off" autocapitalize="characters" spellcheck="false" enterkeyhint="done" placeholder="Code scannen oder Gerätenamen eingeben…" aria-label="Scan-Code" />
+            <div id="mobile-scan-suggestions" class="mt-1"></div>
             <div class="row row--wrap mt-2" style="gap:8px">
               <button class="btn btn--primary btn--lg grow" type="button" id="mobile-scan-submit">${icon("scan", 18)} Prüfen</button>
               ${cameraButtonHtml({ id: "mobile-camera-btn" })}
               <button class="btn btn--lg btn--ghost" type="button" id="mobile-clear">${icon("refresh", 16)} Leeren</button>
             </div>
             ${cameraPanelHtml({ wrapId: "mobile-camera-wrap", videoId: "mobile-camera", stopId: "mobile-camera-stop" })}
-            <div class="scanner-hint"><span>Enter drücken nach dem Scannen</span><span>Handscanner und Tastatur werden unterstützt</span></div>
+            <div class="scanner-hint"><span>Enter drücken nach dem Scannen</span><span>Name eintippen zeigt passende Geräte</span></div>
           </div>
 
           <div id="mobile-scan-status" class="mt-2" role="status" aria-live="polite"></div>
@@ -162,10 +163,10 @@ page("/scan", {
       input.placeholder = mode === "audit"
         ? "Inventarnummer, Barcode oder NFC scannen…"
         : mode === "lending"
-          ? "Gerät scannen (Ausleihe)…"
+          ? "Gerät scannen oder Namen eingeben (Ausleihe)…"
           : mode === "relocate"
-            ? pendingRelocateItem ? "Regal- oder Schrank-Etikett scannen…" : "Gerät scannen…"
-            : "Inventarnummer, Barcode oder NFC scannen…";
+            ? pendingRelocateItem ? "Regal- oder Schrank-Etikett scannen…" : "Gerät scannen oder Namen eingeben…"
+            : "Name, Inventarnummer, Barcode oder NFC eingeben…";
       input.setAttribute("aria-label", mode === "relocate" ? (pendingRelocateItem ? "Etikett des neuen Lagerorts scannen" : "Gerät scannen") : input.placeholder);
     };
     const updateRelocateUi = () => {
@@ -301,6 +302,10 @@ page("/scan", {
       }
       try {
         const result = mode === "lending" ? await api.get("/api/lending/scan", { code }) : await api.get("/api/inventory/lookup", { code });
+        if (!result.item) {
+          const names = (result.matches || []).map((match) => `${match.name} (${match.inv_no})`);
+          throw new Error(`Kein Gerät gefunden für „${code}“.${names.length ? ` Ähnliche Geräte: ${names.join(", ")}` : ""}`);
+        }
         const item = result.item;
         const active = result.active_loan;
         const reserved = result.reserved_for;
@@ -329,6 +334,28 @@ page("/scan", {
       }
       focusInput();
     };
+
+    bindScanNameSearch(input, {
+      container: root.querySelector("#mobile-scan-suggestions"),
+      fetcher: async (query) => {
+        if (mode === "audit") return [];
+        if (mode === "lending") {
+          const result = await api.get("/api/lending/scan", { code: query });
+          return result.matches || [];
+        }
+        if (mode === "relocate" && pendingRelocateItem) return [];
+        const data = await api.get("/api/inventory/items", { q: query, limit: 8, sort: "name" });
+        return (data.items || []).map((item) => ({
+          id: item.id,
+          inv_no: item.inv_no,
+          name: item.name,
+          category: item.category,
+          status: item.status,
+          storage_label: item.storage_label
+        }));
+      },
+      onPick: (value) => void processCode(value)
+    });
 
     const scanner = createCameraScanner({
       video: cameraVideo,

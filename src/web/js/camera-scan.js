@@ -1,6 +1,8 @@
+import jsQR from "./vendor/jsqr.js";
 import { esc, icon } from "./ui.js";
 
-const UNSUPPORTED_MESSAGE = "Kamera-Scan wird von diesem Browser nicht unterstützt. Bitte Handscanner oder manuelle Eingabe nutzen.";
+const UNSUPPORTED_MESSAGE =
+  "Kamera-Scan wird von diesem Browser oder ohne sichere Verbindung nicht unterstützt. Bitte HTTPS/localhost, Handscanner oder manuelle Eingabe nutzen.";
 
 /**
  * @param {{ id: string, label?: string, className?: string, size?: number }} options
@@ -29,8 +31,19 @@ function cameraActiveHtml() {
  */
 function cameraErrorHtml(message, { unsupported = false } = {}) {
   if (unsupported)
-    return `<div class="note note--warn">${icon("camera", 15)}<div><b>Kamera-Scan wird von diesem Browser nicht unterstützt.</b> Bitte Handscanner oder manuelle Eingabe nutzen.</div></div>`;
+    return `<div class="note note--warn">${icon("camera", 15)}<div><b>Kamera-Scan wird hier nicht unterstützt.</b> Bitte die Seite über HTTPS oder localhost öffnen, einen Handscanner oder die manuelle Eingabe nutzen.</div></div>`;
   return `<div class="note note--danger">${icon("alert", 15)}<div>${esc(message)}</div></div>`;
+}
+
+function cameraErrorMessage(err) {
+  const name = String(err?.name || "");
+  if (name === "NotAllowedError" || name === "PermissionDeniedError") return "Kamerazugriff wurde nicht erlaubt.";
+  if (name === "NotFoundError" || name === "DevicesNotFoundError") return "Keine Kamera gefunden.";
+  if (name === "NotReadableError" || name === "TrackStartError" || name === "AbortError")
+    return "Die Kamera konnte nicht gestartet werden. Sie wird möglicherweise von einem anderen Programm verwendet.";
+  if (name === "SecurityError") return "Die Kamera benötigt eine sichere Verbindung (HTTPS oder localhost).";
+  if (name === "NotSupportedError" || name === "TypeError") return "Die Kamera wird von diesem Browser nicht unterstützt.";
+  return "Die Kamera konnte nicht gestartet werden.";
 }
 
 /**
@@ -50,9 +63,8 @@ function cameraErrorHtml(message, { unsupported = false } = {}) {
 
 /**
  * Shared camera scanner for mobile scan, kiosk and inventory audit.
- * Uses the browser's BarcodeDetector and rear camera. Each detected code is
- * passed to onCode. While a code stays in view, it is ignored until
- * repeatDelayMs has passed since the last scan.
+ * Uses the browser's native BarcodeDetector when available and falls back to
+ * the bundled jsQR decoder for QR codes (most desktop browsers and iOS).
  * @param {CameraScannerOptions} [options]
  */
 function createCameraScanner({
@@ -75,12 +87,53 @@ function createCameraScanner({
   let lastCode = "";
   let lastAt = 0;
   let generation = 0;
+  let canvas = null;
 
-  const supported = () =>
-    typeof window !== "undefined" &&
-    "BarcodeDetector" in window &&
-    typeof navigator !== "undefined" &&
-    typeof navigator.mediaDevices?.getUserMedia === "function";
+  const canUseCamera = () => {
+    if (typeof navigator === "undefined" || typeof navigator.mediaDevices?.getUserMedia !== "function") return false;
+    if (typeof window === "undefined") return false;
+    if (window.isSecureContext === false) return false;
+    return true;
+  };
+
+  const createNativeDetector = () => {
+    if (typeof window === "undefined" || !("BarcodeDetector" in window) || typeof window.BarcodeDetector !== "function")
+      return null;
+    try {
+      return new window.BarcodeDetector({ formats: ["qr_code", "code_128", "code_39", "ean_13"] });
+    } catch {
+      try {
+        return new window.BarcodeDetector();
+      } catch {
+        return null;
+      }
+    }
+  };
+
+  const decodeWithJsQr = (source) => {
+    if (typeof document === "undefined" || typeof document.createElement !== "function") return "";
+    const width = Number(source.videoWidth) || 0;
+    const height = Number(source.videoHeight) || 0;
+    if (!width || !height) return "";
+    try {
+      const scale = Math.min(1, 960 / Math.max(width, height));
+      const canvasWidth = Math.max(1, Math.round(width * scale));
+      const canvasHeight = Math.max(1, Math.round(height * scale));
+      if (!canvas) canvas = document.createElement("canvas");
+      if (canvas.width !== canvasWidth || canvas.height !== canvasHeight) {
+        canvas.width = canvasWidth;
+        canvas.height = canvasHeight;
+      }
+      const context = canvas.getContext("2d", { willReadFrequently: true });
+      if (!context) return "";
+      context.drawImage(source, 0, 0, canvasWidth, canvasHeight);
+      const image = context.getImageData(0, 0, canvasWidth, canvasHeight);
+      const result = jsQR(image.data, image.width, image.height, { inversionAttempts: "dontInvert" });
+      return result?.data ? String(result.data) : "";
+    } catch {
+      return "";
+    }
+  };
 
   const stop = () => {
     generation += 1;
@@ -97,14 +150,23 @@ function createCameraScanner({
   };
 
   const loop = async () => {
-    if (!active || !video || !detector) return;
+    if (!active || !video) return;
     const run = generation;
     try {
       if (video.readyState >= 2) {
-        const found = await detector.detect(video);
-        // Ignore results that arrive after the camera was stopped or restarted.
-        if (!active || run !== generation) return;
-        const raw = found?.[0]?.rawValue ? String(found[0].rawValue) : "";
+        let raw = "";
+        if (detector) {
+          try {
+            const found = await detector.detect(video);
+            // Ignore results that arrive after the camera was stopped or restarted.
+            if (!active || run !== generation) return;
+            raw = found?.[0]?.rawValue ? String(found[0].rawValue) : "";
+          } catch {
+            // The native detector failed (e.g. unsupported format): use jsQR.
+            detector = null;
+          }
+        }
+        if (!detector) raw = decodeWithJsQr(video);
         if (raw && (raw !== lastCode || Date.now() - lastAt > repeatDelayMs)) {
           lastCode = raw;
           lastAt = Date.now();
@@ -120,13 +182,24 @@ function createCameraScanner({
 
   const start = async () => {
     if (stream || active) return;
-    if (!supported()) {
+    if (!canUseCamera()) {
       onError?.(UNSUPPORTED_MESSAGE, { unsupported: true });
       return;
     }
     const run = ++generation;
     try {
-      const nextStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" } }, audio: false });
+      let nextStream;
+      try {
+        nextStream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: "environment" } },
+          audio: false
+        });
+      } catch (firstError) {
+        const name = String(firstError?.name || "");
+        if (["NotAllowedError", "PermissionDeniedError", "SecurityError"].includes(name)) throw firstError;
+        // Retry without constraints: some browsers reject facingMode even though a camera exists.
+        nextStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+      }
       if (run !== generation) {
         nextStream.getTracks().forEach((track) => track.stop());
         return;
@@ -134,13 +207,13 @@ function createCameraScanner({
       stream = nextStream;
       if (video) {
         video.srcObject = stream;
-        await video.play?.();
+        try {
+          await video.play?.();
+        } catch {
+          /* some browsers start playback as soon as srcObject is assigned */
+        }
       }
-      try {
-        detector = new window.BarcodeDetector({ formats: ["qr_code", "code_128", "code_39", "ean_13"] });
-      } catch {
-        detector = new window.BarcodeDetector();
-      }
+      detector = createNativeDetector();
       active = true;
       lastCode = "";
       lastAt = 0;
@@ -149,8 +222,7 @@ function createCameraScanner({
       void loop();
     } catch (err) {
       stop();
-      const message = err?.name === "NotAllowedError" ? "Kamerazugriff wurde nicht erlaubt." : "Die Kamera konnte nicht gestartet werden.";
-      onError?.(message, { unsupported: false });
+      onError?.(cameraErrorMessage(err), { unsupported: false });
     }
   };
 

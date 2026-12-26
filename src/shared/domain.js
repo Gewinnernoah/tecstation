@@ -6,6 +6,35 @@
  * accepts. Presentation details such as badge tones stay in the web client.
  */
 
+/** Consistent room number display: "103" and "R103" both become "R103". */
+export function roomNumberLabel(number) {
+  const raw = String(number ?? "").trim();
+  if (!raw) return "";
+  return /^r/i.test(raw) ? `R${raw.slice(1)}` : `R${raw}`;
+}
+
+/**
+ * Room names that are plain numbers (e.g. "102" or "147a") are displayed
+ * with an R prefix. Descriptive names such as "Aula" stay unchanged.
+ */
+export function roomText(value) {
+  const raw = String(value ?? "").trim();
+  if (!raw) return "";
+  const match = /^(\d+[a-z]?)(?:\s|$)/i.exec(raw);
+  if (match) return `${roomNumberLabel(match[1])}${raw.slice(match[1].length)}`;
+  return raw;
+}
+
+/** Primary room display: number-like names get "R", descriptive names stay. */
+export function roomDisplayLabel(room) {
+  if (!room) return "";
+  const name = String(room.name ?? "").trim();
+  const number = String(room.number ?? "").trim();
+  if (name && name !== number) return roomText(name);
+  if (number) return roomNumberLabel(number);
+  return roomText(name);
+}
+
 export const TASK_STATUS_LABELS = {
   backlog: "Backlog",
   planned: "Geplant",

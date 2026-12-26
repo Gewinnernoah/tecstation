@@ -57,7 +57,7 @@ export default function register(host) {
           <div class="card-head">${icon("activity", 17)}<h3>Messverlauf</h3><span class="grow"></span><span class="faint tiny">Latenz & Durchsatz</span></div>
           <div class="card-body">${lineChart({
       series: [
-        { values: probes.slice().reverse().map((p) => p.latency_ms || 0), color: "#7cc4ff" },
+        { values: probes.slice().reverse().map((p) => p.latency_ms || 0), color: "#35678a" },
         { values: probes.slice().reverse().map((p) => p.down_mbps || 0), color: accentColor() }
       ],
       labels: probes.slice().reverse().map((p) => fmtTime(p.ts)),

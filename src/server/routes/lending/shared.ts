@@ -34,13 +34,16 @@ export function loanDetail(loanId: string) {
       ).all(...itemIds)
     : [];
   loan.license_warnings = itemRequirementWarnings(loan.teacher_id, requirementRows);
+  loan.cancelled_by_name = loan.cancelled_by
+    ? q<any>("SELECT display_name FROM users WHERE id = ?").get(loan.cancelled_by)?.display_name || null
+    : null;
   return loan;
 }
 
 export function findLoanConflicts(startsAt: number, dueAt: number, roomId: string | null, itemIds: string[], excludeLoanId: string | null) {
   const conflicts: any[] = [];
   const rows = q<any>(
-    `SELECT l.id, l.code, l.starts_at, l.due_at, l.room_id, l.teacher_id, r.name AS room_name, u.display_name AS teacher_name
+    `SELECT l.id, l.code, l.starts_at, l.due_at, l.room_id, l.teacher_id, CASE WHEN trim(coalesce(r.name,'')) GLOB '[0-9]*' AND trim(coalesce(r.name,'')) NOT GLOB '*[^0-9A-Za-z]*' THEN 'R' || trim(r.name) ELSE r.name END AS room_name, u.display_name AS teacher_name
      FROM loans l LEFT JOIN rooms r ON r.id = l.room_id LEFT JOIN users u ON u.id = l.teacher_id
      WHERE l.id != ? AND l.status IN ('requested','approved','issued','overdue') AND l.starts_at < ? AND l.due_at > ?`
   ).all(excludeLoanId || "", dueAt, startsAt);
@@ -194,7 +197,7 @@ export function loanList(ctx: Ctx, extra: { sql?: string; args?: any[]; limit?: 
     WHERE ${where.join(" AND ")}${scope.sql}`;
   const total = q<any>(`SELECT count(*) AS c ${base}`).get(...args, ...scope.args)?.c || 0;
   const rows = q<any>(
-    `SELECT l.*, t.display_name AS teacher_name, r.name AS room_name,
+    `SELECT l.*, t.display_name AS teacher_name, CASE WHEN trim(coalesce(r.name,'')) GLOB '[0-9]*' AND trim(coalesce(r.name,'')) NOT GLOB '*[^0-9A-Za-z]*' THEN 'R' || trim(r.name) ELSE r.name END AS room_name,
             (SELECT group_concat(i.name, ', ') FROM loan_items li JOIN items i ON i.id = li.item_id WHERE li.loan_id = l.id) AS item_names,
             (SELECT count(*) FROM loan_items li WHERE li.loan_id = l.id) AS item_count
      ${base} ORDER BY CASE l.status WHEN 'overdue' THEN 0 WHEN 'issued' THEN 1 WHEN 'requested' THEN 2 ELSE 3 END, l.due_at ASC

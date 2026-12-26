@@ -4259,7 +4259,7 @@ describe("bundled TEC Station plugins", () => {
       "#/plugins/equipment-licenses",
       "#/plugins/consumable-orders",
       "#/plugins/checklists",
-      "#/my-day",
+      "#/dashboard",
     ]) {
       expect(html).toContain(`href="${href}"`);
     }

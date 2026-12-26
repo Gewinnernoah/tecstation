@@ -1,4 +1,5 @@
 import { api } from "../api.js";
+import { roomText } from "../../../shared/domain.js";
 import { page } from "../router.js";
 import { esc, fmtDateTime, fmtTime, fmtUptime, icon, PRINT_STATUS, timeAgo, traffic } from "../ui.js";
 import { brandMarkHtml } from "../../../shared/branding.js";
@@ -65,7 +66,7 @@ page("/wall", {
         <section class="wall-panel wall-panel--rooms">
           <div class="wall-panel-head">${icon("wifi", 20)} Raumqualität <span>${rooms.filter((r) => r.level === "good").length}/${rooms.length} gut</span></div>
           <div class="wall-rooms">${rooms.map((room) => `<div class="wall-room wall-room--${room.level}">
-            <div class="wall-room-name">${esc(room.name)}</div>
+            <div class="wall-room-name">${esc(roomText(room.name))}</div>
             <div class="wall-room-building">${esc(room.building || "")}</div>
             <div class="wall-room-score">${room.sample ? `${room.score}` : "—"}<small>/100</small></div>
             <div class="wall-room-meta">${room.sample?.down_mbps ?? "—"} Mbit/s · ${room.sample?.latency_ms ?? "—"} ms</div>
@@ -75,7 +76,7 @@ page("/wall", {
         <section class="wall-panel wall-panel--prints">
           <div class="wall-panel-head">${icon("printer", 20)} 3D-Druck <span>${prints.length}</span></div>
           <div class="wall-list">${prints.length ? prints.slice(0, 5).map((job) => `<div class="wall-row wall-row--print">
-                <span class="wall-swatch" style="background:${esc(job.color_hex || "#5be3a6")}"></span>
+                <span class="wall-swatch" style="background:${esc(job.color_hex || "#1f5c43")}"></span>
                 <div class="grow"><b>${esc(job.title)}</b><div class="wall-sub">${esc(job.teacher_name || "")} · ${esc(job.printer_name || "Warteschlange")} ${job.status === "printing" ? `· ${Math.round(job.progress || 0)}%` : `· ${PRINT_STATUS[job.status]?.[0] || job.status}`}</div>
                   ${job.status === "printing" ? `<div class="progress progress--thin mt-1"><div class="progress-bar" style="width:${Math.max(2, job.progress || 0)}%"></div></div>` : ""}</div>
                 <div class="wall-time">${job.eta_at && job.status === "printing" ? esc(fmtTime(job.eta_at)) : ""}</div></div>`).join("") : `<div class="wall-empty">Druckwarteschlange leer</div>`}</div>
@@ -92,7 +93,7 @@ page("/wall", {
           <div class="wall-panel-head">${icon("alert", 20)} Handlungsbedarf</div>
           <div class="wall-list">
             ${urgent.map((insight) => `<div class="wall-alert"><b>${esc(insight.title)}</b><div class="wall-sub">${esc(insight.detail).slice(0, 150)}</div></div>`).join("")}
-            ${(monitor.poor_rooms || []).slice(0, 3).map((room) => `<div class="wall-alert"><b>${esc(room.name)} · ${room.score}/100</b><div class="wall-sub">${esc((room.reasons || []).join(" · "))}</div></div>`).join("")}
+            ${(monitor.poor_rooms || []).slice(0, 3).map((room) => `<div class="wall-alert"><b>${esc(roomText(room.name))} · ${room.score}/100</b><div class="wall-sub">${esc((room.reasons || []).join(" · "))}</div></div>`).join("")}
             ${!urgent.length && !(monitor.poor_rooms || []).length ? `<div class="wall-empty">Keine kritischen Probleme</div>` : ""}
           </div>
         </section>

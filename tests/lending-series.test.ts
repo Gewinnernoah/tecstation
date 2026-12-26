@@ -316,15 +316,22 @@ describe("lending series bookings", () => {
     const foreignCancel = await api("POST", `/api/lending/series/${created.data.series.id}/cancel`, {}, otherTeacherCookie);
     expect(foreignCancel.status).toBe(403);
 
-    const cancelled = await api("POST", `/api/lending/series/${created.data.series.id}/cancel`, {}, teacherCookie);
+    const missingReason = await api("POST", `/api/lending/series/${created.data.series.id}/cancel`, {}, teacherCookie);
+    expect(missingReason.status).toBe(400);
+    expect(missingReason.data.code).toBe("REASON_REQUIRED");
+
+    const cancelled = await api("POST", `/api/lending/series/${created.data.series.id}/cancel`, { reason: "Unterrichtsreihe entfällt" }, teacherCookie);
     expect(cancelled.status, JSON.stringify(cancelled.data)).toBe(200);
     expect(cancelled.data.cancelled).toBe(3);
     for (const loan of created.data.loans) {
       const detail = await api("GET", `/api/lending/loans/${loan.id}`, undefined, teacherCookie);
       expect(detail.status).toBe(200);
       expect(detail.data.loan.status).toBe("cancelled");
+      expect(detail.data.loan.cancel_reason).toBe("Unterrichtsreihe entfällt");
+      expect(detail.data.loan.cancelled_by_name).toBeTruthy();
+      expect(detail.data.loan.cancelled_at).toBeGreaterThan(0);
     }
-    const again = await api("POST", `/api/lending/series/${created.data.series.id}/cancel`, {}, teacherCookie);
+    const again = await api("POST", `/api/lending/series/${created.data.series.id}/cancel`, { reason: "Nochmal" }, teacherCookie);
     expect(again.status).toBe(409);
     expect(again.data.code).toBe("NO_OPEN_OCCURRENCES");
   }, 30000);
@@ -396,7 +403,7 @@ describe("lending series bookings", () => {
     });
     expect(issued.status, JSON.stringify(issued.data)).toBe(200);
 
-    const cancel = await api("POST", `/api/lending/series/${created.data.series.id}/cancel`, {}, adminCookie);
+    const cancel = await api("POST", `/api/lending/series/${created.data.series.id}/cancel`, { reason: "Serie wird nicht mehr benötigt" }, adminCookie);
     expect(cancel.status).toBe(409);
     expect(cancel.data.code).toBe("SERIES_IN_PROGRESS");
     const unchanged = await api("GET", `/api/lending/loans/${firstLoan.id}`, undefined, adminCookie);

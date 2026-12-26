@@ -462,4 +462,44 @@ describe("storage label scanning and relocation", () => {
     expect(sharedSource).toContain("async function printStorageLabels");
     expect(sharedSource).toContain("/api/inventory/storage-labels");
   });
+
+  test("creates storages from a selected room with cabinet and free compartment id", async () => {
+    const room = await api("POST", "/api/rooms", { name: "TEC-Raum 103", number: "103", building: "Hauptgebäude" }, adminCookie);
+    expect(room.status, JSON.stringify(room.data)).toBe(201);
+
+    const invalid = await api("POST", "/api/inventory/storages", { room_id: "missing-room" }, adminCookie);
+    expect(invalid.status).toBe(400);
+    expect(invalid.data.code).toBe("INVALID_ROOM");
+
+    const created = await api(
+      "POST",
+      "/api/inventory/storages",
+      { room_id: room.data.id, cabinet: "Schrank B3", compartment: "a2" },
+      adminCookie,
+    );
+    expect(created.status, JSON.stringify(created.data)).toBe(201);
+    expect(created.data.room_id).toBe(room.data.id);
+    expect(created.data.label).toContain("Hauptgebäude");
+    expect(created.data.label).toContain("TEC-Raum 103");
+    expect(created.data.label).toContain("Schrank B3");
+    expect(created.data.label).toContain("a2");
+
+    const list = await api("GET", "/api/inventory/storages", undefined, adminCookie);
+    const row = list.data.storages.find((entry: any) => entry.id === created.data.id);
+    expect(row.room_id).toBe(room.data.id);
+    expect(row.building).toBe("Hauptgebäude");
+    expect(row.room).toBe("TEC-Raum 103");
+    expect(row.cabinet).toBe("Schrank B3");
+    expect(row.compartment).toBe("a2");
+    expect(row.label).toContain("a2");
+
+    const patched = await api("PATCH", `/api/inventory/storages/${created.data.id}`, { compartment: "b7" }, adminCookie);
+    expect(patched.status, JSON.stringify(patched.data)).toBe(200);
+    expect(patched.data.label).toContain("b7");
+    const after = await api("GET", "/api/inventory/storages", undefined, adminCookie);
+    const updated = after.data.storages.find((entry: any) => entry.id === created.data.id);
+    expect(updated.compartment).toBe("b7");
+    expect(updated.cabinet).toBe("Schrank B3");
+    expect(updated.room_id).toBe(room.data.id);
+  });
 });

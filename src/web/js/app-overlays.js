@@ -4,8 +4,7 @@ import { firstSearchHref, isSearchTermReady, searchResultGroups } from "./search
 import { avatar, clampPasswordMinLength, esc, icon, openDrawer, openModal, passwordPolicyHint, toast, withBusy } from "./ui.js";
 import { updateShellAvatar } from "./app-shell.js";
 import { timeAgoShort } from "./app-realtime.js";
-
-const AVATAR_COLORS = ["#5be3a6", "#4fb3ff", "#8b7cf6", "#ff8a65", "#f2c94c", "#ef6f7a", "#40c9c6", "#9aa8b2"];
+import { AVATAR_COLORS } from "../../shared/branding.js";
 
 export function notificationRowsHtml(rows) {
   return rows.map((n, index) => `<div class="notif-item ${n.read ? "" : "notif-item--unread"}" data-notif="${index}">
@@ -25,7 +24,7 @@ function notificationsBodyHtml(rows) {
     : `<div class="empty">${icon("bell", 22)}<h4>Keine Benachrichtigungen</h4><p>Erinnerungen, Freigaben und Warnungen erscheinen hier.</p></div>`;
 }
 
-export function createOverlays({ state, ctx, refreshBadges, logout }) {
+export function createOverlays({ state, ctx, refreshBadges }) {
   function openHelp() {
     const actions = [];
     if (state.me?.user?.role !== "teacher" && ctx.has("lending.request") && ctx.has("inventory.view"))
@@ -57,42 +56,6 @@ export function createOverlays({ state, ctx, refreshBadges, logout }) {
       </div>
       <div class="note">${icon("info", 15)}<div><b>Direkt suchen:</b> Mit <span class="kbd">Ctrl K</span> oder <span class="kbd">/</span> finden Sie ${ctx.has("tickets.view") ? "Geräte, Personen, Tickets und Hilfeartikel" : "Geräte, Personen und Hilfeartikel"}, ohne erst durch die Navigation zu gehen.</div></div>`,
       footer: `<a class="btn btn--soft" href="#/kb" data-modal-close>${icon("book", 15)} Hilfe-Center</a><button class="btn" data-close>Schließen</button>`
-    });
-  }
-
-  function openAccountMenu() {
-    const user = state.me.user;
-    const idle = user.idle_minutes_effective;
-    const canPasskey = user.role === "admin" || user.role === "staff";
-    const isAdmin = user.role === "admin";
-    openModal({
-      title: "Konto",
-      size: "narrow",
-      body: `<div class="row" style="gap:14px">
-        <button type="button" class="avatar-edit-btn" id="account-menu-avatar" title="Profilbild ändern" aria-label="Profilbild ändern">${avatar(user.display_name, user.avatar_color, "avatar--lg", user.avatar_url || user.avatar_file)}</button>
-        <div><div style="font-size:17px;font-weight:700">${esc(user.display_name)}</div>
-        <div class="muted small">@${esc(user.username)} · ${esc({ staff: "Ausleihteam / AG", admin: "Administrator", teacher: "Lehrkraft", student: "Schüler/in" }[user.role] || user.role)}</div></div>
-      </div>
-      <div class="divider" style="margin:16px 0"></div>
-      <div class="col" style="gap:6px">
-        <a class="btn btn--ghost" href="#/account" style="justify-content:flex-start" data-modal-close>${icon(canPasskey ? "fingerprint" : "shield", 17)} ${canPasskey ? "Fingerabdruck, Sitzungen & Passwort" : "Sicherheit, Sitzungen & Passwort"}</a>
-        <a class="btn btn--ghost" href="#/kb" style="justify-content:flex-start" data-modal-close>${icon("book", 17)} Hilfe-Center</a>
-        ${isAdmin ? `<a class="btn btn--ghost" href="#/admin/diagnostics" style="justify-content:flex-start" data-modal-close>${icon("cpu", 17)} Systemdiagnose</a>` : ""}
-      </div>
-      <div class="note ${idle ? "" : "note--warn"}" style="margin-top:14px">${icon(idle ? "shield" : "clock", 15)}
-        <div>${idle ? `Automatische Abmeldung nach <b>${idle} Minuten</b> Inaktivität.` : "Die automatische Abmeldung ist für dieses Konto <b>deaktiviert</b> (Admin-Ausnahme)."}</div>
-      </div>`,
-      footer: `<button class="btn" data-close>Schließen</button><button class="btn btn--danger" id="logout-btn">${icon("logout", 16)} Abmelden</button>`,
-      onMount: (modal, close) => {
-        modal.querySelector("#logout-btn")?.addEventListener("click", () => {
-          close();
-          logout();
-        });
-        modal.querySelector("#account-menu-avatar")?.addEventListener("click", () => {
-          close();
-          ctx.openAvatarEditor();
-        });
-      }
     });
   }
 
@@ -495,5 +458,5 @@ export function createOverlays({ state, ctx, refreshBadges, logout }) {
     });
   }
 
-  return { openHelp, openAccountMenu, openNotifications, openAvatarEditor, openSearch, promptPasswordChange };
+  return { openHelp, openNotifications, openAvatarEditor, openSearch, promptPasswordChange };
 }

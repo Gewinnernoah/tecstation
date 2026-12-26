@@ -25,7 +25,7 @@ GET("/api/tasks/dashboard", async (ctx) => {
   requirePerm(ctx.user, "tasks.view");
   const projects = accessibleProjects(ctx.user).map((project: any) => projectSummary(project, ctx.user.id));
   const ids = projects.map((project: any) => project.id);
-  const allTasks = ids.length ? listTasks(ctx.user, { limit: 2000 }) : [];
+  const allTasks = listTasks(ctx.user, { limit: 2000 });
   const mine = allTasks.filter((task) => task.assignee_id === ctx.user.id);
   const myOpen = mine.filter((task) => task.status !== "done");
   const todayStart = new Date();
@@ -52,9 +52,13 @@ GET("/api/tasks/dashboard", async (ctx) => {
     row.open += 1;
     if (task.overdue) row.overdue += 1;
   }
+  const standaloneTasks = allTasks.filter((task) => !task.project_id && task.status !== "done");
+  const people = q<any>("SELECT id, display_name, username, role, avatar_color, avatar_file FROM users WHERE active = 1 ORDER BY display_name").all();
   return ctx.json({
     projects,
+    people,
     my_tasks: hydrateTasks(myOpen.slice(0, 60)),
+    standalone_tasks: hydrateTasks(standaloneTasks.slice(0, 100)),
     due_today: hydrateTasks(dueToday.slice(0, 30)),
     overdue: hydrateTasks(overdue.slice(0, 30)),
     recent_done: hydrateTasks(doneWeek.slice(0, 15)),
@@ -67,6 +71,7 @@ GET("/api/tasks/dashboard", async (ctx) => {
       my_done_week: doneWeek.length,
       open_bugs: openBugs,
       projects: projects.length,
+      standalone: standaloneTasks.length,
     },
   });
 }, { permission: "tasks.view" });
@@ -186,7 +191,7 @@ POST("/api/tasks/boards/:boardId/columns", async (ctx) => {
     board_id: board.id,
     name,
     category,
-    color: /^#[0-9a-f]{6}$/i.test(String(body.color || "")) ? String(body.color) : "#5be3a6",
+    color: /^#[0-9a-f]{6}$/i.test(String(body.color || "")) ? String(body.color) : "#1f5c43",
     wip_limit: body.wip_limit ? intParam(body.wip_limit, 0, 1, 100) : null,
     sort: sort + 10,
     created_at: now(),
@@ -320,7 +325,7 @@ POST("/api/tasks/projects/:id/labels", async (ctx) => {
       id,
       project_id: project.id,
       name,
-      color: /^#[0-9a-f]{6}$/i.test(String(body.color || "")) ? String(body.color) : "#5be3a6",
+      color: /^#[0-9a-f]{6}$/i.test(String(body.color || "")) ? String(body.color) : "#1f5c43",
       created_at: now(),
     });
   } catch {

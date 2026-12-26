@@ -7,22 +7,22 @@ import { PRIORITY_VALUES, RECURRENCES, TASK_STATUS_LABELS, TASK_STATUSES } from 
 const TASK_PRIORITIES = PRIORITY_VALUES;
 export const TASK_ATTACHMENT_EXTENSIONS = ["pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "csv", "md", "zip", "7z", "jpg", "jpeg", "png", "webp", "gif", "svg"];
 const DEFAULT_COLUMNS = [
-  [TASK_STATUS_LABELS.backlog, "backlog", "#8aa79b", null],
-  [TASK_STATUS_LABELS.planned, "planned", "#7cc4ff", null],
-  [TASK_STATUS_LABELS.in_progress, "in_progress", "#f6c177", 5],
-  [TASK_STATUS_LABELS.review, "review", "#b79bff", 3],
-  [TASK_STATUS_LABELS.test, "test", "#5be3a6", 3],
-  [TASK_STATUS_LABELS.done, "done", "#67c98d", null],
+  [TASK_STATUS_LABELS.backlog, "backlog", "#7c857f", null],
+  [TASK_STATUS_LABELS.planned, "planned", "#35678a", null],
+  [TASK_STATUS_LABELS.in_progress, "in_progress", "#8a5a18", 5],
+  [TASK_STATUS_LABELS.review, "review", "#6b4a9a", 3],
+  [TASK_STATUS_LABELS.test, "test", "#1f5c43", 3],
+  [TASK_STATUS_LABELS.done, "done", "#2a7456", null],
 ] as const;
 const DEFAULT_LABELS = [
-  ["Backend", "#7cc4ff"],
-  ["Frontend", "#b79bff"],
-  ["Bug", "#ff8296"],
-  ["Feature", "#5be3a6"],
-  ["Dokumentation", "#8aa79b"],
-  ["Schule", "#f6c177"],
-  ["Technik", "#f09a56"],
-  ["Veranstaltung", "#f06f9b"],
+  ["Backend", "#35678a"],
+  ["Frontend", "#6b4a9a"],
+  ["Bug", "#97392d"],
+  ["Feature", "#1f5c43"],
+  ["Dokumentation", "#5d6660"],
+  ["Schule", "#8a5a18"],
+  ["Technik", "#b5652d"],
+  ["Veranstaltung", "#a64b3c"],
 ] as const;
 
 export function insertRow(table: string, data: Record<string, any>) {
@@ -59,11 +59,29 @@ export function assertProject(user: any, projectId: string, need: "view" | "cont
   return { project, role };
 }
 
+export function standaloneRole(user: any, task: any): string {
+  if (!user || !task) return "viewer";
+  if (can(user, "tasks.manage")) return "admin";
+  if (task.created_by === user.id) return "lead";
+  if (task.assignee_id === user.id) return "member";
+  return "viewer";
+}
+
 export function assertTask(user: any, taskId: string, need: "view" | "contribute" | "manage" = "view") {
   const task = q<any>("SELECT * FROM tasks WHERE id = ? AND archived = 0").get(taskId);
   if (!task) throw bad("Aufgabe nicht gefunden.", 404, "TASK_NOT_FOUND");
-  const access = assertProject(user, task.project_id, need);
-  return { task, ...access };
+  if (task.project_id) {
+    const access = assertProject(user, task.project_id, need);
+    return { task, ...access };
+  }
+  const role = standaloneRole(user, task);
+  if (need !== "view" && ["guest", "viewer"].includes(role)) {
+    throw bad("Sie dürfen diese Aufgabe nur lesen.", 403, "READ_ONLY");
+  }
+  if (need === "manage" && !["admin", "lead"].includes(role)) {
+    throw bad("Nur Ersteller oder Administratoren dürfen diese Aufgabe verwalten.", 403, "FORBIDDEN");
+  }
+  return { task, project: null as any, role };
 }
 
 export function accessibleProjects(user: any) {
@@ -206,7 +224,7 @@ export function taskSelect() {
                  u.display_name AS assignee_name, u.avatar_color AS assignee_color, u.avatar_file AS assignee_avatar_file,
                  cu.display_name AS creator_name, e.title AS event_title, parent.title AS parent_title
           FROM tasks t
-          JOIN task_projects p ON p.id = t.project_id
+          LEFT JOIN task_projects p ON p.id = t.project_id
           LEFT JOIN task_boards b ON b.id = t.board_id
           LEFT JOIN task_columns c ON c.id = t.column_id
           LEFT JOIN task_sprints s ON s.id = t.sprint_id
@@ -222,11 +240,21 @@ export function taskRow(id: string) {
 
 export function listTasks(user: any, filters: Record<string, any> = {}) {
   const ids = new Set(accessibleProjects(user).map((project: any) => project.id));
-  if (filters.project && !ids.has(filters.project)) throw bad("Projekt nicht gefunden.", 404, "PROJECT_NOT_FOUND");
-  if (!ids.size) return [];
-  const projectIds = filters.project ? [filters.project] : [...ids];
-  const where = [`t.project_id IN (${projectIds.map(() => "?").join(",")})`, "t.archived = 0"];
-  const args: any[] = [...projectIds];
+  if (filters.project && filters.project !== "none" && !ids.has(filters.project)) throw bad("Projekt nicht gefunden.", 404, "PROJECT_NOT_FOUND");
+  const where = ["t.archived = 0"];
+  const args: any[] = [];
+  if (filters.project === "none") {
+    where.push("t.project_id IS NULL");
+  } else if (filters.project) {
+    where.push("t.project_id = ?");
+    args.push(filters.project);
+  } else if (ids.size) {
+    const projectIds = [...ids];
+    where.push(`(t.project_id IS NULL OR t.project_id IN (${projectIds.map(() => "?").join(",")}))`);
+    args.push(...projectIds);
+  } else {
+    where.push("t.project_id IS NULL");
+  }
   if (filters.board) {
     where.push("t.board_id = ?");
     args.push(filters.board);
@@ -386,7 +414,7 @@ export function createProject(user: any, body: any) {
   if (name.length < 2) throw bad("Projektname ist erforderlich.", 400);
   const id = uid();
   const key = makeProjectKey(body.key || name);
-  const color = /^#[0-9a-f]{6}$/i.test(String(body.color || "")) ? String(body.color) : "#5be3a6";
+  const color = /^#[0-9a-f]{6}$/i.test(String(body.color || "")) ? String(body.color) : "#1f5c43";
   const visibility = body.visibility === "public" ? "public" : "members";
   tx(() => {
     insertRow("task_projects", {
@@ -415,26 +443,34 @@ export function createProject(user: any, body: any) {
   return id;
 }
 
-export function createTaskRecord(user: any, projectId: string, body: any) {
+export function createTaskRecord(user: any, projectId: string | null, body: any) {
   const title = String(body.title || "").trim();
   if (!title) throw bad("Aufgabentitel ist erforderlich.", 400);
-  const project = projectRow(projectId);
-  if (!project) throw bad("Projekt nicht gefunden.", 404);
-  const board = body.board_id
-    ? q<any>("SELECT * FROM task_boards WHERE id = ? AND project_id = ?").get(body.board_id, projectId)
-    : defaultBoard(projectId);
-  if (!board) throw bad("Board nicht gefunden.", 404, "BOARD_NOT_FOUND");
-  let column = body.column_id ? columnFor(board.id, body.column_id) : null;
-  if (!column) {
-    const wanted = TASK_STATUSES.includes(body.status) ? body.status : "backlog";
-    column =
-      q<any>("SELECT * FROM task_columns WHERE board_id = ? AND category = ? ORDER BY sort LIMIT 1").get(board.id, wanted) ||
-      q<any>("SELECT * FROM task_columns WHERE board_id = ? ORDER BY sort LIMIT 1").get(board.id);
-  }
-  if (!column) throw bad("Board hat keine Spalten.", 400);
-  const status = column.category;
-  if (body.sprint_id && !q<any>("SELECT id FROM task_sprints WHERE id = ? AND project_id = ?").get(body.sprint_id, projectId)) {
-    throw bad("Sprint nicht gefunden.", 404, "SPRINT_NOT_FOUND");
+  const pid = projectId || null;
+  const project = pid ? projectRow(pid) : null;
+  if (pid && !project) throw bad("Projekt nicht gefunden.", 404);
+  let board: any = null;
+  let column: any = null;
+  let status = TASK_STATUSES.includes(body.status) ? body.status : "backlog";
+  if (pid) {
+    board = body.board_id
+      ? q<any>("SELECT * FROM task_boards WHERE id = ? AND project_id = ?").get(body.board_id, pid)
+      : defaultBoard(pid);
+    if (!board) throw bad("Board nicht gefunden.", 404, "BOARD_NOT_FOUND");
+    column = body.column_id ? columnFor(board.id, body.column_id) : null;
+    if (!column) {
+      column =
+        q<any>("SELECT * FROM task_columns WHERE board_id = ? AND category = ? ORDER BY sort LIMIT 1").get(board.id, status) ||
+        q<any>("SELECT * FROM task_columns WHERE board_id = ? ORDER BY sort LIMIT 1").get(board.id);
+    }
+    if (!column) throw bad("Board hat keine Spalten.", 400);
+    status = column.category;
+    if (body.sprint_id && !q<any>("SELECT id FROM task_sprints WHERE id = ? AND project_id = ?").get(body.sprint_id, pid)) {
+      throw bad("Sprint nicht gefunden.", 404, "SPRINT_NOT_FOUND");
+    }
+  } else {
+    if (body.board_id || body.column_id) throw bad("Aufgaben ohne Projekt haben kein Board.", 400, "BOARD_NOT_ALLOWED");
+    if (body.sprint_id) throw bad("Sprint nicht gefunden.", 404, "SPRINT_NOT_FOUND");
   }
   if (body.assignee_id && !q<any>("SELECT id FROM users WHERE id = ? AND active = 1").get(body.assignee_id)) {
     throw bad("Verantwortliche Person nicht gefunden.", 404);
@@ -446,16 +482,17 @@ export function createTaskRecord(user: any, projectId: string, body: any) {
     throw bad("Verknüpfte Veranstaltung nicht gefunden.", 404);
   }
   const parentId = body.parent_id || null;
-  if (parentId && !q<any>("SELECT id FROM tasks WHERE id = ? AND project_id = ? AND archived = 0").get(parentId, projectId)) {
-    throw bad("Übergeordnete Aufgabe nicht gefunden.", 404);
+  if (parentId) {
+    const parent = q<any>("SELECT id, project_id FROM tasks WHERE id = ? AND archived = 0").get(parentId);
+    if (!parent || (parent.project_id || null) !== pid) throw bad("Übergeordnete Aufgabe nicht gefunden.", 404);
   }
   const id = uid();
   const dueAt = body.due_at ? parseTs(body.due_at) : null;
   insertRow("tasks", {
     id,
-    project_id: projectId,
-    board_id: board.id,
-    column_id: column.id,
+    project_id: pid,
+    board_id: board?.id || null,
+    column_id: column?.id || null,
     sprint_id: body.sprint_id || null,
     parent_id: parentId,
     title,
@@ -488,36 +525,36 @@ export function createTaskRecord(user: any, projectId: string, body: any) {
       if (label) insertRow("task_checklist", { id: uid(), task_id: id, label, done: item.done ? 1 : 0, sort: index, created_at: now() });
     }
   }
-  if (Array.isArray(body.label_ids)) {
+  if (pid && Array.isArray(body.label_ids)) {
     for (const labelId of body.label_ids) {
-      if (q<any>("SELECT id FROM task_labels WHERE id = ? AND project_id = ?").get(labelId, projectId)) {
+      if (q<any>("SELECT id FROM task_labels WHERE id = ? AND project_id = ?").get(labelId, pid)) {
         q("INSERT OR IGNORE INTO task_label_links (task_id, label_id) VALUES (?,?)").run(id, labelId);
       }
     }
   }
   const dependencyIds = Array.isArray(body.depends_on_ids) ? body.depends_on_ids : body.depends_on_id ? [body.depends_on_id] : [];
   for (const dependencyId of dependencyIds) {
-    addDependency(id, dependencyId, projectId);
+    addDependency(id, dependencyId, pid);
   }
-  addActivity(projectId, id, user.id, "task.created", { title });
+  addActivity(pid, id, user.id, "task.created", { title });
   if (body.assignee_id && body.assignee_id !== user.id) {
     notify({
       userId: body.assignee_id,
       kind: "task.assigned",
       title: "Neue Aufgabe zugewiesen",
-      body: `${project.key} · ${title}`,
+      body: `${project ? project.key : "Ohne Projekt"} · ${title}`,
       link: `/tasks/task/${id}`,
       level: "info",
     });
   }
-  notifyProjectLeads(projectId, `Neue Aufgabe in ${project.name}`, title, `/tasks/task/${id}`, user.id);
+  if (project) notifyProjectLeads(pid!, `Neue Aufgabe in ${project.name}`, title, `/tasks/task/${id}`, user.id);
   return id;
 }
 
-export function addDependency(taskId: string, dependsOnId: string, projectId: string) {
+export function addDependency(taskId: string, dependsOnId: string, projectId: string | null) {
   if (taskId === dependsOnId) throw bad("Eine Aufgabe kann nicht von sich selbst abhängen.", 400, "SELF_DEPENDENCY");
   const dependency = q<any>("SELECT id, project_id, title FROM tasks WHERE id = ? AND archived = 0").get(dependsOnId);
-  if (!dependency || dependency.project_id !== projectId) throw bad("Abhängige Aufgabe muss im selben Projekt liegen.", 400);
+  if (!dependency || (dependency.project_id || null) !== (projectId || null)) throw bad("Abhängige Aufgabe muss zur selben Projektzuordnung gehören.", 400);
   if (wouldCycle(taskId, dependsOnId)) throw bad("Diese Abhängigkeit erzeugt einen Zyklus.", 409, "DEPENDENCY_CYCLE");
   q("INSERT OR IGNORE INTO task_dependencies (task_id, depends_on_id, created_at) VALUES (?,?,?)").run(taskId, dependsOnId, now());
 }
@@ -551,23 +588,29 @@ export function createRecurringNext(task: any, userId: string) {
   if (!task.recurrence || task.recurrence === "none") return null;
   const dueAt = nextDueFor(task);
   if (!dueAt) return null;
-  const board = q<any>("SELECT * FROM task_boards WHERE id = ?").get(task.board_id) || defaultBoard(task.project_id);
-  if (!board) return null;
-  const column =
-    q<any>("SELECT * FROM task_columns WHERE board_id = ? AND category != 'done' ORDER BY sort LIMIT 1").get(board.id) ||
-    q<any>("SELECT * FROM task_columns WHERE board_id = ? ORDER BY sort LIMIT 1").get(board.id);
-  if (!column) return null;
+  let board: any = null;
+  let column: any = null;
+  let status = "backlog";
+  if (task.project_id) {
+    board = q<any>("SELECT * FROM task_boards WHERE id = ?").get(task.board_id) || defaultBoard(task.project_id);
+    if (!board) return null;
+    column =
+      q<any>("SELECT * FROM task_columns WHERE board_id = ? AND category != 'done' ORDER BY sort LIMIT 1").get(board.id) ||
+      q<any>("SELECT * FROM task_columns WHERE board_id = ? ORDER BY sort LIMIT 1").get(board.id);
+    if (!column) return null;
+    status = column.category;
+  }
   const id = uid();
   insertRow("tasks", {
     id,
-    project_id: task.project_id,
-    board_id: board.id,
-    column_id: column.id,
+    project_id: task.project_id || null,
+    board_id: board?.id || null,
+    column_id: column?.id || null,
     sprint_id: null,
     parent_id: task.parent_id || null,
     title: task.title,
     description: task.description,
-    status: column.category,
+    status,
     priority: task.priority,
     assignee_id: task.assignee_id,
     created_by: userId,
@@ -611,7 +654,9 @@ export function createRecurringNext(task: any, userId: string) {
 export function taskDetail(user: any, id: string) {
   const task = taskRow(id);
   if (!task) throw bad("Aufgabe nicht gefunden.", 404, "TASK_NOT_FOUND");
-  const access = assertProject(user, task.project_id, "view");
+  const access = task.project_id
+    ? assertProject(user, task.project_id, "view")
+    : { project: null as any, role: standaloneRole(user, task) };
   if (!can(user, "events.view")) {
     task.event_id = null;
     task.event_title = null;
@@ -657,21 +702,32 @@ export function taskDetail(user: any, id: string) {
   task.access_role = access.role;
   task.can_edit = !["guest", "viewer"].includes(access.role);
   task.can_manage = ["admin", "lead"].includes(access.role);
-  const project = projectRow(task.project_id);
+  const project = task.project_id ? projectRow(task.project_id) : null;
   task.project = project;
-  task.boards = q<any>("SELECT * FROM task_boards WHERE project_id = ? ORDER BY is_default DESC, created_at").all(task.project_id);
-  task.columns = q<any>(
-    `SELECT c.* FROM task_columns c JOIN task_boards b ON b.id = c.board_id WHERE b.project_id = ? ORDER BY c.sort`
-  ).all(task.project_id);
+  task.is_standalone = !task.project_id;
+  task.boards = task.project_id
+    ? q<any>("SELECT * FROM task_boards WHERE project_id = ? ORDER BY is_default DESC, created_at").all(task.project_id)
+    : [];
+  task.columns = task.project_id
+    ? q<any>(
+        `SELECT c.* FROM task_columns c JOIN task_boards b ON b.id = c.board_id WHERE b.project_id = ? ORDER BY c.sort`
+      ).all(task.project_id)
+    : [];
   for (const board of task.boards) {
     board.columns = task.columns.filter((column: any) => column.board_id === board.id);
   }
-  task.sprints = q<any>("SELECT * FROM task_sprints WHERE project_id = ? ORDER BY starts_at DESC").all(task.project_id);
-  task.members = q<any>(
-    `SELECT m.user_id, m.role, u.display_name, u.username, u.avatar_color, u.avatar_file FROM task_members m JOIN users u ON u.id = m.user_id
-     WHERE m.project_id = ? ORDER BY CASE m.role WHEN 'lead' THEN 0 WHEN 'member' THEN 1 ELSE 2 END, u.display_name`
-  ).all(task.project_id);
-  task.labels_all = q<any>("SELECT * FROM task_labels WHERE project_id = ? ORDER BY name").all(task.project_id);
+  task.sprints = task.project_id
+    ? q<any>("SELECT * FROM task_sprints WHERE project_id = ? ORDER BY starts_at DESC").all(task.project_id)
+    : [];
+  task.members = task.project_id
+    ? q<any>(
+        `SELECT m.user_id, m.role, u.display_name, u.username, u.avatar_color, u.avatar_file FROM task_members m JOIN users u ON u.id = m.user_id
+         WHERE m.project_id = ? ORDER BY CASE m.role WHEN 'lead' THEN 0 WHEN 'member' THEN 1 ELSE 2 END, u.display_name`
+      ).all(task.project_id)
+    : [];
+  task.labels_all = task.project_id
+    ? q<any>("SELECT * FROM task_labels WHERE project_id = ? ORDER BY name").all(task.project_id)
+    : [];
   task.comments_count = task.comments.length;
   return task;
 }

@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { deflateSync } from "node:zlib";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -66,6 +67,66 @@ function csvLines(data: any): string[] {
   return String(data).replace(/^\uFEFF/, "").split("\r\n");
 }
 
+const CRC_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let value = n;
+    for (let bit = 0; bit < 8; bit++) value = value & 1 ? 0xedb88320 ^ (value >>> 1) : value >>> 1;
+    table[n] = value >>> 0;
+  }
+  return table;
+})();
+
+function crc32(data: Buffer): number {
+  let value = 0xffffffff;
+  for (const byte of data) value = CRC_TABLE[(value ^ byte) & 0xff] ^ (value >>> 8);
+  return (value ^ 0xffffffff) >>> 0;
+}
+
+function pngChunk(type: string, data: Buffer): Buffer {
+  const header = Buffer.alloc(8);
+  header.writeUInt32BE(data.length, 0);
+  header.write(type, 4, "ascii");
+  const checksum = Buffer.alloc(4);
+  checksum.writeUInt32BE(crc32(Buffer.concat([header.subarray(4), data])), 0);
+  return Buffer.concat([header, data, checksum]);
+}
+
+function signatureDataUrl(offset = 0): string {
+  const width = 120;
+  const height = 60;
+  const pixels = Buffer.alloc(width * height * 4);
+  const paint = (x: number, y: number) => {
+    if (x < 0 || y < 0 || x >= width || y >= height) return;
+    const index = (y * width + x) * 4;
+    pixels[index] = 10;
+    pixels[index + 1] = 20;
+    pixels[index + 2] = 15;
+    pixels[index + 3] = 255;
+  };
+  for (let x = 10; x < width - 10; x++) {
+    const y = Math.round(45 - ((x + offset) % 60) / 2);
+    for (let thickness = -1; thickness <= 1; thickness++) paint(x, y + thickness);
+  }
+  const raw = Buffer.alloc((width * 4 + 1) * height);
+  for (let y = 0; y < height; y++) pixels.copy(raw, y * (width * 4 + 1) + 1, y * width * 4, (y + 1) * width * 4);
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 6;
+  const png = Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    pngChunk("IHDR", ihdr),
+    pngChunk("IDAT", deflateSync(raw)),
+    pngChunk("IEND", Buffer.alloc(0)),
+  ]);
+  return `data:image/png;base64,${png.toString("base64")}`;
+}
+
+const SIGNATURE = signatureDataUrl(0);
+const SIGNATURE_NEW = signatureDataUrl(17);
+
 const REPORT_HEADER = [
   "Art",
   "Inventarnummer",
@@ -75,15 +136,16 @@ const REPORT_HEADER = [
   "Erwarteter Lagerort",
   "Aktueller Lagerort",
   "Status",
-  "Wert in EUR",
   "Hinweis",
 ].join(";");
 
 let storageA = "";
 let storageB = "";
 let storageClean = "";
+let storageRoom = "";
 let auditId = "";
 let cleanAuditId = "";
+let noteAuditId = "";
 
 beforeAll(async () => {
   server = Bun.spawn({
@@ -202,7 +264,25 @@ beforeAll(async () => {
   expect(cleanStarted.status, JSON.stringify(cleanStarted.data)).toBe(201);
   cleanAuditId = cleanStarted.data.audit.id;
   expect((await api("POST", `/api/inventory/audits/${cleanAuditId}/scan`, { code: "INV-CLEAN-1" })).status).toBe(200);
-  expect((await api("POST", `/api/inventory/audits/${cleanAuditId}/finish`, {})).status).toBe(200);
+  const cleanWithoutSignature = await api("POST", `/api/inventory/audits/${cleanAuditId}/finish`, {});
+  expect(cleanWithoutSignature.status).toBe(400);
+  expect(cleanWithoutSignature.data.code).toBe("SIGNATURE_REQUIRED");
+  const cleanFinished = await api("POST", `/api/inventory/audits/${cleanAuditId}/finish`, { signature: SIGNATURE });
+  expect(cleanFinished.status, JSON.stringify(cleanFinished.data)).toBe(200);
+
+  const room = await api("POST", "/api/rooms", { name: "Medienlabor", number: "103", building: "Hauptgebäude" });
+  expect(room.status, JSON.stringify(room.data)).toBe(201);
+  storageRoom = await createStorage({
+    building: "Hauptgebäude",
+    room: "Medienlabor",
+    cabinet: "Schrank D",
+    code: "AUDIT-D",
+  });
+  await createItem({ name: "Raum-Beamer", inv_no: "INV-ROOM-1", storage_id: storageRoom });
+  const noteStarted = await api("POST", "/api/inventory/audits", { start_note: "R103" });
+  expect(noteStarted.status, JSON.stringify(noteStarted.data)).toBe(201);
+  noteAuditId = noteStarted.data.audit.id;
+  expect(noteStarted.data.audit.start_note).toBe("R103");
 });
 
 afterAll(async () => {
@@ -230,6 +310,8 @@ describe("inventory audit reports", () => {
     expect(detail.data.audit.started_by_name).toBe("Audit Admin");
     expect(detail.data.audit.storage_filter_label).toBe("Hauptgebäude · TEC · Schrank A · Regal 1");
     expect(detail.data.audit.status).toBe("running");
+    expect(detail.data.audit.signature_png).toBeNull();
+    expect(detail.data.report).toEqual([]);
     expect(detail.data.missing).toHaveLength(1);
     expect(detail.data.missing[0]).toMatchObject({
       inv_no: "INV-MISS-1",
@@ -237,7 +319,6 @@ describe("inventory audit reports", () => {
       expected_storage_label: "Hauptgebäude · TEC · Schrank A · Regal 1",
       current_storage_label: "Hauptgebäude · TEC · Schrank A · Regal 1",
       item_status: "available",
-      value_cents: 129900,
     });
     expect(detail.data.unexpected).toHaveLength(2);
     const outside = detail.data.unexpected.find((entry: any) => entry.item_id);
@@ -249,63 +330,95 @@ describe("inventory audit reports", () => {
     const unknown = detail.data.unexpected.find((entry: any) => !entry.item_id);
     expect(unknown.code).toBe("FREMD-CODE-99");
     expect(detail.data.unexpected).toHaveLength(2);
-    expect(detail.data.report).toHaveLength(3);
-    expect(detail.data.report.filter((entry: any) => entry.kind === "unknown")).toHaveLength(1);
-    expect(detail.data.report.find((entry: any) => entry.kind === "missing")).toMatchObject({
+    expect(detail.data.report).toEqual([]);
+    expect(detail.data.missing[0].value_eur).toBeUndefined();
+    expect(detail.data.risk).toBeUndefined();
+    expect(detail.data.missing_value_cents).toBeUndefined();
+  });
+
+  test("starts an audit from a room number or free text and stores its compartment", async () => {
+    const detail = await api("GET", `/api/inventory/audits/${noteAuditId}`);
+    expect(detail.status).toBe(200);
+    expect(detail.data.audit.start_note).toBe("R103");
+    expect(detail.data.audit.storage_filter_label).toBe("R103");
+    expect(detail.data.audit.expected_count).toBe(1);
+    expect(detail.data.entries[0].item_name).toBe("Raum-Beamer");
+    expect(detail.data.entries[0].expected_storage_label).toBe("Hauptgebäude · Medienlabor · Schrank D");
+
+    const plainNumber = await api("POST", "/api/inventory/audits", { start_note: "103" });
+    expect(plainNumber.status, JSON.stringify(plainNumber.data)).toBe(201);
+    expect(plainNumber.data.audit.expected_count).toBe(1);
+
+    const textMatch = await api("POST", "/api/inventory/audits", { start_note: "Medienlabor" });
+    expect(textMatch.status, JSON.stringify(textMatch.data)).toBe(201);
+    expect(textMatch.data.audit.expected_count).toBe(1);
+
+    const nothing = await api("POST", "/api/inventory/audits", { start_note: "Gibt es nicht" });
+    expect(nothing.status).toBe(400);
+    expect(nothing.data.code).toBe("NOTHING_TO_AUDIT");
+  });
+
+  test("only exports the report after finishing with a signature", async () => {
+    const running = await api("GET", `/api/inventory/audits/${auditId}/export.csv`);
+    expect(running.status).toBe(409);
+    expect(running.data.code).toBe("REPORT_NOT_READY");
+
+    const runningSignature = await api("PATCH", `/api/inventory/audits/${auditId}/signature`, { signature: SIGNATURE });
+    expect(runningSignature.status).toBe(409);
+    expect(runningSignature.data.code).toBe("AUDIT_NOT_FINISHED");
+
+    const emptySignature = await api("POST", `/api/inventory/audits/${auditId}/finish`, { signature: "data:image/png;base64,AAAA" });
+    expect(emptySignature.status).toBe(400);
+
+    const finished = await api("POST", `/api/inventory/audits/${auditId}/finish`, {
+      notes: "Bitte <prüfen>",
+      signature: SIGNATURE,
+    });
+    expect(finished.status, JSON.stringify(finished.data)).toBe(200);
+    expect(finished.data.risk).toBeUndefined();
+
+    const finishedDetail = await api("GET", `/api/inventory/audits/${auditId}`);
+    expect(finishedDetail.data.audit.missing_count).toBe(1);
+    expect(finishedDetail.data.audit.unexpected_count).toBe(2);
+    expect(finishedDetail.data.audit.signature_png).toBe(SIGNATURE);
+    expect(finishedDetail.data.audit.signed_by_name).toBe("Audit Admin");
+    expect(typeof finishedDetail.data.audit.signed_at).toBe("number");
+    expect(finishedDetail.data.report).toHaveLength(3);
+    expect(finishedDetail.data.report.filter((entry: any) => entry.kind === "unknown")).toHaveLength(1);
+    expect(finishedDetail.data.report.find((entry: any) => entry.kind === "missing")).toMatchObject({
       inv_no: "INV-MISS-1",
       expected_storage_label: "Hauptgebäude · TEC · Schrank A · Regal 1",
       current_storage_label: "Hauptgebäude · TEC · Schrank A · Regal 1",
       status: "Verfügbar",
-      value_eur: "1299.00",
-      hint: "Noch nicht gescannt",
+      hint: "Nicht gescannt",
     });
-    expect(detail.data.report.find((entry: any) => entry.kind === "unexpected")).toMatchObject({
+    expect(finishedDetail.data.report.find((entry: any) => entry.kind === "missing")?.value_eur).toBeUndefined();
+    expect(finishedDetail.data.report.find((entry: any) => entry.kind === "unexpected")).toMatchObject({
       report_type: "Unerwartet",
       inv_no: "INV-EXTRA-1",
       scan_code: "INV-EXTRA-1",
       name: "=Fremdgerät",
       current_storage_label: "Nebengebäude · Lager · Schrank B · Regal 2",
       status: "Verfügbar",
-      value_eur: "25.00",
       hint: "Nicht im erwarteten Bestand (Lagerort-Filter)",
     });
-  });
 
-  test("exports missing, unexpected and unknown devices as a safe CSV report", async () => {
-    const running = await api("GET", `/api/inventory/audits/${auditId}/export.csv`);
-    expect(running.status).toBe(200);
-    expect(String(running.headers.get("content-type"))).toContain("text/csv");
-    expect(String(running.headers.get("content-disposition"))).toContain(
-      `attachment; filename="inventur-${auditId.slice(0, 8)}.csv"`,
-    );
-    const runningLines = csvLines(running.data);
-    expect(runningLines[0]).toBe(REPORT_HEADER);
-    const runningMissing = runningLines.find((line) => line.startsWith("Fehlt;"));
-    expect(runningMissing?.split(";")).toEqual([
-      "Fehlt",
-      "INV-MISS-1",
-      "",
-      "Fehlender Projektor",
-      "Beamer",
-      "Hauptgebäude · TEC · Schrank A · Regal 1",
-      "Hauptgebäude · TEC · Schrank A · Regal 1",
-      "Verfügbar",
-      "1299.00",
-      "Noch nicht gescannt",
-    ]);
-
-    const finished = await api("POST", `/api/inventory/audits/${auditId}/finish`, { notes: "Bitte <prüfen>" });
-    expect(finished.status).toBe(200);
-    const finishedDetail = await api("GET", `/api/inventory/audits/${auditId}`);
-    expect(finishedDetail.data.audit.missing_count).toBe(1);
-    expect(finishedDetail.data.audit.unexpected_count).toBe(2);
-    expect(finishedDetail.data.report.find((entry: any) => entry.kind === "missing")?.hint).toBe("Nicht gescannt");
+    const signed = await api("PATCH", `/api/inventory/audits/${auditId}/signature`, { signature: SIGNATURE_NEW });
+    expect(signed.status, JSON.stringify(signed.data)).toBe(200);
+    expect(signed.data.audit.signature_png).toBe(SIGNATURE_NEW);
+    expect(signed.data.audit.signed_by_name).toBe("Audit Admin");
 
     const exported = await api("GET", `/api/inventory/audits/${auditId}/export.csv`);
     expect(exported.status).toBe(200);
+    expect(String(exported.headers.get("content-type"))).toContain("text/csv");
+    expect(String(exported.headers.get("content-disposition"))).toContain(
+      `attachment; filename="inventur-${auditId.slice(0, 8)}.csv"`,
+    );
     const lines = csvLines(exported.data);
     expect(lines[0]).toBe(REPORT_HEADER);
     expect(lines).toHaveLength(4);
+    expect(lines.join("\n")).not.toContain("Wert");
+    expect(lines.join("\n")).not.toContain("1299");
 
     const missingRow = lines.find((line) => line.startsWith("Fehlt;"));
     expect(missingRow?.split(";")).toEqual([
@@ -317,7 +430,6 @@ describe("inventory audit reports", () => {
       "Hauptgebäude · TEC · Schrank A · Regal 1",
       "Hauptgebäude · TEC · Schrank A · Regal 1",
       "Verfügbar",
-      "1299.00",
       "Nicht gescannt",
     ]);
 
@@ -331,7 +443,6 @@ describe("inventory audit reports", () => {
       "",
       "Nebengebäude · Lager · Schrank B · Regal 2",
       "Verfügbar",
-      "25.00",
       "Nicht im erwarteten Bestand (Lagerort-Filter)",
     ]);
 
@@ -341,7 +452,6 @@ describe("inventory audit reports", () => {
       "",
       "FREMD-CODE-99",
       "Unbekannter Code",
-      "",
       "",
       "",
       "",

@@ -47,7 +47,7 @@ export function findScheduleConflicts(input: ConflictInput): ScheduleConflict[] 
 
   if (input.check_events !== false) {
     const events = q<any>(
-      `SELECT e.id, e.title, e.starts_at, e.ends_at, e.room_id, e.organizer_id, r.name AS room_name
+      `SELECT e.id, e.title, e.starts_at, e.ends_at, e.room_id, e.organizer_id, CASE WHEN trim(coalesce(r.name,'')) GLOB '[0-9]*' AND trim(coalesce(r.name,'')) NOT GLOB '*[^0-9A-Za-z]*' THEN 'R' || trim(r.name) ELSE r.name END AS room_name
        FROM events e LEFT JOIN rooms r ON r.id = e.room_id
        WHERE e.id != ? AND e.status != 'cancelled' AND e.starts_at < ? AND e.ends_at > ?
        ORDER BY e.starts_at`,
@@ -106,7 +106,7 @@ export function findScheduleConflicts(input: ConflictInput): ScheduleConflict[] 
   if (input.check_loans !== false) {
     const loans = q<any>(
       `SELECT l.id, l.code, l.purpose, l.starts_at, l.due_at, l.room_id, l.teacher_id,
-              r.name AS room_name, u.display_name AS teacher_name
+              CASE WHEN trim(coalesce(r.name,'')) GLOB '[0-9]*' AND trim(coalesce(r.name,'')) NOT GLOB '*[^0-9A-Za-z]*' THEN 'R' || trim(r.name) ELSE r.name END AS room_name, u.display_name AS teacher_name
        FROM loans l LEFT JOIN rooms r ON r.id = l.room_id LEFT JOIN users u ON u.id = l.teacher_id
        WHERE l.id != ? AND l.status IN ('requested','approved','issued','overdue')
          AND l.starts_at < ? AND l.due_at > ?

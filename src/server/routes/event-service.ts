@@ -57,7 +57,7 @@ export function ensureTemplates() {
 
 export function eventRow(id: string) {
   return q<any>(
-    `SELECT e.*, r.name AS room_name, r.building AS room_building, u.display_name AS organizer_name
+    `SELECT e.*, CASE WHEN trim(coalesce(r.name,'')) GLOB '[0-9]*' AND trim(coalesce(r.name,'')) NOT GLOB '*[^0-9A-Za-z]*' THEN 'R' || trim(r.name) ELSE r.name END AS room_name, r.building AS room_building, u.display_name AS organizer_name
      FROM events e LEFT JOIN rooms r ON r.id = e.room_id LEFT JOIN users u ON u.id = e.organizer_id WHERE e.id = ?`
   ).get(id);
 }

@@ -34,7 +34,7 @@ GET("/api/events", async (ctx) => {
     args.push(ctx.query.get("type"));
   }
   const events = q<any>(
-    `SELECT e.*, r.name AS room_name, u.display_name AS organizer_name,
+    `SELECT e.*, CASE WHEN trim(coalesce(r.name,'')) GLOB '[0-9]*' AND trim(coalesce(r.name,'')) NOT GLOB '*[^0-9A-Za-z]*' THEN 'R' || trim(r.name) ELSE r.name END AS room_name, u.display_name AS organizer_name,
             (SELECT count(*) FROM event_tasks t WHERE t.event_id = e.id) AS task_count,
             (SELECT count(*) FROM event_tasks t WHERE t.event_id = e.id AND t.status = 'done') AS task_done,
             (SELECT count(*) FROM event_tasks t WHERE t.event_id = e.id AND t.status != 'done' AND t.due_at < ?) AS task_overdue,

@@ -265,7 +265,7 @@ describe("access preview for user administration", () => {
     expect(page("/calendar").reasons.join(" ")).toContain("Rolle: Lehrkraft");
     expect(page("/inventory")).toMatchObject({ visible: false });
     expect(page("/inventory").hidden_reason).toContain("ausgeblendet");
-    expect(page("/my-day").visible).toBe(false);
+    expect(page("/my-day")).toBeUndefined();
     expect(page("/loans")).toMatchObject({ visible: false });
     expect(page("/loans").hidden_reason).toContain("lending.request");
     expect(page("/loans").hidden_reason).toContain("Verbot");

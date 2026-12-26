@@ -11,7 +11,7 @@ import { maintenanceDueSummary } from "./maintenance";
 function taskScope(user: any) {
   if (can(user, "tasks.manage")) return { sql: "1=1", args: [] as any[] };
   return {
-    sql: "(p.visibility = 'public' OR p.owner_id = ? OR EXISTS (SELECT 1 FROM task_members m WHERE m.project_id = p.id AND m.user_id = ?))",
+    sql: "(t.project_id IS NULL OR p.visibility = 'public' OR p.owner_id = ? OR EXISTS (SELECT 1 FROM task_members m WHERE m.project_id = p.id AND m.user_id = ?))",
     args: [user.id, user.id],
   };
 }
@@ -77,7 +77,7 @@ function calendarEntries(user: any, ts = now()): IcsEntry[] {
   const to = ts + 365 * 86400000;
   if (can(user, "events.view")) {
     const events = q<any>(
-      `SELECT e.id, e.title, e.starts_at, e.ends_at, e.description, e.status, r.name AS room_name
+      `SELECT e.id, e.title, e.starts_at, e.ends_at, e.description, e.status, CASE WHEN trim(coalesce(r.name,'')) GLOB '[0-9]*' AND trim(coalesce(r.name,'')) NOT GLOB '*[^0-9A-Za-z]*' THEN 'R' || trim(r.name) ELSE r.name END AS room_name
        FROM events e LEFT JOIN rooms r ON r.id = e.room_id
        WHERE e.status != 'cancelled' AND e.starts_at <= ? AND e.ends_at >= ?
        ORDER BY e.starts_at LIMIT 500`
@@ -98,7 +98,7 @@ function calendarEntries(user: any, ts = now()): IcsEntry[] {
     const scope = taskScope(user);
     const tasks = q<any>(
       `SELECT t.id, t.title, t.due_at, t.status, t.priority, p.name AS project_name
-       FROM tasks t JOIN task_projects p ON p.id = t.project_id
+       FROM tasks t LEFT JOIN task_projects p ON p.id = t.project_id
        WHERE t.archived = 0 AND t.status != 'done' AND t.due_at IS NOT NULL
          AND (t.assignee_id = ? OR t.created_by = ?) AND ${scope.sql}
        ORDER BY t.due_at LIMIT 400`
@@ -117,7 +117,7 @@ function calendarEntries(user: any, ts = now()): IcsEntry[] {
   if (can(user, "lending.request")) {
     const viewAll = can(user, "lending.view_all") || can(user, "lending.process");
     const loans = q<any>(
-      `SELECT l.id, l.code, l.purpose, l.starts_at, l.due_at, l.status, r.name AS room_name,
+      `SELECT l.id, l.code, l.purpose, l.starts_at, l.due_at, l.status, CASE WHEN trim(coalesce(r.name,'')) GLOB '[0-9]*' AND trim(coalesce(r.name,'')) NOT GLOB '*[^0-9A-Za-z]*' THEN 'R' || trim(r.name) ELSE r.name END AS room_name,
               u.display_name AS teacher_name,
               (SELECT group_concat(i.name, ', ') FROM loan_items li JOIN items i ON i.id = li.item_id WHERE li.loan_id = l.id) AS item_names
        FROM loans l LEFT JOIN rooms r ON r.id = l.room_id LEFT JOIN users u ON u.id = l.teacher_id
@@ -190,11 +190,12 @@ GET("/api/my-day", async (ctx) => {
     const scope = taskScope(user);
     tasks = q<any>(
       `SELECT t.id, t.title, t.status, t.priority, t.due_at, t.project_id, p.name AS project_name, p.key AS project_key, p.color AS project_color
-       FROM tasks t JOIN task_projects p ON p.id = t.project_id
+       FROM tasks t LEFT JOIN task_projects p ON p.id = t.project_id
        WHERE t.archived = 0 AND t.status != 'done' AND t.assignee_id = ? AND ${scope.sql}
        ORDER BY CASE WHEN t.due_at IS NULL THEN 1 ELSE 0 END, t.due_at LIMIT 150`
     ).all(user.id, ...scope.args).map((task: any) => ({
       ...task,
+      project_name: task.project_name || (task.project_id ? task.project_name : "Ohne Projekt"),
       overdue: Boolean(task.due_at && task.due_at < ts),
       href: `/tasks/task/${task.id}`,
     }));
@@ -205,7 +206,7 @@ GET("/api/my-day", async (ctx) => {
 
   const events = can(user, "events.view")
     ? q<any>(
-        `SELECT e.id, e.title, e.starts_at, e.ends_at, e.setup_at, e.teardown_at, e.status, e.room_id, r.name AS room_name,
+        `SELECT e.id, e.title, e.starts_at, e.ends_at, e.setup_at, e.teardown_at, e.status, e.room_id, CASE WHEN trim(coalesce(r.name,'')) GLOB '[0-9]*' AND trim(coalesce(r.name,'')) NOT GLOB '*[^0-9A-Za-z]*' THEN 'R' || trim(r.name) ELSE r.name END AS room_name,
                 (SELECT c.role FROM event_crew c WHERE c.event_id = e.id AND c.user_id = ? LIMIT 1) AS crew_role,
                 (SELECT c.starts_at FROM event_crew c WHERE c.event_id = e.id AND c.user_id = ? AND c.starts_at IS NOT NULL ORDER BY c.starts_at LIMIT 1) AS shift_starts_at,
                 (SELECT c.ends_at FROM event_crew c WHERE c.event_id = e.id AND c.user_id = ? AND c.ends_at IS NOT NULL ORDER BY c.ends_at DESC LIMIT 1) AS shift_ends_at,
@@ -227,7 +228,7 @@ GET("/api/my-day", async (ctx) => {
 
   const mineLoans = can(user, "lending.request")
     ? q<any>(
-        `SELECT l.id, l.code, l.status, l.starts_at, l.due_at, l.room_id, r.name AS room_name,
+        `SELECT l.id, l.code, l.status, l.starts_at, l.due_at, l.room_id, CASE WHEN trim(coalesce(r.name,'')) GLOB '[0-9]*' AND trim(coalesce(r.name,'')) NOT GLOB '*[^0-9A-Za-z]*' THEN 'R' || trim(r.name) ELSE r.name END AS room_name,
                 (SELECT group_concat(i.name, ', ') FROM loan_items li JOIN items i ON i.id = li.item_id WHERE li.loan_id = l.id) AS item_names
          FROM loans l LEFT JOIN rooms r ON r.id = l.room_id
          WHERE l.teacher_id = ? AND l.status IN ('requested','approved','issued','overdue')
@@ -270,8 +271,78 @@ GET("/api/my-day", async (ctx) => {
   ).all(user.id, user.role, user.id);
   const maintenance = can(user, "inventory.manage") ? maintenanceDueSummary(user.id, ts) : null;
 
+  // Compact "today" summary for the start page: what is due and what already
+  // happened today. Every number follows the same scope as the pages behind it.
+  const timezone = String(schedule().timezone || "Europe/Berlin");
+  const todayKey = new Intl.DateTimeFormat("en-CA", { timeZone: timezone, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(ts));
+  let duties: any[] = [];
+  try {
+    const rawDuties = readPluginStoreValue("duty-roster", "entries", []);
+    if (Array.isArray(rawDuties)) {
+      for (const item of rawDuties) {
+        if (!item || typeof item !== "object") continue;
+        if (String(item.date || "") !== todayKey) continue;
+        const substituteId = typeof item.substitute_user_id === "string" && item.substitute_user_id ? item.substitute_user_id : null;
+        const isSubstitute = Boolean(substituteId) && substituteId === user.id;
+        const isOwner = item.user_id === user.id;
+        if (!isSubstitute && !isOwner) continue;
+        if (isOwner && substituteId && substituteId !== user.id) continue;
+        duties.push({
+          id: String(item.id || `${item.date}-${item.start || ""}`),
+          title: String(item.title || "Dienst").slice(0, 80) || "Dienst",
+          start: String(item.start || ""),
+          end: String(item.end || ""),
+          substitute: isSubstitute,
+          note: String(item.note || "").slice(0, 160),
+        });
+      }
+      duties.sort((a, b) => a.start.localeCompare(b.start));
+      duties = duties.slice(0, 8);
+    }
+  } catch {
+    duties = [];
+  }
+  const canLoan = can(user, "lending.request") || canProcess;
+  const viewAllLoans = can(user, "lending.view_all") || canProcess;
+  const loanScope = viewAllLoans ? "" : "AND teacher_id = ?";
+  const loanArgs = viewAllLoans ? [] : [user.id];
+  const todayLoans = canLoan
+    ? {
+        issued: Number(q<any>(`SELECT count(*) AS c FROM loans WHERE issued_at >= ? AND issued_at < ? ${loanScope}`).get(dayStart.getTime(), dayEnd, ...loanArgs)?.c || 0),
+        returned: Number(q<any>(`SELECT count(*) AS c FROM loans WHERE returned_at >= ? AND returned_at < ? ${loanScope}`).get(dayStart.getTime(), dayEnd, ...loanArgs)?.c || 0),
+        due: Number(q<any>(`SELECT count(*) AS c FROM loans WHERE status IN ('issued','overdue') AND due_at >= ? AND due_at < ? ${loanScope}`).get(dayStart.getTime(), dayEnd, ...loanArgs)?.c || 0),
+        overdue: Number(q<any>(`SELECT count(*) AS c FROM loans WHERE status = 'overdue' ${loanScope}`).get(...loanArgs)?.c || 0),
+        pickups: canProcess
+          ? Number(q<any>("SELECT count(*) AS c FROM loans WHERE status = 'approved' AND issued_at IS NULL AND starts_at <= ?").get(dayEnd)?.c || 0)
+          : 0,
+        requested: canProcess
+          ? Number(q<any>("SELECT count(*) AS c FROM loans WHERE status = 'requested'").get()?.c || 0)
+          : Number(q<any>("SELECT count(*) AS c FROM loans WHERE teacher_id = ? AND status IN ('requested','approved')").get(user.id)?.c || 0),
+        scope: viewAllLoans ? "all" : "own",
+      }
+    : { issued: 0, returned: 0, due: 0, overdue: 0, pickups: 0, requested: 0, scope: "own" };
+  const canViewTasks = can(user, "tasks.view");
+  const taskSummaryToday = canViewTasks
+    ? {
+        due: Number(q<any>("SELECT count(*) AS c FROM tasks WHERE archived = 0 AND assignee_id = ? AND status != 'done' AND due_at >= ? AND due_at < ?").get(user.id, dayStart.getTime(), dayEnd)?.c || 0),
+        overdue: Number(q<any>("SELECT count(*) AS c FROM tasks WHERE archived = 0 AND assignee_id = ? AND status != 'done' AND due_at IS NOT NULL AND due_at < ?").get(user.id, ts)?.c || 0),
+        completed: Number(q<any>("SELECT count(*) AS c FROM tasks WHERE archived = 0 AND assignee_id = ? AND status = 'done' AND completed_at >= ? AND completed_at < ?").get(user.id, dayStart.getTime(), dayEnd)?.c || 0),
+        open: Number(q<any>("SELECT count(*) AS c FROM tasks WHERE archived = 0 AND assignee_id = ? AND status != 'done'").get(user.id)?.c || 0),
+      }
+    : null;
+  const todayEvents = events.filter((event: any) => event.starts_at < dayEnd && event.ends_at >= dayStart.getTime());
+  const todayEventTasks = eventTasks.filter((task: any) => !task.due_at || (task.due_at >= dayStart.getTime() && task.due_at < dayEnd));
+
   return ctx.json({
     now: ts,
+    today: {
+      date: todayKey,
+      duties,
+      events: todayEvents,
+      event_tasks: todayEventTasks,
+      loans: todayLoans,
+      tasks: taskSummaryToday,
+    },
     schedule: scheduleState(ts),
     tasks: {
       list: openTasks.slice(0, 40),

@@ -2,6 +2,7 @@ import { api } from "../api.js";
 import { page, refresh } from "../router.js";
 import { badge, emptyState, esc, fmtDate, fmtDateTime, fmtTime, fmtUptime, icon, printStatusBadge, priorityBadge, ticketStatusBadge, timeAgo, traffic } from "../ui.js";
 import { dueTone, openReturnLoan, pageHeader } from "./shared.js";
+import { roomText } from "../../../shared/domain.js";
 
 const openFolds = new Set();
 function moreHtml(count, href, label) {
@@ -116,7 +117,7 @@ function printsQueueCard(prints, canOpen = true) {
   return `<div class="card w-6">
     <div class="card-head">${icon("printer", 17)}<h3>3D-Druck-Warteschlange</h3><span class="grow"></span>${canOpen ? `<a class="card-link" href="#/prints">Alle Aufträge ${icon("chevron-right", 13)}</a>` : ""}</div>
     <div class="card-body card-body--flush">
-      ${prints.length ? `<div class="list">${prints.slice(0, 4).map((job) => `<div class="list-item"><div class="list-dot" style="color:${esc(job.color_hex || "#5be3a6")}">${icon("layers", 17)}</div>
+      ${prints.length ? `<div class="list">${prints.slice(0, 4).map((job) => `<div class="list-item"><div class="list-dot" style="color:${esc(job.color_hex || "#1f5c43")}">${icon("layers", 17)}</div>
         <div class="list-main"><div class="list-title">${esc(job.title)}</div>
           <div class="list-sub">${esc(job.teacher_name || "")} · ${esc(job.printer_name || "nicht zugewiesen")} · ${esc(job.code)}</div>
           ${job.status === "printing" ? `<div class="progress progress--thin mt-1"><div class="progress-bar" style="width:${Math.max(2, job.progress || 0)}%"></div></div>` : ""}
@@ -181,7 +182,7 @@ function networkCard(network, canViewRooms = false, canOpen = true) {
         </div>
         <div class="grow">
           ${poor.length ? `<div class="section-title">Räume mit Handlungsbedarf</div>${poor.map((room) => `<div class="row between" style="padding:5px 0;border-bottom:1px solid var(--border-soft)">
-                    <div class="row" style="gap:8px">${traffic(room.level)}${canViewRooms ? `<a href="#/rooms/${esc(room.room_id)}" style="color:var(--text)">${esc(room.name)}</a>` : `<span>${esc(room.name)}</span>`}
+                    <div class="row" style="gap:8px">${traffic(room.level)}${canViewRooms ? `<a href="#/rooms/${esc(room.room_id)}" style="color:var(--text)">${esc(roomText(room.name))}</a>` : `<span>${esc(roomText(room.name))}</span>`}
                     <span class="faint tiny">${esc(room.building || "")}</span></div>
                     <span class="small ${room.level === "crit" ? "danger-text" : "warn-text"}">${room.score}/100</span></div>`).join("")}${poorAll.length > 3 ? `<div class="faint tiny" style="padding-top:4px">+${poorAll.length - 3} weitere Räume</div>` : ""}` : `<div class="section-title">Alle Räume</div><div class="ok-text small">${icon("check", 14)} In den letzten 24 Stunden wurden keine Qualitätsprobleme festgestellt.</div>`}
           ${network?.outages?.length ? `<div class="note note--danger mt-2">${icon("alert", 14)}<div><b>${network.outages.length} aktive Störung${network.outages.length === 1 ? "" : "en"}</b><br>${esc(network.outages[0].cause || network.outages[0].room_name || "Netzwerkstörung")}</div></div>` : ""}
@@ -305,6 +306,73 @@ function welcomeHtml(userId) {
     </div>
   </div>`;
 }
+/** Compact start-page summary: what is scheduled today and what already happened. */
+function todaySummaryHtml(myDay, ctx, { staff = false } = {}) {
+  const today = myDay?.today;
+  if (!today) return "";
+  const canViewTasks = ctx.has("tasks.view");
+  const duties = Array.isArray(today.duties) ? today.duties : [];
+  const events = Array.isArray(today.events) ? today.events : [];
+  const serviceItems = [
+    ...duties.map((duty) => ({
+      time: duty.start ? `${duty.start}${duty.end ? `–${duty.end}` : ""}` : "",
+      title: `${duty.substitute ? "Vertretung: " : ""}${duty.title || "Dienst"}`,
+      href: "#/calendar",
+      tone: "info"
+    })),
+    ...events.map((event) => ({
+      time: event.starts_at ? `${fmtTime(event.starts_at)}${event.ends_at ? `–${fmtTime(event.ends_at)}` : ""}` : "",
+      title: event.title || "Veranstaltung",
+      href: event.id ? `#/events/${esc(event.id)}` : "#/calendar",
+      tone: "ok"
+    }))
+  ].slice(0, 4);
+  const loans = today.loans || {};
+  const loanFacts = [
+    Number(loans.due) ? { text: `${loans.due} heute fällig`, tone: "info" } : null,
+    Number(loans.overdue) ? { text: `${loans.overdue} überfällig`, tone: "crit" } : null,
+    Number(loans.issued) ? { text: `${loans.issued} ausgegeben`, tone: "ok" } : null,
+    Number(loans.returned) ? { text: `${loans.returned} zurückgegeben`, tone: "ok" } : null,
+    staff && Number(loans.pickups) ? { text: `${loans.pickups} Abholungen offen`, tone: "warn" } : null,
+    staff && Number(loans.requested) ? { text: `${loans.requested} Anfragen offen`, tone: "warn" } : null
+  ].filter(Boolean);
+  const tasks = today.tasks;
+  const taskFacts = tasks
+    ? [
+        Number(tasks.due) ? { text: `${tasks.due} heute fällig`, tone: "info" } : null,
+        Number(tasks.overdue) ? { text: `${tasks.overdue} überfällig`, tone: "crit" } : null,
+        Number(tasks.completed) ? { text: `${tasks.completed} heute erledigt`, tone: "ok" } : null,
+        Number(tasks.open) ? { text: `${tasks.open} offen`, tone: "neutral" } : null
+      ].filter(Boolean)
+    : [];
+  const factChip = (fact) => `<span class="chip ${fact.tone === "crit" ? "chip--crit" : fact.tone === "warn" ? "chip--warn" : fact.tone === "ok" ? "chip--ok" : ""}">${esc(fact.text)}</span>`;
+  const column = (iconName, title, href, linkLabel, body) => `<div class="dash-today-col" style="min-width:0">
+      <div class="row between" style="gap:8px;margin-bottom:6px"><span class="row" style="gap:6px"><b class="small">${icon(iconName, 15)} ${esc(title)}</b></span><a class="card-link" href="${href}">${esc(linkLabel)} ${icon("chevron-right", 12)}</a></div>
+      ${body}
+    </div>`;
+  const servicesBody = serviceItems.length
+    ? `<div class="col" style="gap:4px">${serviceItems.map((item) => `<a class="row" style="gap:8px;text-decoration:none" href="${item.href}"><span class="mono tiny faint" style="min-width:82px">${esc(item.time)}</span><span class="small" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(item.title)}</span></a>`).join("")}</div>`
+    : `<div class="faint small">Heute keine Dienste oder Veranstaltungen.</div>`;
+  const loansBody = loanFacts.length
+    ? `<div class="row row--wrap" style="gap:6px">${loanFacts.map(factChip).join("")}</div>`
+    : `<div class="faint small">Heute keine Ausleihen oder Rückgaben.</div>`;
+  const tasksBody = tasks
+    ? taskFacts.length
+      ? `<div class="row row--wrap" style="gap:6px">${taskFacts.map(factChip).join("")}</div>`
+      : `<div class="faint small">Heute keine Aufgaben fällig oder erledigt.</div>`
+    : `<div class="faint small">Aufgaben sind für Sie nicht sichtbar.</div>`;
+  return `<div class="card w-12 dash-today" id="dash-today">
+    <div class="card-head">${icon("sun", 17)}<h3>Heute</h3><span class="grow"></span><span class="faint tiny">${esc(new Date().toLocaleDateString("de-DE", { weekday: "long", day: "numeric", month: "long" }))}</span></div>
+    <div class="card-body">
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:16px">
+        ${column("calendar", "Dienste", "#/calendar", "Kalender", servicesBody)}
+        ${ctx.has("lending.request") || staff ? column("clock", "Ausleihen", staff ? "#/lending" : "#/loans", staff ? "Theke" : "Übersicht", loansBody) : ""}
+        ${canViewTasks ? column("check", "Aufgaben", "#/tasks", "Alle", tasksBody) : ""}
+      </div>
+    </div>
+  </div>`;
+}
+
 page("/dashboard", {
   title: "Übersicht",
   refreshOn: ["loans", "inventory", "tickets", "prints", "network", "rooms", "tasks", "events", "notifications", "maintenance"],
@@ -312,7 +380,7 @@ page("/dashboard", {
     const isTeacher = ctx.user?.role === "teacher";
     const [dashboard, myDay] = await Promise.all([
       api.get("/api/dashboard"),
-      isTeacher ? api.get("/api/my-day") : Promise.resolve(null)
+      api.get("/api/my-day").catch(() => null)
     ]);
     let insights = null;
     if (ctx.has("insights.view")) {
@@ -480,6 +548,7 @@ page("/dashboard", {
 
       ${welcomeHtml(ctx.user.id)}
       ${quickActionsHtml(ctx)}
+      ${todaySummaryHtml(myDay, ctx, { staff })}
 
       ${dash.notifications?.length ? `<div class="note note--warn dash-unread">${icon("bell", 16)}<div><b>${stats.unread_notifications} ungelesene Benachrichtigung${stats.unread_notifications === 1 ? "" : "en"}.</b> ${esc(dash.notifications[0].title)} — <a href="#" data-open-notifications>alle ansehen</a></div></div>` : ""}
 
@@ -545,4 +614,4 @@ page("/dashboard", {
   }
 });
 
-export { dueLabel, greeting, inventoryCard, loanRow, networkCard };
+export { dueLabel, greeting, inventoryCard, loanRow, networkCard, todaySummaryHtml };
